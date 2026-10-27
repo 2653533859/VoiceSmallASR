@@ -38,6 +38,7 @@ import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/ui/studio/studio_workspace.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
+import 'package:vsasr_app/src/ui/navigation/mode_switch_bar.dart';
 
 /// 选择要转写的文件，返回绝对路径；用户取消时返回 null。
 typedef PickFile = Future<String?> Function();
@@ -1451,86 +1452,9 @@ class _Tabs extends StatelessWidget {
       length: 1 + (live == null ? 0 : 1) + (video == null ? 0 : 1),
       child: Column(
         children: <Widget>[
-          Container(
-            height: 38,
-            decoration: const BoxDecoration(
-              color: StudioColors.surface,
-              border: Border(
-                bottom: BorderSide(color: StudioColors.border, width: 1),
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: TabBar(
-                    isScrollable: true,
-                    tabAlignment: TabAlignment.start,
-                    indicatorSize: TabBarIndicatorSize.label,
-                    labelPadding: const EdgeInsets.symmetric(horizontal: 16),
-                    indicatorColor: StudioColors.primary,
-                    indicatorWeight: 2,
-                    labelColor: StudioColors.primary,
-                    unselectedLabelColor: StudioColors.textSecondary,
-                    dividerColor: Colors.transparent,
-                    tabs: <Widget>[
-                      const Tab(
-                        height: 36,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(Icons.audio_file_outlined, size: 15),
-                            SizedBox(width: 6),
-                            Text(
-                              '文件转写',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (live != null)
-                        const Tab(
-                          height: 36,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(Icons.mic_none, size: 15),
-                              SizedBox(width: 6),
-                              Text(
-                                '实时字幕',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (video != null)
-                        const Tab(
-                          height: 36,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(Icons.video_library_outlined, size: 15),
-                              SizedBox(width: 6),
-                              Text(
-                                '视频播放',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+          ModeSwitchBar(
+            hasLive: live != null,
+            hasVideo: video != null,
           ),
           Expanded(
             child: TabBarView(children: <Widget>[transcribe, ?live, ?video]),
