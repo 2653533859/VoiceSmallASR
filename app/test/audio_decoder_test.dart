@@ -318,6 +318,67 @@ void main() {
       kSupportedAudioExtensions.length,
     );
   });
+
+  test('macOS 原生报错没有音轨且缺少 FFmpeg 时给出可执行提示', () async {
+    _mock(
+      (MethodCall call) async => throw PlatformException(
+        code: 'DECODE_FAILED',
+        message: 'AVAssetReader 初始化失败：没有音轨',
+      ),
+      calls,
+    );
+    final File file = writeFile('sample.ts', <int>[1, 2, 3, 4]);
+    final PlatformAudioDecoder decoder = PlatformAudioDecoder(
+      ffmpegExecutable: '${workspace.path}/non_existent_ffmpeg',
+    );
+    if (Platform.isMacOS) {
+      await expectLater(
+        decoder.decodeFile(file.path),
+        throwsA(
+          isA<AudioDecodeException>().having(
+            (AudioDecodeException e) => e.message,
+            'message',
+            contains('未找到 FFmpeg 兜底解码器'),
+          ),
+        ),
+      );
+    } else {
+      await expectLater(
+        decoder.decodeFile(file.path),
+        throwsA(isA<AudioDecodeException>()),
+      );
+    }
+  });
+
+  test('macOS 原生报错没有音轨时可通过 FFmpeg 兜底流式解出音频', () async {
+    _mock(
+      (MethodCall call) async => throw PlatformException(
+        code: 'DECODE_FAILED',
+        message: '没有音轨',
+      ),
+      calls,
+    );
+    final File file = writeFile('sample.ts', <int>[1, 2, 3, 4]);
+    final File fakeFfmpeg = File('${workspace.path}/fake_ffmpeg.sh');
+    // 输出 4 个 float32 采样（16 bytes）
+    final Float32List expected = Float32List.fromList(<double>[0.1, 0.2, 0.3, 0.4]);
+    final File pcmFile = File('${workspace.path}/fake.pcm')
+      ..writeAsBytesSync(expected.buffer.asUint8List());
+    fakeFfmpeg.writeAsStringSync('''#!/bin/sh
+cat "${pcmFile.path}"
+''');
+    Process.runSync('chmod', <String>['+x', fakeFfmpeg.path]);
+
+    final PlatformAudioDecoder decoder = PlatformAudioDecoder(
+      ffmpegExecutable: fakeFfmpeg.path,
+    );
+    if (Platform.isMacOS) {
+      final Float32List samples = await decoder.decodeFile(file.path);
+      expect(samples.length, 4);
+      expect(samples[0], closeTo(0.1, 1e-6));
+      expect(samples[3], closeTo(0.4, 1e-6));
+    }
+  });
 }
 
 /// 注册（或传 null 注销）原生通道的替身，并记录收到的调用。

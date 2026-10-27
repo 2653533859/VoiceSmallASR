@@ -12,6 +12,7 @@
 /// 重采样与混声道都在原生侧完成，Dart 层不感知平台差异。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -106,9 +107,13 @@ class DecodedAudioChunk {
 /// 默认解码器：wav 走纯 Dart，其余交给平台原生实现。
 class PlatformAudioDecoder
     implements AudioDecoder, ChunkedAudioDecoder, ResumableChunkedAudioDecoder {
-  const PlatformAudioDecoder({this.channel = kAudioDecoderChannel});
+  const PlatformAudioDecoder({
+    this.channel = kAudioDecoderChannel,
+    this.ffmpegExecutable,
+  });
 
   final MethodChannel channel;
+  final String? ffmpegExecutable;
 
   @override
   Future<Float32List> decodeFile(String path) async {
@@ -232,6 +237,10 @@ class PlatformAudioDecoder
     } on MissingPluginException {
       yield* _decodeLegacyNativeChunks(path, chunkDuration, startAt);
     } on PlatformException catch (error) {
+      if (Platform.isMacOS && _shouldUseFfmpegFallback(error)) {
+        yield* _decodeFfmpegStream(path, chunkDuration, startAt);
+        return;
+      }
       throw AudioDecodeException(
         '解码失败：${error.message ?? error.code}',
         path: path,
@@ -310,11 +319,164 @@ class PlatformAudioDecoder
         path: path,
       );
     } on PlatformException catch (error) {
+      if (Platform.isMacOS && _shouldUseFfmpegFallback(error)) {
+        final BytesBuilder pcm = BytesBuilder(copy: false);
+        await for (final DecodedAudioChunk chunk in _decodeFfmpegStream(
+          path,
+          const Duration(seconds: 10),
+          Duration.zero,
+        )) {
+          pcm.add(
+            Uint8List.view(
+              chunk.samples.buffer,
+              chunk.samples.offsetInBytes,
+              chunk.samples.lengthInBytes,
+            ),
+          );
+        }
+        return _asFloat32(pcm.takeBytes(), path);
+      }
       throw AudioDecodeException(
         '解码失败：${error.message ?? error.code}',
         path: path,
       );
     }
+  }
+
+  /// AVFoundation 会拒绝部分播放器仍可读取的 MPEG-TS（常见于内容是 TS、
+  /// 文件名却被写成 .mp4）。只在系统明确误判为“没有音轨”时用 FFmpeg
+  /// 兜底，正常媒体仍走开销更小的持续原生解码。
+  Stream<DecodedAudioChunk> _decodeFfmpegStream(
+    String path,
+    Duration chunkDuration,
+    Duration startAt,
+  ) async* {
+    final String executable = ffmpegExecutable ?? _defaultFfmpegExecutable();
+    final List<String> arguments = <String>[
+      '-hide_banner',
+      '-nostdin',
+      '-loglevel',
+      'error',
+      if (startAt > Duration.zero) ...<String>[
+        '-ss',
+        (startAt.inMicroseconds / Duration.microsecondsPerSecond).toString(),
+      ],
+      '-i',
+      path,
+      '-map',
+      '0:a:0',
+      '-vn',
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      '-f',
+      'f32le',
+      'pipe:1',
+    ];
+    final Process process;
+    try {
+      process = await Process.start(executable, arguments, runInShell: false);
+    } on ProcessException catch (error) {
+      throw AudioDecodeException(
+        '系统解码器无法读取该媒体，且未找到 FFmpeg 兜底解码器：${error.message}。'
+        '可先执行 brew install ffmpeg',
+        path: path,
+      );
+    }
+
+    final Future<String> errorOutput = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final int chunkBytes =
+        (chunkDuration.inMicroseconds * 16000 ~/ Duration.microsecondsPerSecond)
+            .clamp(1, 0x7fffffffffffffff) *
+        Float32List.bytesPerElement;
+    final BytesBuilder buffered = BytesBuilder(copy: false);
+    Uint8List? pending;
+    var emittedBytes = 0;
+    try {
+      await for (final List<int> data in process.stdout) {
+        buffered.add(data);
+        if (buffered.length < chunkBytes) continue;
+        final Uint8List ready = buffered.takeBytes();
+        var offset = 0;
+        while (ready.length - offset >= chunkBytes) {
+          final Uint8List current = Uint8List.sublistView(
+            ready,
+            offset,
+            offset + chunkBytes,
+          );
+          if (pending != null) {
+            emittedBytes += pending.length;
+            yield DecodedAudioChunk(_asFloat32(pending, path), isLast: false);
+          }
+          pending = Uint8List.fromList(current);
+          offset += chunkBytes;
+        }
+        if (offset < ready.length) {
+          buffered.add(Uint8List.sublistView(ready, offset));
+        }
+      }
+      final Uint8List tail = buffered.takeBytes();
+      final int exitCode = await process.exitCode;
+      final String error = (await errorOutput).trim();
+      if (exitCode != 0) {
+        throw AudioDecodeException(
+          'FFmpeg 解码失败（退出码 $exitCode）：${_shortFfmpegError(error)}',
+          path: path,
+        );
+      }
+      if (tail.lengthInBytes % Float32List.bytesPerElement != 0) {
+        throw AudioDecodeException('FFmpeg 返回的音频数据不完整', path: path);
+      }
+      if (tail.isNotEmpty) {
+        if (pending != null) {
+          emittedBytes += pending.length;
+          yield DecodedAudioChunk(_asFloat32(pending, path), isLast: false);
+        }
+        emittedBytes += tail.length;
+        yield DecodedAudioChunk(_asFloat32(tail, path), isLast: true);
+      } else if (pending != null) {
+        emittedBytes += pending.length;
+        yield DecodedAudioChunk(_asFloat32(pending, path), isLast: true);
+      }
+      if (emittedBytes == 0) {
+        throw AudioDecodeException('FFmpeg 没有从文件中解出音频', path: path);
+      }
+    } finally {
+      if (process.kill()) {
+        await process.exitCode;
+      }
+    }
+  }
+
+  static bool _shouldUseFfmpegFallback(PlatformException error) =>
+      error.code == 'DECODE_FAILED' &&
+      (error.message?.contains('没有音轨') ?? false);
+
+  static String _defaultFfmpegExecutable() {
+    final String? configured = Platform.environment['VSASR_FFMPEG_PATH']
+        ?.trim();
+    if (configured != null && configured.isNotEmpty) return configured;
+    for (final String path in const <String>[
+      '/opt/homebrew/bin/ffmpeg',
+      '/usr/local/bin/ffmpeg',
+    ]) {
+      if (File(path).existsSync()) return path;
+    }
+    return 'ffmpeg';
+  }
+
+  static String _shortFfmpegError(String error) {
+    if (error.isEmpty) return '没有错误详情';
+    final List<String> lines = const LineSplitter()
+        .convert(error)
+        .where((String line) => line.trim().isNotEmpty)
+        .toList(growable: false);
+    return lines.length <= 3
+        ? lines.join('\n')
+        : lines.sublist(lines.length - 3).join('\n');
   }
 
   /// 原生侧正常返回 [Float32List]；顺带兼容按字节回传的实现，
