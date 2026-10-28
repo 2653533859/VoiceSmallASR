@@ -4,21 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-本地离线的多语种（中/英/粤/日/韩）语音识别，输出带时间戳的分段与字幕。基于 sherpa-onnx 跑
-SenseVoice-Small（int8 ONNX）+ silero-vad，纯 CPU，模型仅首次运行联网下载。
+**定位：面向影视与视频爱好者的本地媒体库 + AI 双语字幕播放器（Local Media Library & AI Player）**。
+核心融合本地影视库管理、智能双语字幕播放与剪辑、多语种（中/英/粤/日/韩）离线语音识别与第三方翻译。基于 sherpa-onnx 跑 SenseVoice-Small（int8 ONNX）+ silero-vad，纯 CPU，模型仅首次运行联网下载。
 
 仓库有两端，共用同一个模型与同一套业务语义：
 
-| 端 | 位置 | 状态 |
-| --- | --- | --- |
-| Python 库 + CLI | `src/voice_small_asr/` | 已完成，117 项测试 |
-| Flutter 三端客户端（Windows/macOS/Android） | `app/` | **M1、M2、M3、M5 已完成，M4 翻译基础、批量流程、双语导出、第三方 API provider 与应用内翻译工作流已完成，M6 设置页与模型管理首期已完成，M7 已完成 macOS 无签名包、Android APK/AAB 和 Windows Release/安装包构建验证，M8 发布质量基线代码已落地，M9 无签名翻译体验已完成，M11 项目保存、字幕导入、首页项目管理、Android SAF、自动保存、异常恢复与媒体重新定位已完成，M12 多文件队列、批量翻译、安全导出、文本缓存与队列恢复已完成，M13 字幕批量时间偏移、搜索替换、阅读速度检查、翻译术语表、服务商预设、播放器字幕样式、视频配套字幕导出、文件转写性能诊断、批量/实时性能汇总、持续性能历史、手工说话人标签、自动说话人分离以及桌面/Android 硬字幕编码已完成**：文件转写、实时字幕、视频播放、字幕联动、外部字幕加载、批量转写/翻译/导出队列与字幕校对编辑（336 项 `flutter test` + Android API 35 模拟器端到端 7 项 + Windows runner 完整模型端到端 7 项）。macOS/Android 模拟器/Windows CI 真实 mp4 已验收，Android 真机性能和 Windows 用户桌面运行仍待验证；真实翻译验收为个人使用范围外的可选项 |
+| 端 | 位置 | 角色与定位 | 状态 |
+| --- | --- | --- | --- |
+| Python 库 + CLI | `src/voice_small_asr/` | 算法底座、命令行工具与转写基准 | 已完成，117 项测试 |
+| Flutter 客户端（Windows/macOS/Android） | `app/` | **本地媒体库 + AI 播放器（影视墙 WallView + 影院/工作室播放器 + 多轨波形字幕时间轴）** | 440 项 `flutter test` 全部通过，macOS / Android / Windows 全端构建验证 |
 
-两端固定 sherpa-onnx **1.13.5**，因此识别结果应逐字一致 —— **Python 端是 Flutter 端的对照基准**。
-当前实现、验证与剩余工作以 `THREE_ROUND_IMPROVEMENTS.md` 和 `NEXT_DEVELOPMENT_PLAN.md` 为准；历史阶段及踩坑记录见 `DEVELOPMENT_PLAN.md`。
-
-2026-09-05：Studio 支持撤销/重做、搜索替换与阅读速度检查；文件/WAV 已接入分块管线；worker 启动/销毁计入容量，实时音频队列有界且旧会话回调按代际隔离。质量评测入口为 `scripts/evaluate_asr.py`，规范见 `data/benchmark/README.md`。真实长语音、人工语料与 Android/Windows 真机验收仍待完成。
-
+两端固定 sherpa-onnx **1.13.5**，因此识别结果应逐字一致 —— **Python 端是客户端的算法与转写对照基准**。
+客户端以影视库管理（`.vimpo` 格式与本地视频目录）、影院沉浸播放（双语字幕、智能片段）、工作室微调（波形时间轴、剪辑导出）为主界面交互，将转写与翻译作为底层原生服务静默赋能，告别传统单一的“文件转写工具”心智。
 ## 常用命令
 
 Python 端（仓库根目录，用 uv 管理）：

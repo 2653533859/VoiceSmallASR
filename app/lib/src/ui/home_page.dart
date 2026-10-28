@@ -1451,7 +1451,7 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(width: 10),
               const Text(
-                'VoiceSmallASR Studio',
+                '影视库 · 本地媒体库与播放器',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,

@@ -87,7 +87,7 @@ class _VsasrAppState extends State<VsasrApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'VoiceSmallASR',
+      title: 'VoiceSmallASR · 本地媒体库与播放器',
       debugShowCheckedModeBanner: false,
       theme: StudioTheme.darkTheme,
       darkTheme: StudioTheme.darkTheme,
