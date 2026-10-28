@@ -23,9 +23,18 @@ class StudioTimeline extends StatefulWidget {
     required this.onSeek,
     this.waveform,
     this.onTimingChanged,
+    this.inPoint,
+    this.outPoint,
+    this.onInPointChanged,
+    this.onOutPointChanged,
     this.onSegmentSelected,
     this.onClose,
   });
+
+  final double? inPoint;
+  final double? outPoint;
+  final ValueChanged<double?>? onInPointChanged;
+  final ValueChanged<double?>? onOutPointChanged;
 
   final VideoPlaybackController controller;
   final List<Segment> segments;
@@ -51,6 +60,11 @@ class _StudioTimelineState extends State<StudioTimeline> {
   double? _draftEnd;
   bool _isDraggingStart = false;
   bool _isDraggingEnd = false;
+  double? _internalInPoint;
+  double? _internalOutPoint;
+
+  double? get _effectiveInPoint => widget.inPoint ?? _internalInPoint;
+  double? get _effectiveOutPoint => widget.outPoint ?? _internalOutPoint;
   @override
   void dispose() {
     _scrollController.dispose();
@@ -204,6 +218,70 @@ class _StudioTimelineState extends State<StudioTimeline> {
                     color: StudioColors.textPrimary,
                   ),
                 ),
+                const SizedBox(width: 12),
+                // 入点与出点
+                TextButton(
+                  key: const Key('timelineMarkIn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () {
+                    final double newIn = currentSec;
+                    widget.onInPointChanged?.call(newIn);
+                    setState(() => _internalInPoint = newIn);
+                  },
+                  child: Text(
+                    _effectiveInPoint == null
+                        ? '[ I 入点'
+                        : '[ I ${_effectiveInPoint!.toStringAsFixed(1)}s',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _effectiveInPoint != null
+                          ? const Color(0xFFD97706)
+                          : StudioColors.textSecondary,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('timelineMarkOut'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () {
+                    final double newOut = currentSec;
+                    widget.onOutPointChanged?.call(newOut);
+                    setState(() => _internalOutPoint = newOut);
+                  },
+                  child: Text(
+                    _effectiveOutPoint == null
+                        ? 'O 出点 ]'
+                        : '${_effectiveOutPoint!.toStringAsFixed(1)}s ]',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _effectiveOutPoint != null
+                          ? const Color(0xFFD97706)
+                          : StudioColors.textSecondary,
+                    ),
+                  ),
+                ),
+                if (_effectiveInPoint != null || _effectiveOutPoint != null)
+                  IconButton(
+                    tooltip: '清除选区',
+                    constraints: const BoxConstraints(maxWidth: 24, maxHeight: 24),
+                    icon: const Icon(Icons.clear_rounded, size: 14),
+                    onPressed: () {
+                      widget.onInPointChanged?.call(null);
+                      widget.onOutPointChanged?.call(null);
+                      setState(() {
+                        _internalInPoint = null;
+                        _internalOutPoint = null;
+                      });
+                    },
+                  ),
                 const Spacer(),
                 // 缩放按钮
                 IconButton(
@@ -260,6 +338,8 @@ class _StudioTimelineState extends State<StudioTimeline> {
                           editingIndex: _editingIndex,
                           draftStart: _draftStart,
                           draftEnd: _draftEnd,
+                          inPoint: _effectiveInPoint,
+                          outPoint: _effectiveOutPoint,
                         ),
                       ),
                     ),
@@ -284,7 +364,12 @@ class _StudioTimelinePainter extends CustomPainter {
     this.editingIndex,
     this.draftStart,
     this.draftEnd,
+    this.inPoint,
+    this.outPoint,
   });
+
+  final double? inPoint;
+  final double? outPoint;
 
   final double currentSeconds;
   final double totalSeconds;
@@ -420,6 +505,30 @@ class _StudioTimelinePainter extends CustomPainter {
       ..lineTo(needleX, 8)
       ..close();
     canvas.drawPath(diamond, Paint()..color = Colors.redAccent);
+
+    // 4. 入点与出点选区高亮 (In/Out Selection Range)
+    if (inPoint != null || outPoint != null) {
+      final double selStart = (inPoint ?? 0.0) * pixelsPerSecond;
+      final double selEnd = (outPoint ?? totalSeconds) * pixelsPerSecond;
+      final double selWidth = math.max(2.0, selEnd - selStart);
+
+      final Paint selBg = Paint()..color = const Color(0x30F59E0B);
+      canvas.drawRect(Rect.fromLTWH(selStart, 0, selWidth, size.height), selBg);
+
+      final Paint bracketPaint = Paint()
+        ..color = const Color(0xFFD97706)
+        ..strokeWidth = 2.0;
+      if (inPoint != null) {
+        canvas.drawLine(Offset(selStart, 0), Offset(selStart, size.height), bracketPaint);
+        canvas.drawLine(Offset(selStart, 0), Offset(selStart + 6, 0), bracketPaint);
+        canvas.drawLine(Offset(selStart, size.height), Offset(selStart + 6, size.height), bracketPaint);
+      }
+      if (outPoint != null) {
+        canvas.drawLine(Offset(selEnd, 0), Offset(selEnd, size.height), bracketPaint);
+        canvas.drawLine(Offset(selEnd, 0), Offset(selEnd - 6, 0), bracketPaint);
+        canvas.drawLine(Offset(selEnd, size.height), Offset(selEnd - 6, size.height), bracketPaint);
+      }
+    }
   }
 
   String _formatTick(double sec) {
@@ -437,6 +546,8 @@ class _StudioTimelinePainter extends CustomPainter {
         oldDelegate.waveform != waveform ||
         oldDelegate.editingIndex != editingIndex ||
         oldDelegate.draftStart != draftStart ||
-        oldDelegate.draftEnd != draftEnd;
+        oldDelegate.draftEnd != draftEnd ||
+        oldDelegate.inPoint != inPoint ||
+        oldDelegate.outPoint != outPoint;
   }
 }

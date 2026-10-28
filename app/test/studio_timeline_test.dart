@@ -151,6 +151,51 @@ void main() {
     expect(changedStart, 0.0);
     expect(changedEnd, isNotNull);
     expect(changedEnd!, greaterThan(10.0));
+    controller.dispose();
+  });
+
+  testWidgets('StudioTimeline 支持 I/O 快捷按钮标记入点与出点',
+      (WidgetTester tester) async {
+    final _FakeTimelineVideoBackend backend = _FakeTimelineVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/test.mp4');
+
+    double? inPt;
+    double? outPt;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudioTimeline(
+            controller: controller,
+            segments: const <Segment>[],
+            duration: 100.0,
+            onSeek: (_) {},
+            onInPointChanged: (double? p) => inPt = p,
+            onOutPointChanged: (double? p) => outPt = p,
+          ),
+        ),
+      ),
+    );
+
+    // 点击标记入点 (当前位置为 15.0s)
+    await tester.tap(find.byKey(const Key('timelineMarkIn')));
+    await tester.pumpAndSettle();
+    expect(inPt, 15.0);
+    expect(find.text('[ I 15.0s'), findsOneWidget);
+
+    // 点击标记出点
+    await tester.tap(find.byKey(const Key('timelineMarkOut')));
+    await tester.pumpAndSettle();
+    expect(outPt, 15.0);
+    expect(find.text('15.0s ]'), findsOneWidget);
+
+    // 清空选区
+    await tester.tap(find.byTooltip('清除选区'));
+    await tester.pumpAndSettle();
+    expect(inPt, isNull);
+    expect(outPt, isNull);
 
     controller.dispose();
   });

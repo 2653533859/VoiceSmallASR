@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:vsasr_app/src/asr/segment.dart';
@@ -33,11 +34,23 @@ abstract interface class TranslationProvider {
 }
 
 /// 可由调用方主动释放网络资源的 provider。
+/// 支持滑动窗口前后文参考（FullContext / Prompt Caching）的高阶翻译服务商契约。
+abstract interface class FullContextTranslationProvider
+    implements TranslationProvider {
+  Future<List<String>> translateWithContext(
+    List<String> texts, {
+    String? from,
+    required String to,
+    List<String> contextBefore = const <String>[],
+    List<String> contextAfter = const <String>[],
+  });
+}
+
+/// 可由调用方主动释放网络资源的 provider。
 abstract interface class ClosableTranslationProvider
     implements TranslationProvider {
   void close();
 }
-
 /// 翻译服务请求或响应无效时抛出的错误。
 class TranslationException implements Exception {
   const TranslationException(this.message, {this.statusCode});
@@ -101,6 +114,8 @@ Future<List<String>> translateTexts(
   List<String> texts, {
   String? from,
   required String to,
+  List<String> contextBefore = const <String>[],
+  List<String> contextAfter = const <String>[],
   TranslationRequestPolicy policy = const TranslationRequestPolicy(),
   TranslationCancellation? isCancelled,
 }) async {
@@ -121,9 +136,18 @@ Future<List<String>> translateTexts(
       throw const TranslationCancelledException();
     }
     try {
-      final List<String> translated = await provider
-          .translate(texts, from: from, to: target)
-          .timeout(policy.requestTimeout);
+      final Future<List<String>> callFuture =
+          (provider is FullContextTranslationProvider)
+              ? provider.translateWithContext(
+                  texts,
+                  from: from,
+                  to: target,
+                  contextBefore: contextBefore,
+                  contextAfter: contextAfter,
+                )
+              : provider.translate(texts, from: from, to: target);
+      final List<String> translated =
+          await callFuture.timeout(policy.requestTimeout);
       if (isCancelled?.call() == true) {
         throw const TranslationCancelledException();
       }
@@ -265,11 +289,20 @@ Future<TranscriptionResult> translateResult(
       final List<String> batch = texts.sublist(start, end);
       late final List<String> translatedBatch;
       try {
+        final List<String> contextBefore = start > 0
+            ? texts.sublist(math.max(0, start - 15), start)
+            : const <String>[];
+        final List<String> contextAfter = end < texts.length
+            ? texts.sublist(end, math.min(texts.length, end + 15))
+            : const <String>[];
+
         translatedBatch = await translateTexts(
           provider,
           batch,
           from: from,
           to: target,
+          contextBefore: contextBefore,
+          contextAfter: contextAfter,
           policy: policy,
           isCancelled: isCancelled,
         );

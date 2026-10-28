@@ -116,7 +116,8 @@ class TranslationProviderPreset {
 /// 请求使用 `messages`，要求模型只返回与输入等长的 JSON 字符串数组，
 /// 因此兼容大多数提供 OpenAI API 格式的第三方服务。API Key 只存在于
 /// provider 实例中，持久化由设置层的安全存储负责。
-class ApiTranslationProvider implements ClosableTranslationProvider {
+class ApiTranslationProvider
+    implements ClosableTranslationProvider, FullContextTranslationProvider {
   ApiTranslationProvider({
     required String apiKey,
     String endpoint = kDefaultTranslationApiEndpoint,
@@ -154,6 +155,17 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
     List<String> texts, {
     String? from,
     required String to,
+  }) {
+    return translateWithContext(texts, from: from, to: to);
+  }
+
+  @override
+  Future<List<String>> translateWithContext(
+    List<String> texts, {
+    String? from,
+    required String to,
+    List<String> contextBefore = const <String>[],
+    List<String> contextAfter = const <String>[],
   }) async {
     if (texts.isEmpty) return const <String>[];
     final String target = to.trim();
@@ -164,7 +176,13 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
       throw ArgumentError.value(texts, 'texts', '不能包含空文本');
     }
 
-    final Map<String, Object> payload = _payload(texts, from, target);
+    final Map<String, Object> payload = _payload(
+      texts,
+      from,
+      target,
+      contextBefore: contextBefore,
+      contextAfter: contextAfter,
+    );
     final http.Response response = await _client
         .post(
           _endpoint,
@@ -186,7 +204,6 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
     }
     return _parseTranslations(decoded, expected: texts.length);
   }
-
   @override
   void close() {
     if (_ownsClient) _client.close();
@@ -195,8 +212,10 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
   Map<String, Object> _payload(
     List<String> texts,
     String? from,
-    String target,
-  ) {
+    String target, {
+    List<String> contextBefore = const <String>[],
+    List<String> contextAfter = const <String>[],
+  }) {
     final String source = (from ?? '').trim();
     final String glossaryInstruction = _glossary.isEmpty
         ? ''
@@ -208,8 +227,10 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
         <String, String>{
           'role': 'system',
           'content':
-              '你是字幕翻译引擎。将输入的每条文本翻译成目标语言，保持原意、语气和顺序。'
-              '只返回 JSON 字符串数组，数组长度必须与输入文本数量相同，不要添加解释、Markdown 或代码围栏。'
+              '你是高水准影视字幕翻译引擎。'
+              '将输入对象中 "texts" 数组里的每一句逐条翻译成目标语言，保持原意、语气、人称代词和顺序。'
+              '如果提供了 "context_before"（前文参考）或 "context_after"（后文参考），仅供理解剧情语境与消除代词歧义，严禁翻译它们！'
+              '只返回 JSON 字符串数组，数组长度必须与 "texts" 严格相同，不要添加解释、Markdown 或代码围栏。'
               '$glossaryInstruction',
         },
         <String, String>{
@@ -219,7 +240,9 @@ class ApiTranslationProvider implements ClosableTranslationProvider {
                 ? 'auto'
                 : source,
             'target_language': target,
+            if (contextBefore.isNotEmpty) 'context_before': contextBefore,
             'texts': texts,
+            if (contextAfter.isNotEmpty) 'context_after': contextAfter,
           }),
         },
       ],
