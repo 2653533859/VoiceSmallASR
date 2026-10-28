@@ -118,4 +118,45 @@ void main() {
 
     controller.dispose();
   });
+
+  testWidgets('TranscriptDrawer 展开与收起带有过渡', (WidgetTester tester) async {
+    bool visible = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return Column(
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () => setState(() => visible = !visible),
+                    child: const Text('toggle'),
+                  ),
+                  TranscriptDrawer(
+                    visible: visible,
+                    child: const Text('drawer_content'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('drawer_content'), findsNothing);
+
+    await tester.tap(find.text('toggle'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100)); // halfway in animation
+    expect(find.text('drawer_content'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(find.text('drawer_content'), findsOneWidget);
+
+    await tester.tap(find.text('toggle'));
+    await tester.pumpAndSettle();
+    expect(find.text('drawer_content'), findsNothing);
+  });
 }

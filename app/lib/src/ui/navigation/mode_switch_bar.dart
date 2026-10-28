@@ -2,9 +2,35 @@
 /// 对齐 Vimpo 的「放映室 (Watch) ↔ 工作室 (Studio)」双模式交互规范，
 /// 同时保留 VoiceSmallASR 的「实时字幕」模式与原有测试可发现标签。
 library;
-
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
+
+/// 对齐 Vimpo 原版基于 Apple SwiftUI 的弹簧阻尼动画曲线 (response: 0.2s, dampingFraction: 0.85)。
+class VimpoSpringCurve extends Curve {
+  const VimpoSpringCurve({
+    this.response = 0.2,
+    this.dampingRatio = 0.85,
+  });
+
+  final double response;
+  final double dampingRatio;
+
+  @override
+  double transformInternal(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    final double omegaN = 2 * math.pi / response;
+    final double omegaD = omegaN * math.sqrt(1 - dampingRatio * dampingRatio);
+    final double realT = t * 0.25;
+    final double decay = math.exp(-dampingRatio * omegaN * realT);
+    final double val = 1.0 -
+        decay *
+            (math.cos(omegaD * realT) +
+                (dampingRatio * omegaN / omegaD) * math.sin(omegaD * realT));
+    return val.clamp(0.0, 1.01);
+  }
+}
 
 /// 顶部模式切换条目定义。
 class ModeSwitchItem {
@@ -64,6 +90,14 @@ class ModeSwitchBar extends StatelessWidget {
             tabAlignment: TabAlignment.center,
             dividerColor: Colors.transparent,
             indicatorSize: TabBarIndicatorSize.tab,
+            onTap: (int index) {
+              final TabController? controller = DefaultTabController.maybeOf(context);
+              controller?.animateTo(
+                index,
+                duration: const Duration(milliseconds: 200),
+                curve: const VimpoSpringCurve(),
+              );
+            },
             indicator: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(15),

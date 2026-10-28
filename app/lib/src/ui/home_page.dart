@@ -1439,6 +1439,67 @@ class _StubVideoPlayerBackend implements VideoPlayerBackend {
 }
 
 /// 「文件转写 / 实时字幕 / 视频播放」页签，采用紧凑现代的桌面 Studio 标签条。
+/// 对齐 Vimpo 的原位流转切换器：杜绝整页横向滑动，采用 200ms easeOut 淡入淡出过渡。
+class _VimpoViewSwitcher extends StatefulWidget {
+  const _VimpoViewSwitcher({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  State<_VimpoViewSwitcher> createState() => _VimpoViewSwitcherState();
+}
+
+class _VimpoViewSwitcherState extends State<_VimpoViewSwitcher> {
+  TabController? _controller;
+  int _currentIndex = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final TabController? newController = DefaultTabController.maybeOf(context);
+    if (newController != _controller) {
+      _controller?.removeListener(_handleTabChange);
+      _controller = newController;
+      _controller?.addListener(_handleTabChange);
+      if (_controller != null) {
+        _currentIndex = _controller!.index;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.removeListener(_handleTabChange);
+    super.dispose();
+  }
+
+  void _handleTabChange() {
+    if (_controller != null && _controller!.index != _currentIndex) {
+      setState(() {
+        _currentIndex = _controller!.index;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      reverseDuration: const Duration(milliseconds: 200),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (Widget child, Animation<double> animation) {
+        return FadeTransition(opacity: animation, child: child);
+      },
+      child: KeyedSubtree(
+        key: ValueKey<int>(_currentIndex),
+        child: widget.children[_currentIndex.clamp(0, widget.children.length - 1)],
+      ),
+    );
+  }
+}
+
+/// 「文件转写 / 实时字幕 / 视频播放」页签，采用紧凑现代的桌面 Studio 标签条。
 class _Tabs extends StatelessWidget {
   const _Tabs({required this.transcribe, this.live, this.video});
 
@@ -1457,7 +1518,9 @@ class _Tabs extends StatelessWidget {
             hasVideo: video != null,
           ),
           Expanded(
-            child: TabBarView(children: <Widget>[transcribe, ?live, ?video]),
+            child: _VimpoViewSwitcher(
+              children: <Widget>[transcribe, ?live, ?video],
+            ),
           ),
         ],
       ),

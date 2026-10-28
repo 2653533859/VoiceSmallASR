@@ -95,11 +95,12 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
         if (!_scrollController.hasClients) return;
         final int targetIndex = segments.indexOf(current);
         if (targetIndex >= 0) {
-          final double targetOffset = (targetIndex * 64.0)
+          final double viewport = _scrollController.position.viewportDimension;
+          final double targetOffset = ((targetIndex * 64.0) - (viewport / 2) + 32.0)
               .clamp(0.0, _scrollController.position.maxScrollExtent);
           _scrollController.animateTo(
             targetOffset,
-            duration: const Duration(milliseconds: 250),
+            duration: const Duration(milliseconds: 350),
             curve: Curves.easeOut,
           );
         }
@@ -376,6 +377,57 @@ class _TranscriptRowState extends State<_TranscriptRow> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 对齐 Vimpo 逐字稿侧栏抽屉过渡动画（从右边缘向左滑入 + 淡入，200ms easeOut）。
+class TranscriptDrawer extends StatelessWidget {
+  const TranscriptDrawer({
+    super.key,
+    required this.visible,
+    required this.child,
+    this.width = 320,
+  });
+
+  final bool visible;
+  final Widget child;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      reverseDuration: const Duration(milliseconds: 200),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (Widget child, Animation<double> animation) {
+        final Animation<Offset> offsetAnimation = Tween<Offset>(
+          begin: const Offset(1.0, 0.0),
+          end: Offset.zero,
+        ).animate(CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOut,
+          reverseCurve: Curves.easeIn,
+        ));
+
+        return SlideTransition(
+          position: offsetAnimation,
+          child: FadeTransition(
+            opacity: animation,
+            child: child,
+          ),
+        );
+      },
+      child: visible
+          ? SizedBox(
+              key: const ValueKey<String>('transcript_drawer_open'),
+              width: width,
+              child: child,
+            )
+          : const SizedBox.shrink(
+              key: ValueKey<String>('transcript_drawer_closed'),
+            ),
     );
   }
 }
