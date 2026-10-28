@@ -20,6 +20,8 @@ import 'package:vsasr_app/src/ui/batch_queue_store.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
+import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/settings_page.dart';
@@ -146,7 +148,8 @@ class _HomePageState extends State<HomePage> {
       widget.video ??
       VideoPlaybackController(backend: const _StubVideoPlayerBackend());
   late final bool _ownsVideo = widget.video == null;
-
+  VimpoNavSection _navSection = VimpoNavSection.allVideos;
+  bool _showSidebar = true;
   AppSettingsRepository get _settingsRepository =>
       widget.settings ?? AppSettingsRepository();
 
@@ -1350,66 +1353,142 @@ class _HomePageState extends State<HomePage> {
                   ),
           );
         }
-        return Scaffold(
-          backgroundColor: StudioColors.background,
-          appBar: AppBar(
-            toolbarHeight: 46,
-            titleSpacing: 16,
-            backgroundColor: StudioColors.surface,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            shape: const Border(
-              bottom: BorderSide(color: StudioColors.border, width: 1),
+        Widget content;
+        switch (_navSection) {
+          case VimpoNavSection.allVideos:
+            content = body;
+            break;
+          case VimpoNavSection.generalSettings:
+            content = VimpoGeneralSettingsView(
+              onSwitchLibrary: _openProject,
+            );
+            break;
+          case VimpoNavSection.speechSettings:
+          case VimpoNavSection.aiSettings:
+          case VimpoNavSection.translateSettings:
+            content = SettingsPage(
+              controller: c,
+              repository: widget.settings ?? AppSettingsRepository(),
+            );
+            break;
+          case VimpoNavSection.localImport:
+            content = body;
+            break;
+        }
+
+        final PreferredSizeWidget appBar = AppBar(
+          toolbarHeight: 46,
+          titleSpacing: 16,
+          backgroundColor: StudioColors.surface,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          shape: const Border(
+            bottom: BorderSide(color: StudioColors.border, width: 1),
+          ),
+          leading: IconButton(
+            tooltip: _showSidebar ? '收起边栏' : '展开边栏',
+            icon: Icon(
+              _showSidebar ? Icons.view_sidebar_rounded : Icons.view_sidebar_outlined,
+              size: 18,
+              color: StudioColors.textSecondary,
             ),
-            title: Row(
-              children: <Widget>[
-                Container(
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    color: StudioColors.primarySubtle,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Icon(
-                    Icons.graphic_eq_rounded,
-                    size: 18,
-                    color: StudioColors.primary,
-                  ),
+            onPressed: () => setState(() => _showSidebar = !_showSidebar),
+          ),
+          title: Row(
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: StudioColors.primarySubtle,
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                const SizedBox(width: 10),
-                const Text(
-                  'VoiceSmallASR Studio',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: StudioColors.textPrimary,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-              ],
-            ),
-            actions: <Widget>[
-              _LanguagePicker(controller: c, enabled: !(live?.busy ?? false)),
-              const SizedBox(width: 8),
-              BackgroundTaskCenterButton(
-                controller: c,
-                batch: _workflow.batch,
-                live: live,
-                registry: _backgroundTasks,
-                onPressed: () => unawaited(_openBackgroundTaskCenter()),
-              ),
-              IconButton(
-                tooltip: '设置',
-                onPressed: _openSettings,
-                icon: const Icon(Icons.settings_outlined, size: 18),
-                style: IconButton.styleFrom(
-                  foregroundColor: StudioColors.textSecondary,
-                  padding: const EdgeInsets.all(8),
+                child: const Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 18,
+                  color: StudioColors.primary,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
+              const Text(
+                'VoiceSmallASR Studio',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: StudioColors.textPrimary,
+                  letterSpacing: -0.2,
+                ),
+              ),
             ],
           ),
-          body: body,
+          actions: <Widget>[
+            _LanguagePicker(controller: c, enabled: !(live?.busy ?? false)),
+            const SizedBox(width: 8),
+            BackgroundTaskCenterButton(
+              controller: c,
+              batch: _workflow.batch,
+              live: live,
+              registry: _backgroundTasks,
+              onPressed: () => unawaited(_openBackgroundTaskCenter()),
+            ),
+            IconButton(
+              tooltip: '设置',
+              onPressed: _openSettings,
+              icon: const Icon(Icons.settings_outlined, size: 18),
+              style: IconButton.styleFrom(
+                foregroundColor: StudioColors.textSecondary,
+                padding: const EdgeInsets.all(8),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
+        );
+
+        return Scaffold(
+          backgroundColor: StudioColors.background,
+          body: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool isWide = constraints.maxWidth >= 960;
+              if (isWide && _showSidebar) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    VimpoSidebar(
+                      currentSection: _navSection,
+                      onSectionChanged: (VimpoNavSection s) {
+                        if (s == VimpoNavSection.localImport) {
+                          _openFile();
+                          return;
+                        }
+                        setState(() => _navSection = s);
+                      },
+                      videoCount: _workflow.recentProjects.length,
+                      onSwitchLibrary: _openProject,
+                      onFeedback: () {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('感谢支持 VoiceSmallASR！')),
+                        );
+                      },
+                    ),
+                    Expanded(
+                      child: Column(
+                        children: <Widget>[
+                          appBar,
+                          Expanded(child: content),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              } else {
+                return Column(
+                  children: <Widget>[
+                    appBar,
+                    Expanded(child: content),
+                  ],
+                );
+              }
+            },
+          ),
         );
       },
     );
