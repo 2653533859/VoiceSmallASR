@@ -1,6 +1,8 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/audio/waveform.dart';
 import 'package:vsasr_app/src/ui/studio/studio_timeline.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
@@ -86,6 +88,69 @@ void main() {
     // 点击收起按钮
     await tester.tap(find.byTooltip('收起时间轴'));
     expect(closed, isTrue);
+
+    controller.dispose();
+  });
+
+  testWidgets('StudioTimeline 支持波形数据与字幕分段边缘拖拽微调',
+      (WidgetTester tester) async {
+    final _FakeTimelineVideoBackend backend = _FakeTimelineVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/test.mp4');
+
+    int? changedIndex;
+    double? changedStart;
+    double? changedEnd;
+
+    const List<Segment> segments = <Segment>[
+      Segment(text: '段落一', start: 0.0, end: 10.0, index: 0),
+      Segment(text: '段落二', start: 12.0, end: 20.0, index: 1),
+    ];
+
+    final WaveformData wave = WaveformData(
+      Float32List.fromList(<double>[0.1, 0.5, 0.8, 0.6, 0.2]),
+      120.0,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            height: 140,
+            child: StudioTimeline(
+              controller: controller,
+              segments: segments,
+              duration: 120.0,
+              waveform: wave,
+              onSeek: (_) {},
+              onTimingChanged: (int idx, double s, double e) {
+                changedIndex = idx;
+                changedStart = s;
+                changedEnd = e;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final Finder timelineFinder = find.byType(StudioTimeline);
+    final Offset topLeft = tester.getTopLeft(timelineFinder);
+    // 视口宽度 600，跨度 30s -> 20 px/s
+    // 段落一 end 为 10.0s -> x = 200px
+    // 位于 topLeft.dx + 200, topLeft.dy + 36 + 40
+    final double targetX = topLeft.dx + 200.0;
+    final double targetY = topLeft.dy + 36.0 + 35.0;
+    final TestGesture gesture = await tester.startGesture(Offset(targetX, targetY));
+    await gesture.moveBy(const Offset(40, 0));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(changedIndex, 0);
+    expect(changedStart, 0.0);
+    expect(changedEnd, isNotNull);
+    expect(changedEnd!, greaterThan(10.0));
 
     controller.dispose();
   });

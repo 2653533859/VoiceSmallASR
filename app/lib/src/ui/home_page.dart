@@ -19,6 +19,7 @@ import 'package:vsasr_app/src/project/batch_translation_cache.dart';
 import 'package:vsasr_app/src/ui/batch_queue_store.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
+import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/settings_page.dart';
@@ -1263,6 +1264,24 @@ class _HomePageState extends State<HomePage> {
     live.setTranslationEnabled(true);
   }
 
+  Future<void> _handlePasteLink(String url) async {
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    const YtDlpDownloader downloader = YtDlpDownloader();
+    final bool available = await downloader.isAvailable();
+    if (!mounted) return;
+    if (!available) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('未检测到系统 yt-dlp，请在终端执行 brew install yt-dlp 安装后重试'),
+        ),
+      );
+      return;
+    }
+    messenger.showSnackBar(
+      SnackBar(content: Text('正在解析并下载视频：$url')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final LiveController? live = widget.live;
@@ -1296,6 +1315,7 @@ class _HomePageState extends State<HomePage> {
           batchBusy: batchBusy,
           settings: widget.settings,
           translationProviderResolver: _resolveStudioTranslationProvider,
+          onPasteLink: _handlePasteLink,
         );
 
         final Widget body;

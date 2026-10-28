@@ -45,6 +45,7 @@ class StudioWorkspace extends StatefulWidget {
     this.batchBusy = false,
     this.settings,
     this.translationProviderResolver,
+    this.onPasteLink,
   });
 
   final TranscribeController controller;
@@ -66,7 +67,7 @@ class StudioWorkspace extends StatefulWidget {
   final bool batchBusy;
   final AppSettingsRepository? settings;
   final Future<TranslationProvider?> Function()? translationProviderResolver;
-
+  final ValueChanged<String>? onPasteLink;
   @override
   State<StudioWorkspace> createState() => _StudioWorkspaceState();
 }
@@ -708,6 +709,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                   },
                   onOpenBatch: widget.onBatch,
                   onOpenProject: widget.onOpenProject,
+                  onPasteLink: widget.onPasteLink,
                 )
               : LayoutBuilder(
                   builder: (BuildContext context, BoxConstraints constraints) {
@@ -815,6 +817,9 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
             duration: widget.videoController.duration.inMicroseconds / 1000000.0,
             onSeek: (Duration pos) {
               unawaited(widget.videoController.seek(pos));
+            },
+            onTimingChanged: (int index, double start, double end) {
+              _handleUpdateSegment(index, start: start, end: end);
             },
             onClose: () => setState(() => _timelineDocked = false),
           ),
