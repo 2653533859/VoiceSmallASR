@@ -62,7 +62,7 @@ class StudioHeaderBar extends StatelessWidget {
 
     return Container(
       decoration: const BoxDecoration(
-        color: Colors.white,
+        color: StudioColors.surface,
         border: Border(
           bottom: BorderSide(color: StudioColors.border, width: 1),
         ),

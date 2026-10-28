@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/ui/studio/studio_inspector.dart';
 import 'package:vsasr_app/src/ui/studio/studio_timeline.dart';
@@ -26,6 +27,15 @@ class VimpoPlayerView extends StatefulWidget {
     this.targetLanguage = '简体中文',
     this.onBack,
     this.onTimingChanged,
+    this.onTranslate,
+    this.onExport,
+    this.onSaveProject,
+    this.onDiagnostics,
+    this.onHistory,
+    this.historyAvailable = false,
+    this.recentProjects = const <String>[],
+    this.onOpenRecentProject,
+    this.statusText = '',
   });
 
   final VideoPlaybackController controller;
@@ -36,7 +46,15 @@ class VimpoPlayerView extends StatefulWidget {
   final String targetLanguage;
   final VoidCallback? onBack;
   final void Function(int index, double start, double end)? onTimingChanged;
-
+  final VoidCallback? onTranslate;
+  final VoidCallback? onExport;
+  final VoidCallback? onSaveProject;
+  final VoidCallback? onDiagnostics;
+  final VoidCallback? onHistory;
+  final bool historyAvailable;
+  final List<String> recentProjects;
+  final ValueChanged<String>? onOpenRecentProject;
+  final String statusText;
   @override
   State<VimpoPlayerView> createState() => _VimpoPlayerViewState();
 }
@@ -182,7 +200,36 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                 ),
                 const Spacer(),
-                // 右侧按钮：(i) 信息与侧栏开关
+                if (widget.recentProjects.isNotEmpty)
+                  PopupMenuButton<String>(
+                    key: const Key('recentProjects'),
+                    tooltip: '最近项目',
+                    icon: const Icon(Icons.history_rounded, size: 18, color: Color(0xFF9E968F)),
+                    onSelected: widget.onOpenRecentProject,
+                    itemBuilder: (BuildContext context) {
+                      return widget.recentProjects.map((String path) {
+                        final String name = path.split('/').last.split('\\').last;
+                        return PopupMenuItem<String>(
+                          value: path,
+                          child: Text(name, style: const TextStyle(fontSize: 12)),
+                        );
+                      }).toList();
+                    },
+                  ),
+                if (widget.onDiagnostics != null)
+                  IconButton(
+                    key: const Key('performanceDiagnostics'),
+                    tooltip: '性能诊断报告',
+                    icon: const Icon(Icons.speed_rounded, size: 18, color: Color(0xFF9E968F)),
+                    onPressed: widget.onDiagnostics,
+                  ),
+                if (widget.historyAvailable && widget.onHistory != null)
+                  IconButton(
+                    key: const Key('performanceHistory'),
+                    tooltip: '性能历史',
+                    icon: const Icon(Icons.timeline_rounded, size: 18, color: Color(0xFF9E968F)),
+                    onPressed: widget.onHistory,
+                  ),
                 IconButton(
                   tooltip: '影片信息',
                   icon: const Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFF9E968F)),
@@ -513,32 +560,75 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Widget _buildTranscriptTabContent() {
+    final double totalSec = widget.controller.duration.inMicroseconds / 1000000.0;
     return Column(
       children: <Widget>[
-        // 工具栏：简体中文 · 日本語 与 复制按钮
+        // 工具栏：语言对标牌、快捷翻译、导出、保存与复制
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Text(
-                '${widget.targetLanguage} · ${widget.sourceLanguage}',
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF8A827A),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF24201D),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: const Color(0xFF332D29), width: 0.8),
+                ),
+                child: Text(
+                  '${widget.targetLanguage} · ${widget.sourceLanguage}',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFB5ACA2),
+                  ),
                 ),
               ),
-              const Spacer(),
+              if (widget.onTranslate != null)
+                TextButton.icon(
+                  key: const Key('translateSubtitle'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  ),
+                  icon: const Icon(Icons.translate_rounded, size: 12, color: Color(0xFFD97706)),
+                  label: const Text('翻译为中文', style: TextStyle(fontSize: 11, color: Color(0xFFD97706))),
+                  onPressed: widget.onTranslate,
+                ),
+              if (widget.onExport != null)
+                TextButton.icon(
+                  key: const Key('exportSubtitle'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  ),
+                  icon: const Icon(Icons.file_upload_outlined, size: 12, color: Color(0xFF9E968F)),
+                  label: const Text('导出字幕', style: TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                  onPressed: widget.onExport,
+                ),
+              if (widget.onSaveProject != null)
+                TextButton.icon(
+                  key: const Key('saveProject'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  ),
+                  icon: const Icon(Icons.save_outlined, size: 12, color: Color(0xFF9E968F)),
+                  label: const Text('保存项目', style: TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                  onPressed: widget.onSaveProject,
+                ),
               IconButton(
                 tooltip: '复制完整字幕文稿',
-                icon: const Icon(Icons.copy_rounded, size: 14, color: Color(0xFF9E968F)),
+                icon: const Icon(Icons.copy_rounded, size: 13, color: Color(0xFF9E968F)),
                 onPressed: _copyAllTranscript,
               ),
             ],
           ),
         ),
         const Divider(color: Color(0xFF26211E), height: 1),
-
         // 逐字稿行列表 (左侧时间码，右侧上译文下原文)
         Expanded(
           child: ListView.separated(
@@ -608,6 +698,35 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 ),
                               ),
                             ],
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                Text(
+                                  '${formatTimestamp(s.start, sep: '.')} → ${formatTimestamp(s.end, sep: '.')}',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    fontFamily: 'monospace',
+                                    color: Color(0xFF6B635B),
+                                  ),
+                                ),
+                                if (s.language.trim().isNotEmpty) ...<Widget>[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF211D1A),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                    child: Text(
+                                      s.language == 'yue' ? '粤语' : s.language,
+                                      style: const TextStyle(fontSize: 9, color: Color(0xFF9E968F)),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -616,6 +735,33 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 ),
               );
             },
+          ),
+        ),
+        const Divider(color: Color(0xFF26211E), height: 1),
+        // 底部统计与状态栏
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          color: const Color(0xFF141210),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '${widget.result.segments.length} 段　音频 ${(widget.result.duration > 0 ? widget.result.duration : totalSec).toStringAsFixed(2)}s',
+                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF7A7269), fontFamily: 'monospace'),
+                    ),
+                    Text(
+                      widget.statusText.trim().isNotEmpty
+                          ? widget.statusText
+                          : '识别完成：${widget.result.segments.length} 段',
+                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF9E968F)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ],

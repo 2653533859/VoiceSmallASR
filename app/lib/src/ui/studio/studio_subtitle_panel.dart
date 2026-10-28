@@ -309,7 +309,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: StudioColors.surface,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: StudioColors.border),
       ),
@@ -396,7 +396,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                           : null,
                   contentPadding: EdgeInsets.zero,
                   filled: true,
-                  fillColor: Colors.white,
+                  fillColor: StudioColors.surfaceElevated,
                 ),
               ),
             ),
@@ -493,8 +493,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
         '${formatTimestamp(segment.start, sep: '.')} → ${formatTimestamp(segment.end, sep: '.')} (${duration.toStringAsFixed(2)}s)';
 
     Color cardBorder = StudioColors.border;
-    Color cardBg = Colors.white;
-
+    Color cardBg = StudioColors.surfaceElevated;
     if (isActive) {
       cardBorder = StudioColors.activeSegmentBorder;
       cardBg = StudioColors.activeSegmentBg;
@@ -786,7 +785,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                 vertical: 6,
               ),
               filled: true,
-              fillColor: Colors.white,
+              fillColor: StudioColors.surfaceSubtle,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(4),
                 borderSide: const BorderSide(color: StudioColors.primary),

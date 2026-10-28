@@ -89,7 +89,9 @@ class _VsasrAppState extends State<VsasrApp> {
     return MaterialApp(
       title: 'VoiceSmallASR',
       debugShowCheckedModeBanner: false,
-      theme: StudioTheme.lightTheme,
+      theme: StudioTheme.darkTheme,
+      darkTheme: StudioTheme.darkTheme,
+      themeMode: ThemeMode.dark,
       home: HomePage(
         controller: _controller,
         live: _live,

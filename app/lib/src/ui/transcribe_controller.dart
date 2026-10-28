@@ -224,6 +224,19 @@ class TranscribeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 清理当前转写结果并返回空闲状态（例如从播放器返回影视库）。
+  void clearResult() {
+    _filePath = null;
+    _result = null;
+    _elapsed = null;
+    _performanceReport = null;
+    _statusText = '';
+    _errorText = null;
+    _progress = null;
+    _stage = JobStage.idle;
+    notifyListeners();
+  }
+
   /// 最近一次识别耗时。
   Duration? get elapsed => _elapsed;
 

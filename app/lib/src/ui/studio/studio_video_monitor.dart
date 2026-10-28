@@ -141,7 +141,7 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: StudioColors.surface,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: StudioColors.border),
       ),
@@ -415,7 +415,7 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
                             setState(() => _looping = value);
                             widget.onToggleLoop?.call(value);
                           },
-                  backgroundColor: Colors.white,
+                  backgroundColor: StudioColors.surfaceElevated,
                   selectedColor: StudioColors.primarySubtle,
                   checkmarkColor: StudioColors.primary,
                   side: BorderSide(

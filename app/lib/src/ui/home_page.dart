@@ -22,6 +22,7 @@ import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
+import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/settings_page.dart';
@@ -1353,27 +1354,67 @@ class _HomePageState extends State<HomePage> {
                   ),
           );
         }
+        final bool hasActiveMedia = (c.filePath != null && c.result != null && !c.busy) ||
+            (c.result != null && c.result!.segments.isNotEmpty && !c.busy);
+        final String activeMovieTitle = c.filePath != null
+            ? c.filePath!.split('/').last.split('\\').last
+            : '当前影片';
+
+        final Widget playerView = (c.result != null && hasActiveMedia)
+            ? VimpoPlayerView(
+                videoTitle: activeMovieTitle,
+                controller: _video,
+                result: c.result!,
+                sourceLanguage: c.language == 'ja'
+                    ? '日本語'
+                    : c.language == 'yue'
+                        ? '粤语'
+                        : c.language == 'en'
+                            ? 'English'
+                            : '中文',
+                targetLanguage: '简体中文',
+                onBack: () {
+                  _video.pause();
+                  c.clearResult();
+                  setState(() {
+                    _navSection = VimpoNavSection.allVideos;
+                  });
+                },
+                onTranslate: _translate,
+                onExport: _exportFile,
+                onSaveProject: _saveProject,
+                onDiagnostics: _showPerformanceReport,
+                onHistory: _showPerformanceHistory,
+                historyAvailable: _workflow.hasPerformanceHistory,
+                recentProjects: _workflow.recentProjects,
+                onOpenRecentProject: _openRecentProject,
+                statusText: c.statusText,
+              )
+            : const SizedBox.shrink();
+
         Widget content;
-        switch (_navSection) {
-          case VimpoNavSection.allVideos:
-            content = body;
-            break;
-          case VimpoNavSection.generalSettings:
-            content = VimpoGeneralSettingsView(
-              onSwitchLibrary: _openProject,
-            );
-            break;
-          case VimpoNavSection.speechSettings:
-          case VimpoNavSection.aiSettings:
-          case VimpoNavSection.translateSettings:
-            content = SettingsPage(
-              controller: c,
-              repository: widget.settings ?? AppSettingsRepository(),
-            );
-            break;
-          case VimpoNavSection.localImport:
-            content = body;
-            break;
+        if (hasActiveMedia && _navSection == VimpoNavSection.allVideos) {
+          content = playerView;
+        } else {
+          switch (_navSection) {
+            case VimpoNavSection.allVideos:
+            case VimpoNavSection.localImport:
+              content = body;
+              break;
+            case VimpoNavSection.generalSettings:
+              content = VimpoGeneralSettingsView(
+                onSwitchLibrary: _openProject,
+              );
+              break;
+            case VimpoNavSection.speechSettings:
+            case VimpoNavSection.aiSettings:
+            case VimpoNavSection.translateSettings:
+              content = SettingsPage(
+                controller: c,
+                repository: widget.settings ?? AppSettingsRepository(),
+              );
+              break;
+          }
         }
 
         final PreferredSizeWidget appBar = AppBar(
@@ -1443,11 +1484,22 @@ class _HomePageState extends State<HomePage> {
           ],
         );
 
+        final bool showTopAppBar = !hasActiveMedia || _navSection != VimpoNavSection.allVideos;
+
         return Scaffold(
           backgroundColor: StudioColors.background,
           body: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final bool isWide = constraints.maxWidth >= 960;
+              final Widget mainArea = showTopAppBar
+                  ? Column(
+                      children: <Widget>[
+                        appBar,
+                        Expanded(child: content),
+                      ],
+                    )
+                  : content;
+
               if (isWide && _showSidebar) {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1469,23 +1521,11 @@ class _HomePageState extends State<HomePage> {
                         );
                       },
                     ),
-                    Expanded(
-                      child: Column(
-                        children: <Widget>[
-                          appBar,
-                          Expanded(child: content),
-                        ],
-                      ),
-                    ),
+                    Expanded(child: mainArea),
                   ],
                 );
               } else {
-                return Column(
-                  children: <Widget>[
-                    appBar,
-                    Expanded(child: content),
-                  ],
-                );
+                return mainArea;
               }
             },
           ),
