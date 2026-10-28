@@ -21,6 +21,8 @@ import 'package:vsasr_app/src/video/video_playback_controller.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/studio/studio_inspector.dart';
+import 'package:vsasr_app/src/ui/studio/studio_timeline.dart';
+
 class StudioWorkspace extends StatefulWidget {
   const StudioWorkspace({
     super.key,
@@ -80,7 +82,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
   String? _sourcePath;
   StudioStyleConfig _inspectorStyle = const StudioStyleConfig();
   bool _showInspector = false;
-
+  bool _timelineDocked = false;
   List<MediaItemRecord> _buildMediaRecords(List<String> paths) {
     return paths.map((String path) {
       final String name = path.replaceAll('\\', '/').split('/').last;
@@ -652,6 +654,14 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                     label: const Text('字幕质量检查'),
                   ),
                   TextButton.icon(
+                    key: const Key('studioTimelineDock'),
+                    onPressed: c.filePath == null
+                        ? null
+                        : () => setState(() => _timelineDocked = !_timelineDocked),
+                    icon: Icon(_timelineDocked ? Icons.view_timeline_rounded : Icons.view_timeline_outlined),
+                    label: Text(_timelineDocked ? '收起时间轴' : '多轨时间轴'),
+                  ),
+                  TextButton.icon(
                     key: const Key('studioToggleInspector'),
                     onPressed: () => setState(() => _showInspector = !_showInspector),
                     icon: Icon(_showInspector ? Icons.tune_rounded : Icons.tune_outlined),
@@ -797,6 +807,17 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                   },
                 ),
         ),
+        // 底部常驻多轨时间轴 (StudioTimeline)
+        if (_timelineDocked && segments.isNotEmpty)
+          StudioTimeline(
+            controller: widget.videoController,
+            segments: segments,
+            duration: widget.videoController.duration.inMicroseconds / 1000000.0,
+            onSeek: (Duration pos) {
+              unawaited(widget.videoController.seek(pos));
+            },
+            onClose: () => setState(() => _timelineDocked = false),
+          ),
         // 底部统计栏
         if (result != null && !result.isEmpty)
           _StudioFooter(controller: c, result: result),

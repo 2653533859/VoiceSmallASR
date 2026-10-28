@@ -18,6 +18,7 @@ import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/batch_translation_cache.dart';
 import 'package:vsasr_app/src/ui/batch_queue_store.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
+import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/settings_page.dart';
@@ -596,9 +597,13 @@ class _HomePageState extends State<HomePage> {
       } else {
         final String? path = selected.path;
         if (path == null) throw const FormatException('项目文件没有可读取的路径');
-        final LoadProjectFile load =
-            widget.loadProjectFile ?? const ProjectFileStore().load;
-        project = await load(path);
+        if (isVimpoBundle(Directory(path))) {
+          project = await loadVimpoBundle(Directory(path));
+        } else {
+          final LoadProjectFile load =
+              widget.loadProjectFile ?? const ProjectFileStore().load;
+          project = await load(path);
+        }
       }
       await widget.controller.loadProject(project);
       await _checkProjectMedia();
