@@ -30,19 +30,15 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   String _selectedBrowser = '不使用';
   String _ytDlpStatus = '已纳管 · 运行正常';
   final String _ffmpegStatus = '9.0.2 · 由 Vimpo 管理';
-  bool _isChecking = false;
 
   Future<void> _detectComponents() async {
     widget.onRedetectComponents?.call();
     if (widget.onRedetectComponents != null) return;
-
-    setState(() => _isChecking = true);
     try {
       final bool available = await const YtDlpDownloader().isAvailable();
       final String? resolved = await const YtDlpDownloader().resolveExecutable();
       if (!mounted) return;
       setState(() {
-        _isChecking = false;
         if (available) {
           _ytDlpStatus = '已就绪 · ${resolved != null ? resolved.split('/').last : '系统环境'}';
         } else {
@@ -50,7 +46,6 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
         }
       });
     } catch (_) {
-      if (mounted) setState(() => _isChecking = false);
     }
   }
   @override

@@ -629,6 +629,9 @@ class _HomePageState extends State<HomePage> {
       }
       await widget.controller.loadProject(project);
       await _checkProjectMedia();
+      if (project.mediaPath != null && await _mediaFileExists(project.mediaPath)) {
+        await _video.open(project.mediaPath!);
+      }
       final VsasrProject currentProject = widget.controller.projectSnapshot;
       final String? recentPath = await _workflow.projectPathForRecent(
         project: currentProject,
@@ -647,6 +650,60 @@ class _HomePageState extends State<HomePage> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('打开项目失败：$error')));
     }
+  }
+
+  Future<void> _handleOpenMediaRecord(MediaItemRecord item) async {
+    // 1. 如果条目是包含 item.json 的 Vimpo 目录工程包（例如 /Volumes/EAGET/VV/影视库.vimpo/xxx）
+    final Directory candidateDir = Directory(item.id);
+    if (isVimpoBundle(candidateDir)) {
+      try {
+        final VsasrProject project = await loadVimpoBundle(candidateDir);
+        await widget.controller.loadProject(project);
+        final String? videoPath = project.mediaPath ?? (item.mediaPath.isNotEmpty ? item.mediaPath : null);
+        if (videoPath != null && await File(videoPath).exists()) {
+          await _video.open(videoPath);
+        }
+        if (!mounted) return;
+        setState(() {});
+        return;
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开影视条目失败：$error')),
+        );
+        return;
+      }
+    }
+
+    // 2. 如果是 .vsasr.json 项目文件
+    if (item.mediaPath.endsWith('.vsasr.json')) {
+      await _openProjectAt(item.mediaPath);
+      return;
+    }
+
+    // 3. 如果是本地存在的音视频媒体文件（.mp4, .ts, .mkv, .mov 等）
+    final File mediaFile = File(item.mediaPath);
+    if (await mediaFile.exists()) {
+      try {
+        await _video.open(item.mediaPath);
+        // 如果该媒体还没有字幕结果，启动识别
+        if (widget.controller.result == null || widget.controller.filePath != item.mediaPath) {
+          unawaited(widget.controller.transcribeFile(item.mediaPath));
+        }
+        if (!mounted) return;
+        setState(() {});
+        return;
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开视频文件失败：$error')),
+        );
+        return;
+      }
+    }
+
+    // 4. 其他情况回退
+    await _openProjectAt(item.mediaPath);
   }
 
   Future<bool> _mediaFileExists(String? path) async {
@@ -1450,9 +1507,7 @@ class _HomePageState extends State<HomePage> {
                   items: displayItems,
                   libraryTitle: _navSection == VimpoNavSection.localImport ? '本地导入' : '全部影片',
                   onImportMedia: _openFile,
-                  onOpenMedia: (MediaItemRecord item) {
-                    _openRecentProject(item.mediaPath);
-                  },
+                  onOpenMedia: _handleOpenMediaRecord,
                   onOpenBatch: _openBatch,
                   onOpenProject: _openProject,
                   onPasteLink: _handlePasteLink,
