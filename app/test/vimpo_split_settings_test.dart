@@ -1,0 +1,141 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/asr/model_manager.dart';
+import 'package:vsasr_app/src/settings/app_settings.dart';
+import 'package:vsasr_app/src/settings/translation_secrets.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_translate_settings_view.dart';
+import 'package:vsasr_app/src/ui/transcribe_controller.dart';
+import 'support/fake_asr.dart';
+
+void main() {
+  late Directory workspace;
+
+  setUp(() => workspace = Directory.systemTemp.createTempSync('vsasr_test'));
+  tearDown(() => workspace.deleteSync(recursive: true));
+
+  AppSettingsRepository createRepo() => AppSettingsRepository(
+        preferences: _FakePreferenceStore(),
+        secrets: TranslationSecrets(store: _FakeSecretStore()),
+      );
+
+  testWidgets('VimpoSpeechSettingsView 渲染模型管理与识别分句参数', (WidgetTester tester) async {
+    writeFakeModel(workspace.path);
+    final controller = TranscribeController(
+      decoder: FakeDecoder(),
+      models: ModelManager(root: workspace.path),
+      launch: ({
+        required AsrConfig config,
+        required bool allowDownload,
+        required ModelProgress onModelProgress,
+      }) async => FakeTranscriber(),
+    );
+    await controller.refreshModel();
+    addTearDown(controller.shutdown);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoSpeechSettingsView(
+            controller: controller,
+            repository: createRepo(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('语音识别'), findsOneWidget);
+    expect(find.text('模型管理'), findsOneWidget);
+    expect(find.text('SenseVoice-Small (int8 ONNX)'), findsOneWidget);
+    expect(find.textContaining('状态：已就绪'), findsOneWidget);
+    expect(find.text('下载镜像源'), findsOneWidget);
+    expect(find.text('默认语音语言'), findsOneWidget);
+    expect(find.text('微弱声音优化预设 (+6 dB)'), findsOneWidget);
+  });
+
+  testWidgets('VimpoAiSettingsView 渲染 OpenAI-Compatible 接口配置与快捷预设', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoAiSettingsView(
+            repository: createRepo(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI 服务'), findsOneWidget);
+    expect(find.text('服务商快捷预设'), findsOneWidget);
+    expect(find.text('DeepSeek (推荐高性价比)'), findsOneWidget);
+    expect(find.text('Base URL / Endpoint'), findsOneWidget);
+    expect(find.text('API Key'), findsOneWidget);
+    expect(find.text('Model Name'), findsOneWidget);
+    expect(find.text('测试连接'), findsOneWidget);
+    expect(find.text('保存配置'), findsOneWidget);
+  });
+
+  testWidgets('VimpoTranslateSettingsView 渲染目标语言、Prompt 与术语表', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoTranslateSettingsView(
+            repository: createRepo(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('翻译'), findsOneWidget);
+    expect(find.text('翻译目标语言'), findsOneWidget);
+    expect(find.text('联系上下全文翻译 (Full-Context)'), findsOneWidget);
+    expect(find.text('智能翻译提示词 (Prompt Template)'), findsOneWidget);
+    expect(find.text('固定专有名词术语表 (Glossary)'), findsOneWidget);
+    expect(find.text('保存翻译设置'), findsOneWidget);
+  });
+}
+
+class _FakePreferenceStore implements PreferenceStore {
+  final Map<String, String> strings = <String, String>{};
+  final Map<String, bool> bools = <String, bool>{};
+  final Map<String, int> ints = <String, int>{};
+  final Map<String, double> doubles = <String, double>{};
+
+  @override
+  Future<String?> readString(String key) async => strings[key];
+  @override
+  Future<bool?> readBool(String key) async => bools[key];
+  @override
+  Future<int?> readInt(String key) async => ints[key];
+  @override
+  Future<double?> readDouble(String key) async => doubles[key];
+  @override
+  Future<void> writeString(String key, String value) async => strings[key] = value;
+  @override
+  Future<void> writeBool(String key, bool value) async => bools[key] = value;
+  @override
+  Future<void> writeInt(String key, int value) async => ints[key] = value;
+  @override
+  Future<void> writeDouble(String key, double value) async => doubles[key] = value;
+}
+
+class _FakeSecretStore implements SecretStore {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> read(String key) async => values[key];
+  @override
+  Future<void> write(String key, String value) async => values[key] = value;
+  @override
+  Future<void> delete(String key) async => values.remove(key);
+}

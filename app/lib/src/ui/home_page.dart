@@ -22,12 +22,16 @@ import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_translate_settings_view.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/project/vimpo_library_loader.dart';
+import 'package:vsasr_app/src/settings/settings_page.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
-import 'package:vsasr_app/src/settings/settings_page.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_page.dart';
 import 'package:vsasr_app/src/ui/live_controller.dart';
 import 'package:vsasr_app/src/ui/batch_page.dart';
@@ -153,9 +157,19 @@ class _HomePageState extends State<HomePage> {
   late final bool _ownsVideo = widget.video == null;
   VimpoNavSection _navSection = VimpoNavSection.allVideos;
   bool _showSidebar = true;
+  List<MediaItemRecord> _scannedLibraryItems = <MediaItemRecord>[];
+  final String _currentLibraryPath = '/Volumes/EAGET/VV/影视库.vimpo';
+
+  Future<void> _scanLibrary() async {
+    final List<MediaItemRecord> scanned = await scanVimpoLibrary(_currentLibraryPath);
+    if (!mounted) return;
+    setState(() {
+      _scannedLibraryItems = scanned;
+    });
+  }
+
   AppSettingsRepository get _settingsRepository =>
       widget.settings ?? AppSettingsRepository();
-
   BatchTranslationCache get _batchTranslationCache =>
       widget.batchTranslationCache ?? const BatchTranslationCache();
 
@@ -181,6 +195,7 @@ class _HomePageState extends State<HomePage> {
           onBatchRecovery: _showBatchRecoveryPrompt,
         ),
       );
+      unawaited(_scanLibrary());
     });
   }
 
@@ -1422,9 +1437,18 @@ class _HomePageState extends State<HomePage> {
               if (!c.modelReady) {
                 content = _ModelSetupView(controller: c);
               } else {
+                final List<MediaItemRecord> candidateItems = _scannedLibraryItems.isNotEmpty
+                    ? _scannedLibraryItems
+                    : _buildMediaRecords(_workflow.recentProjects);
+                // 彻底过滤掉任何非真实的默认假影片（如 VoiceSmallASR 00:00）
+                final List<MediaItemRecord> displayItems = candidateItems.where((it) {
+                  if (it.title == 'VoiceSmallASR' && it.duration == Duration.zero) return false;
+                  return true;
+                }).toList();
+
                 content = WallView(
-                  items: _buildMediaRecords(_workflow.recentProjects),
-                  libraryTitle: '全部影片',
+                  items: displayItems,
+                  libraryTitle: _navSection == VimpoNavSection.localImport ? '本地导入' : '全部影片',
                   onImportMedia: _openFile,
                   onOpenMedia: (MediaItemRecord item) {
                     _openRecentProject(item.mediaPath);
@@ -1476,14 +1500,26 @@ class _HomePageState extends State<HomePage> {
               break;
             case VimpoNavSection.generalSettings:
               content = VimpoGeneralSettingsView(
-                onSwitchLibrary: _openProject,
+                currentLibraryPath: _currentLibraryPath,
+                onSwitchLibrary: () async {
+                  await _openProject();
+                  await _scanLibrary();
+                },
               );
               break;
             case VimpoNavSection.speechSettings:
-            case VimpoNavSection.aiSettings:
-            case VimpoNavSection.translateSettings:
-              content = SettingsPage(
+              content = VimpoSpeechSettingsView(
                 controller: c,
+                repository: widget.settings ?? AppSettingsRepository(),
+              );
+              break;
+            case VimpoNavSection.aiSettings:
+              content = VimpoAiSettingsView(
+                repository: widget.settings ?? AppSettingsRepository(),
+              );
+              break;
+            case VimpoNavSection.translateSettings:
+              content = VimpoTranslateSettingsView(
                 repository: widget.settings ?? AppSettingsRepository(),
               );
               break;
@@ -1614,13 +1650,11 @@ class _HomePageState extends State<HomePage> {
                     VimpoSidebar(
                       currentSection: _navSection,
                       onSectionChanged: (VimpoNavSection s) {
-                        if (s == VimpoNavSection.localImport) {
-                          _openFile();
-                          return;
-                        }
                         setState(() => _navSection = s);
                       },
-                      videoCount: _workflow.recentProjects.length,
+                      videoCount: _scannedLibraryItems.isNotEmpty
+                          ? _scannedLibraryItems.length
+                          : _workflow.recentProjects.length,
                       onSwitchLibrary: _openProject,
                       onFeedback: () {
                         ScaffoldMessenger.of(context).showSnackBar(

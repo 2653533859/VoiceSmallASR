@@ -2,7 +2,7 @@
 library;
 
 import 'package:flutter/material.dart';
-
+import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 class VimpoGeneralSettingsView extends StatefulWidget {
   const VimpoGeneralSettingsView({
     super.key,
@@ -28,7 +28,31 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   bool _autoCheckUpdate = true;
   bool _fullscreenOnOpen = false;
   String _selectedBrowser = '不使用';
+  String _ytDlpStatus = '已纳管 · 运行正常';
+  final String _ffmpegStatus = '9.0.2 · 由 Vimpo 管理';
+  bool _isChecking = false;
 
+  Future<void> _detectComponents() async {
+    widget.onRedetectComponents?.call();
+    if (widget.onRedetectComponents != null) return;
+
+    setState(() => _isChecking = true);
+    try {
+      final bool available = await const YtDlpDownloader().isAvailable();
+      final String? resolved = await const YtDlpDownloader().resolveExecutable();
+      if (!mounted) return;
+      setState(() {
+        _isChecking = false;
+        if (available) {
+          _ytDlpStatus = '已就绪 · ${resolved != null ? resolved.split('/').last : '系统环境'}';
+        } else {
+          _ytDlpStatus = '未检测到 · 请通过 brew install yt-dlp 安装';
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isChecking = false);
+    }
+  }
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -170,12 +194,12 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     child: const Icon(Icons.arrow_downward_rounded, size: 18, color: Color(0xFFF59E0B)),
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text('yt-dlp', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
-                        Text('已纳管 · 运行正常', style: TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                        const Text('yt-dlp', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
+                        Text(_ytDlpStatus, style: const TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
                       ],
                     ),
                   ),
@@ -203,12 +227,12 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     child: const Icon(Icons.movie_creation_rounded, size: 18, color: Color(0xFF10B981)),
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text('FFmpeg', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
-                        Text('9.0.2 · 由 Vimpo 管理', style: TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                        const Text('FFmpeg', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
+                        Text(_ffmpegStatus, style: const TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
                       ],
                     ),
                   ),
@@ -232,7 +256,10 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     ),
                   ),
                   TextButton(
-                    onPressed: widget.onRedetectComponents,
+                    onPressed: () {
+                      _detectComponents();
+                      widget.onRedetectComponents?.call();
+                    },
                     child: const Text('重新检测', style: TextStyle(fontSize: 12, color: Color(0xFF3B82F6))),
                   ),
                 ],

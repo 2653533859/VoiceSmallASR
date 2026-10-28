@@ -1,0 +1,337 @@
+/// Vimpo 1:1 像素级「翻译」专属设置面板（提示词、上下文全文参考与术语表）。
+library;
+
+import 'package:flutter/material.dart';
+import 'package:vsasr_app/src/translation/api_provider.dart';
+import 'package:vsasr_app/src/settings/app_settings.dart';
+
+class VimpoTranslateSettingsView extends StatefulWidget {
+  const VimpoTranslateSettingsView({
+    super.key,
+    this.repository,
+  });
+
+  final AppSettingsRepository? repository;
+
+  @override
+  State<VimpoTranslateSettingsView> createState() => _VimpoTranslateSettingsViewState();
+}
+
+class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView> {
+  late final AppSettingsRepository _repo = widget.repository ?? AppSettingsRepository();
+  String _targetLanguage = 'zh-CN';
+  bool _enableContext = true;
+  int _contextWindowSize = 15;
+
+  static const String _defaultPrompt =
+      '你是一位精通口语与影视文化的专业字幕翻译家。请将以下台词翻译为符合语境、地道自然的中文，保留情绪、口吻与角色性格，严禁直译生搬硬套。';
+  final TextEditingController _promptController = TextEditingController(text: _defaultPrompt);
+
+  final TextEditingController _glossaryFromController = TextEditingController();
+  final TextEditingController _glossaryToController = TextEditingController();
+  final Map<String, String> _glossary = <String, String>{
+    'NTR': '戴绿帽',
+    'CA': '空姐',
+    'SenseVoice': 'SenseVoice',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _glossaryFromController.dispose();
+    _glossaryToController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSettings() async {
+    final settings = await _repo.loadTranslationApiSettings();
+    if (!mounted) return;
+    setState(() {
+      _targetLanguage = settings.targetLanguage.isNotEmpty ? settings.targetLanguage : 'zh-Hans';
+      if (settings.glossary.isNotEmpty) {
+        _glossary.clear();
+        for (final line in settings.glossary.split('\n')) {
+          final parts = line.split('=');
+          if (parts.length == 2 && parts[0].trim().isNotEmpty) {
+            _glossary[parts[0].trim()] = parts[1].trim();
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _saveSettings() async {
+    final current = await _repo.loadTranslationApiSettings();
+    final updated = TranslationApiSettings(
+      endpoint: current.endpoint,
+      model: current.model,
+      targetLanguage: _targetLanguage,
+      glossary: _glossary.entries.map((e) => '${e.key}=${e.value}').join('\n'),
+    );
+    await _repo.saveTranslationApiSettings(updated);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('翻译配置与提示词已保存')),
+      );
+    }
+  }
+
+  void _addGlossaryTerm() {
+    final from = _glossaryFromController.text.trim();
+    final to = _glossaryToController.text.trim();
+    if (from.isEmpty || to.isEmpty) return;
+
+    setState(() {
+      _glossary[from] = to;
+      _glossaryFromController.clear();
+      _glossaryToController.clear();
+    });
+    _saveSettings();
+  }
+
+  void _removeGlossaryTerm(String key) {
+    setState(() => _glossary.remove(key));
+    _saveSettings();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: const Color(0xFF141210),
+      child: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        children: <Widget>[
+          const Text(
+            '翻译',
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFFEDEDED),
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '对齐 Vimpo 智能断句与全篇上下文机制，借助提示词让大模型理解剧情脉络，大幅消除口语翻译的代词混淆与错位。',
+            style: TextStyle(fontSize: 12.5, color: Color(0xFF8A827A)),
+          ),
+          const SizedBox(height: 24),
+
+          // 分组 1: 目标语言与模式
+          _buildGroupHeader('基本选项'),
+          _buildSettingsCard(
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Text('翻译目标语言', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  const Spacer(),
+                  DropdownButton<String>(
+                    value: _targetLanguage,
+                    dropdownColor: const Color(0xFF211D1A),
+                    underline: const SizedBox.shrink(),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFD4CDC5)),
+                    items: const <Map<String, String>>[
+                      <String, String>{'code': 'zh-CN', 'label': '简体中文 (zh-CN)'},
+                      <String, String>{'code': 'zh-Hans', 'label': '简体中文 (zh-Hans)'},
+                      <String, String>{'code': 'zh-TW', 'label': '繁體中文 (zh-TW)'},
+                      <String, String>{'code': 'zh-Hant', 'label': '繁體中文 (zh-Hant)'},
+                      <String, String>{'code': 'en', 'label': 'English'},
+                      <String, String>{'code': 'ja', 'label': '日本語'},
+                    ].map((m) => DropdownMenuItem<String>(value: m['code']!, child: Text(m['label']!))).toList(),
+                    onChanged: (String? val) {
+                      if (val != null) {
+                        setState(() => _targetLanguage = val);
+                        _saveSettings();
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const Divider(color: Color(0xFF26211E), height: 20),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('联系上下全文翻译 (Full-Context)', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  subtitle: const Text('翻译当前字幕批次时自动注入前后台词，大幅提升代词（你/他/她）与前后呼应的连贯性', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+                  value: _enableContext,
+                  activeTrackColor: const Color(0xFFD97706),
+                  onChanged: (bool val) => setState(() => _enableContext = val),
+                ),
+              ),
+              if (_enableContext) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    const Text('上下文参考窗口', style: TextStyle(fontSize: 12, color: Color(0xFF9E968F))),
+                    const Spacer(),
+                    Text('前后各 $_contextWindowSize 句', style: const TextStyle(fontSize: 12, color: Color(0xFFD97706), fontWeight: FontWeight.w600)),
+                  ],
+                ),
+                Slider(
+                  value: _contextWindowSize.toDouble(),
+                  min: 5,
+                  max: 30,
+                  divisions: 5,
+                  activeColor: const Color(0xFFD97706),
+                  onChanged: (double v) => setState(() => _contextWindowSize = v.toInt()),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // 分组 2: 自定义 Prompt 提示词
+          _buildGroupHeader('智能翻译提示词 (Prompt Template)'),
+          _buildSettingsCard(
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Text('系统提示词', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFFD4CDC5))),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => setState(() => _promptController.text = _defaultPrompt),
+                    child: const Text('恢复默认 Prompt', style: TextStyle(fontSize: 11, color: Color(0xFFD97706))),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _promptController,
+                maxLines: 4,
+                style: const TextStyle(fontSize: 12.5, color: Color(0xFFEDEDED), height: 1.4),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: const Color(0xFF26211E),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // 分组 3: 术语表 (Glossary)
+          _buildGroupHeader('固定专有名词术语表 (Glossary)'),
+          _buildSettingsCard(
+            children: <Widget>[
+              const Text(
+                '锁定人名、术语或特定俚语，强制翻译为指定内容：',
+                style: TextStyle(fontSize: 11.5, color: Color(0xFF7A7269)),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _glossaryFromController,
+                      style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: const Color(0xFF26211E),
+                        hintText: '原词 (如 NTR)',
+                        hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Text('→', style: TextStyle(color: Color(0xFF7A7269))),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _glossaryToController,
+                      style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: const Color(0xFF26211E),
+                        hintText: '译词 (如 戴绿帽)',
+                        hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF2E2824),
+                      foregroundColor: const Color(0xFFD97706),
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: _addGlossaryTerm,
+                    child: const Text('添加'),
+                  ),
+                ],
+              ),
+              if (_glossary.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: _glossary.entries.map((entry) {
+                    return Chip(
+                      backgroundColor: const Color(0xFF26211E),
+                      side: const BorderSide(color: Color(0xFF38312B), width: 0.8),
+                      label: Text('${entry.key} → ${entry.value}', style: const TextStyle(fontSize: 11, color: Color(0xFFD4CDC5))),
+                      deleteIcon: const Icon(Icons.close, size: 12, color: Color(0xFF8A827A)),
+                      onDeleted: () => _removeGlossaryTerm(entry.key),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFD97706),
+                foregroundColor: const Color(0xFF141210),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+              ),
+              icon: const Icon(Icons.check_rounded, size: 16),
+              label: const Text('保存翻译设置', style: TextStyle(fontWeight: FontWeight.w700)),
+              onPressed: _saveSettings,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8, left: 4),
+      child: Text(
+        title,
+        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF8A827A), letterSpacing: 0.3),
+      ),
+    );
+  }
+
+  Widget _buildSettingsCard({required List<Widget> children}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C1917),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF26211E), width: 0.8),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+    );
+  }
+}
