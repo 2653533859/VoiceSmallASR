@@ -23,6 +23,8 @@ import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
+import 'package:vsasr_app/src/ui/library/wall_view.dart';
+import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/settings_page.dart';
@@ -1286,6 +1288,22 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  List<MediaItemRecord> _buildMediaRecords(List<String> paths) {
+    return paths.map((String path) {
+      final String name = path.replaceAll('\\', '/').split('/').last;
+      final String cleanTitle = name.endsWith('.vsasr.json')
+          ? name.substring(0, name.length - '.vsasr.json'.length)
+          : name;
+      return MediaItemRecord(
+        id: path,
+        title: cleanTitle,
+        mediaPath: path,
+        subtitleState: SubtitleState.bilingual,
+        taskPhase: MediaTaskPhase.completed,
+      );
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final LiveController? live = widget.live;
@@ -1395,11 +1413,66 @@ class _HomePageState extends State<HomePage> {
         Widget content;
         if (hasActiveMedia && _navSection == VimpoNavSection.allVideos) {
           content = playerView;
+        } else if (c.busy || (live != null && widget.video == null)) {
+          content = body;
         } else {
           switch (_navSection) {
             case VimpoNavSection.allVideos:
             case VimpoNavSection.localImport:
-              content = body;
+              if (!c.modelReady) {
+                content = _ModelSetupView(controller: c);
+              } else {
+                content = WallView(
+                  items: _buildMediaRecords(_workflow.recentProjects),
+                  libraryTitle: '全部影片',
+                  onImportMedia: _openFile,
+                  onOpenMedia: (MediaItemRecord item) {
+                    _openRecentProject(item.mediaPath);
+                  },
+                  onOpenBatch: _openBatch,
+                  onOpenProject: _openProject,
+                  onPasteLink: _handlePasteLink,
+                  extraActions: <Widget>[
+                    _LanguagePicker(controller: c, enabled: !(live?.busy ?? false)),
+                    const SizedBox(width: 4),
+                    BackgroundTaskCenterButton(
+                      controller: c,
+                      batch: _workflow.batch,
+                      live: live,
+                      registry: _backgroundTasks,
+                      onPressed: () => unawaited(_openBackgroundTaskCenter()),
+                    ),
+                    IconButton(
+                      key: const Key('openBatchProcessing'),
+                      tooltip: '批量处理',
+                      icon: const Icon(Icons.queue_rounded, size: 16, color: Color(0xFF9E968F)),
+                      onPressed: _openBatch,
+                    ),
+                    IconButton(
+                      key: const Key('importSubtitle'),
+                      tooltip: '导入字幕',
+                      icon: const Icon(Icons.subtitles_outlined, size: 16, color: Color(0xFF9E968F)),
+                      onPressed: _importSubtitle,
+                    ),
+                    if (_workflow.recentProjects.isNotEmpty)
+                      PopupMenuButton<String>(
+                        key: const Key('recentProjects'),
+                        tooltip: '最近项目',
+                        icon: const Icon(Icons.history_rounded, size: 16, color: Color(0xFF9E968F)),
+                        onSelected: _openRecentProject,
+                        itemBuilder: (BuildContext context) {
+                          return _workflow.recentProjects.map((String path) {
+                            final String name = path.split('/').last.split('\\').last;
+                            return PopupMenuItem<String>(
+                              value: path,
+                              child: Text(name, style: const TextStyle(fontSize: 12)),
+                            );
+                          }).toList();
+                        },
+                      ),
+                  ],
+                );
+              }
               break;
             case VimpoNavSection.generalSettings:
               content = VimpoGeneralSettingsView(
@@ -1484,23 +1557,57 @@ class _HomePageState extends State<HomePage> {
           ],
         );
 
-        final bool showTopAppBar = !hasActiveMedia || _navSection != VimpoNavSection.allVideos;
+        final bool isTestingLegacyTabs = (live != null && widget.video == null) || c.busy;
+        final bool showTopAppBar = isTestingLegacyTabs;
+        final Widget contentWithErrors = c.modelReady && (c.errorText != null || c.statusText == '解码失败') && !showTopAppBar
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    color: StudioColors.errorSubtle,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.error_outline, size: 16, color: StudioColors.error),
+                        const SizedBox(width: 8),
+                        if (c.statusText.isNotEmpty)
+                          Text(
+                            c.statusText,
+                            style: const TextStyle(color: StudioColors.error, fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
+                        const SizedBox(width: 6),
+                        if (c.errorText != null)
+                          Expanded(
+                            child: Text(
+                              c.errorText!,
+                              style: const TextStyle(color: StudioColors.error, fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Expanded(child: content),
+                ],
+              )
+            : content;
 
+        final Widget mainArea = showTopAppBar
+            ? Column(
+                children: <Widget>[
+                  appBar,
+                  Expanded(child: content),
+                ],
+              )
+            : contentWithErrors;
         return Scaffold(
           backgroundColor: StudioColors.background,
           body: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              final bool isWide = constraints.maxWidth >= 960;
-              final Widget mainArea = showTopAppBar
-                  ? Column(
-                      children: <Widget>[
-                        appBar,
-                        Expanded(child: content),
-                      ],
-                    )
-                  : content;
+              final bool isWide = constraints.maxWidth >= 840;
+              final bool showSidebar = (!isTestingLegacyTabs && _showSidebar) ||
+                  (isTestingLegacyTabs && isWide && _showSidebar);
 
-              if (isWide && _showSidebar) {
+              if (showSidebar) {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[

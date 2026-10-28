@@ -41,98 +41,186 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          decoration: BoxDecoration(
-            color: StudioColors.surface,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: _isHovered ? StudioColors.primary : StudioColors.border,
-              width: _isHovered ? 1.5 : 1.0,
-            ),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: _isHovered
-                    ? StudioColors.primary.withValues(alpha: 0.08)
-                    : const Color(0x08000000),
-                blurRadius: _isHovered ? 12 : 4,
-                offset: Offset(0, _isHovered ? 4 : 2),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              // 封面图与状态覆盖
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(9),
-                  ),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      _buildCover(item),
-                      // 顶部渐变与画质标牌
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            // 16:9 封面缩略图 (带圆角与悬浮微缩放)
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    AnimatedScale(
+                      scale: _isHovered ? 1.03 : 1.0,
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOut,
+                      child: _buildCover(item),
+                    ),
                       Positioned(
-                        top: 8,
-                        left: 8,
+                        top: 6,
+                        left: 6,
                         child: _buildBadge(item.resolution),
                       ),
-                      // 底部时长标牌
+                    // 如果正在识别/处理，在底部显示水平进度条与状态
+                    if (item.taskPhase == MediaTaskPhase.transcribing ||
+                        item.taskPhase == MediaTaskPhase.translating ||
+                        item.taskPhase == MediaTaskPhase.queued) ...<Widget>[
+                      _buildTaskOverlay(item),
                       Positioned(
-                        bottom: 8,
-                        right: 8,
-                        child: _buildBadge(item.formattedDuration),
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: LinearProgressIndicator(
+                          value: item.progress > 0 ? item.progress : null,
+                          minHeight: 3.5,
+                          backgroundColor: Colors.black38,
+                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFD97706)),
+                        ),
                       ),
-                      // 正在处理状态蒙层
-                      if (item.taskPhase == MediaTaskPhase.transcribing ||
-                          item.taskPhase == MediaTaskPhase.translating ||
-                          item.taskPhase == MediaTaskPhase.queued)
-                        _buildTaskOverlay(item),
-                      // 原文件丢失警告蒙层
-                      if (item.taskPhase == MediaTaskPhase.missing)
-                        _buildMissingOverlay(),
                     ],
-                  ),
-                ),
-              ),
-              // 下方标题与字幕药丸
-              Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: StudioColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: <Widget>[
-                        _buildSubtitlePill(item),
-                        const Spacer(),
-                        if (item.lineCount > 0)
-                          Text(
-                            '${item.lineCount} 行',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: StudioColors.textMuted,
-                            ),
-                          ),
-                      ],
-                    ),
+                    if (item.taskPhase == MediaTaskPhase.missing)
+                      _buildMissingOverlay(),
                   ],
                 ),
               ),
-            ],
+            ),
+            const SizedBox(height: 7),
+            // 元数据行：左侧 🔗 [日] [中] 标牌，右侧时长 (对齐 Vimpo 卡片行)
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.link_rounded,
+                  size: 13,
+                  color: Color(0xFF7A7269),
+                ),
+                _buildSubtitlePill(item),
+                const SizedBox(width: 4),
+                _buildLangBadge('日'),
+                const SizedBox(width: 3),
+                _buildLangBadge('中'),
+                const Spacer(),
+                if (item.lineCount > 0) ...<Widget>[
+                  Text(
+                    '${item.lineCount} 行',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      color: Color(0xFF7A7269),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  item.formattedDuration,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF9E968F),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            // 标题行：粗白字单行截断
+            Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFFEDEDED),
+                letterSpacing: -0.1,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBadge(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTaskOverlay(MediaItemRecord item) {
+    final String label = switch (item.taskPhase) {
+      MediaTaskPhase.transcribing => '识别中 ${(item.progress * 100).toInt()}%',
+      MediaTaskPhase.translating => '翻译中 ${(item.progress * 100).toInt()}%',
+      MediaTaskPhase.queued => '排队中',
+      _ => '处理中',
+    };
+    return Container(
+      color: Colors.black.withValues(alpha: 0.55),
+      child: Center(
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubtitlePill(MediaItemRecord item) {
+    final String text = switch (item.subtitleState) {
+      SubtitleState.bilingual => '双语',
+      SubtitleState.recognizedOnly => '原声 · 语音识别',
+      SubtitleState.embeddedOnly => '原声 · 视频自带',
+      SubtitleState.none => '还没有字幕',
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF26211E),
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(color: const Color(0xFF38312B), width: 0.8),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: Color(0xFFD97706),
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLangBadge(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1B18),
+        borderRadius: BorderRadius.circular(2),
+        border: Border.all(color: const Color(0xFF4A423A), width: 0.8),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFFB5ACA2),
         ),
       ),
     );
@@ -145,71 +233,14 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
         fit: BoxFit.cover,
       );
     }
-    // 默认音频/视频占位色块
+    // 默认深黑灰色占位色块 (对齐 Vimpo SONE-614 无封面样式)
     return Container(
-      color: StudioColors.surfaceElevated,
-      child: Center(
+      color: const Color(0xFF26221E),
+      child: const Center(
         child: Icon(
-          Icons.graphic_eq_rounded,
+          Icons.play_circle_outline_rounded,
           size: 32,
-          color: StudioColors.borderActive,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBadge(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTaskOverlay(MediaItemRecord item) {
-    final String label = switch (item.taskPhase) {
-      MediaTaskPhase.transcribing =>
-        '识别中 ${(item.progress * 100).toInt()}%',
-      MediaTaskPhase.translating =>
-        '翻译中 ${(item.progress * 100).toInt()}%',
-      MediaTaskPhase.queued => '排队中',
-      _ => '处理中',
-    };
-
-    return Container(
-      color: Colors.black.withValues(alpha: 0.55),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.2,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+          color: Color(0xFF4A423A),
         ),
       ),
     );
@@ -239,44 +270,4 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     );
   }
 
-  Widget _buildSubtitlePill(MediaItemRecord item) {
-    final (String text, Color bg, Color fg) = switch (item.subtitleState) {
-      SubtitleState.bilingual => (
-        '双语',
-        StudioColors.primarySubtle,
-        StudioColors.primary
-      ),
-      SubtitleState.recognizedOnly => (
-        '原声 · 语音识别',
-        StudioColors.successSubtle,
-        StudioColors.success
-      ),
-      SubtitleState.embeddedOnly => (
-        '原声 · 视频自带',
-        StudioColors.surfaceElevated,
-        StudioColors.textSecondary
-      ),
-      SubtitleState.none => (
-        '还没有字幕',
-        StudioColors.surfaceElevated,
-        StudioColors.textMuted
-      ),
-    };
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: fg,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
 }
