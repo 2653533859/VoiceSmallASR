@@ -30,7 +30,7 @@ import 'package:vsasr_app/src/video/video_cache_manager_dialog.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_page.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
-
+import 'package:vsasr_app/src/ui/player/transcript_panel.dart';
 /// 选择视频文件，取消时返回 null。
 typedef PickVideoFile = Future<String?> Function();
 
@@ -94,7 +94,7 @@ class _VideoPageState extends State<VideoPage> {
   double? _translationProgress;
   int _translationGeneration = 0;
   int _videoQuarterTurns = 0;
-
+  bool _showTranscriptDrawer = false;
   late final VideoPlaylistCoordinator _playlistCoordinator =
       VideoPlaylistCoordinator(
         controller: widget.controller,
@@ -707,6 +707,17 @@ class _VideoPageState extends State<VideoPage> {
     }
   }
 
+  void _handleRenameSpeaker(String oldName, String newName, TranscriptionResult currentResult) {
+    final List<Segment> updated = currentResult.segments.map((Segment s) {
+      if (s.speaker == oldName) {
+        return s.copyWith(speaker: newName);
+      }
+      return s;
+    }).toList();
+    _applyEditedResult(currentResult.copyWith(segments: updated));
+    setState(() {});
+  }
+
   Future<void> _selectEmbeddedSubtitleTrack(
     VideoPlaybackController video,
   ) async {
@@ -1118,6 +1129,22 @@ class _VideoPageState extends State<VideoPage> {
                     hasLinkedResult: hasLinkedResult,
                     result: result,
                   ),
+                  FilterChip(
+                    key: const Key('videoShowTranscriptDrawer'),
+                    avatar: Icon(
+                      _showTranscriptDrawer
+                          ? Icons.subtitles_rounded
+                          : Icons.subtitles_outlined,
+                      size: 16,
+                    ),
+                    label: Text(_showTranscriptDrawer ? '收起文稿' : '显示字幕文稿'),
+                    selected: _showTranscriptDrawer,
+                    onSelected: hasLinkedResult
+                        ? (bool selected) {
+                            setState(() => _showTranscriptDrawer = selected);
+                          }
+                        : null,
+                  ),
                   OutlinedButton.icon(
                     key: const Key('videoShowPlaylist'),
                     onPressed: _showPlaylist,
@@ -1183,70 +1210,88 @@ class _VideoPageState extends State<VideoPage> {
               ),
             ],
             Expanded(
-              flex: hasLinkedResult ? 3 : 4,
-              child: VideoSurface(
-                controller: video,
-                current: current,
-                style: _subtitleStyle,
-                displayMode: _subtitleDisplayMode,
-                quarterTurns: _videoQuarterTurns,
-                controls: video.filePath == null
-                    ? null
-                    : VideoPlaybackControls(
-                        controller: video,
-                        onPrevious:
-                            _playlistCoordinator.currentPlaylistIndex > 0
-                            ? () => unawaited(
-                                _playlistCoordinator.openPlaylistVideo(
-                                  _playlistCoordinator.currentPlaylistIndex - 1,
-                                ),
-                              )
-                            : null,
-                        onNext:
-                            _playlistCoordinator.currentPlaylistIndex >= 0 &&
-                                _playlistCoordinator.currentPlaylistIndex + 1 <
-                                    _playlistCoordinator.playlist.length
-                            ? () => unawaited(
-                                _playlistCoordinator.openPlaylistVideo(
-                                  _playlistCoordinator.currentPlaylistIndex + 1,
-                                ),
-                              )
-                            : null,
-                        hasSubtitles: hasLinkedResult,
-                        subtitleDisplayMode: _subtitleDisplayMode,
-                        onSubtitleDisplayModeChanged: _setSubtitleDisplayMode,
-                        translationEnabled:
-                            _playlistCoordinator.translationEnabled,
-                        onTranslationEnabledChanged: (bool enabled) =>
-                            unawaited(_setTranslationEnabled(enabled)),
-                      ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Expanded(
+                          flex: (hasLinkedResult && !_showTranscriptDrawer) ? 3 : 4,
+                          child: VideoSurface(
+                            controller: video,
+                            current: current,
+                            style: _subtitleStyle,
+                            displayMode: _subtitleDisplayMode,
+                            quarterTurns: _videoQuarterTurns,
+                            controls: video.filePath == null
+                                ? null
+                                : VideoPlaybackControls(
+                                    controller: video,
+                                    onPrevious:
+                                        _playlistCoordinator.currentPlaylistIndex > 0
+                                        ? () => unawaited(
+                                            _playlistCoordinator.openPlaylistVideo(
+                                              _playlistCoordinator.currentPlaylistIndex - 1,
+                                            ),
+                                          )
+                                        : null,
+                                    onNext:
+                                        _playlistCoordinator.currentPlaylistIndex >= 0 &&
+                                            _playlistCoordinator.currentPlaylistIndex + 1 <
+                                                _playlistCoordinator.playlist.length
+                                        ? () => unawaited(
+                                            _playlistCoordinator.openPlaylistVideo(
+                                              _playlistCoordinator.currentPlaylistIndex + 1,
+                                            ),
+                                          )
+                                        : null,
+                                    hasSubtitles: hasLinkedResult,
+                                    subtitleDisplayMode: _subtitleDisplayMode,
+                                    onSubtitleDisplayModeChanged: _setSubtitleDisplayMode,
+                                    translationEnabled:
+                                        _playlistCoordinator.translationEnabled,
+                                    onTranslationEnabledChanged: (bool enabled) =>
+                                        unawaited(_setTranslationEnabled(enabled)),
+                                  ),
+                          ),
+                        ),
+                        if (hasLinkedResult &&
+                            !_showTranscriptDrawer &&
+                            _subtitleDisplayMode != VideoSubtitleDisplayMode.off)
+                          Expanded(
+                            flex: 2,
+                            child: VideoSubtitleList(
+                              controller: video,
+                              result: result,
+                              displayMode: _subtitleDisplayMode,
+                            ),
+                          )
+                        else if (video.filePath == null)
+                          const Expanded(
+                            child: Center(child: Text('打开视频，或先在「文件转写」页签识别一个视频')),
+                          ),
+                      ],
+                    ),
+                  ),
+                  TranscriptDrawer(
+                    visible: _showTranscriptDrawer && hasLinkedResult,
+                    width: 320,
+                    child: hasLinkedResult
+                        ? TranscriptPanel(
+                            controller: video,
+                            result: result,
+                            displayMode: _subtitleDisplayMode,
+                            onRenameSpeaker: (String oldName, String newName) {
+                              _handleRenameSpeaker(oldName, newName, result);
+                            },
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               ),
             ),
-            if (video.errorText != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                child: Text(
-                  video.errorText!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-            if (hasLinkedResult &&
-                _subtitleDisplayMode != VideoSubtitleDisplayMode.off)
-              Expanded(
-                flex: 2,
-                child: VideoSubtitleList(
-                  controller: video,
-                  result: result,
-                  displayMode: _subtitleDisplayMode,
-                ),
-              )
-            else if (video.filePath == null)
-              const Expanded(
-                child: Center(child: Text('打开视频，或先在「文件转写」页签识别一个视频')),
-              ),
           ],
         );
         return CallbackShortcuts(

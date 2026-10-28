@@ -18,7 +18,9 @@ import 'package:vsasr_app/src/ui/studio/studio_video_monitor.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
-
+import 'package:vsasr_app/src/ui/library/wall_view.dart';
+import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/ui/studio/studio_inspector.dart';
 class StudioWorkspace extends StatefulWidget {
   const StudioWorkspace({
     super.key,
@@ -76,7 +78,43 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
   int _subtitleGeneration = 0;
   TranscriptionResult? _sourceResult;
   String? _sourcePath;
+  StudioStyleConfig _inspectorStyle = const StudioStyleConfig();
+  bool _showInspector = false;
 
+  List<MediaItemRecord> _buildMediaRecords(List<String> paths) {
+    return paths.map((String path) {
+      final String name = path.replaceAll('\\', '/').split('/').last;
+      final String cleanTitle = name.endsWith('.vsasr.json')
+          ? name.substring(0, name.length - '.vsasr.json'.length)
+          : name;
+      return MediaItemRecord(
+        id: path,
+        title: cleanTitle,
+        mediaPath: path,
+        subtitleState: SubtitleState.bilingual,
+        taskPhase: MediaTaskPhase.completed,
+      );
+    }).toList();
+  }
+
+  List<ClipSuggestion> _buildSuggestions(List<Segment> segs) {
+    if (segs.isEmpty) return const <ClipSuggestion>[];
+    final List<ClipSuggestion> list = <ClipSuggestion>[];
+    for (int i = 0; i < segs.length && i < 5; i++) {
+      final Segment s = segs[i];
+      if (s.text.trim().isNotEmpty) {
+        list.add(ClipSuggestion(
+          id: 'clip-$i',
+          title: '片段 ${i + 1} (${s.start.toStringAsFixed(1)}s)',
+          start: s.start,
+          end: s.end,
+          summary: s.text,
+          score: 5,
+        ));
+      }
+    }
+    return list;
+  }
   @override
   void initState() {
     super.initState();
@@ -613,6 +651,12 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                     icon: const Icon(Icons.fact_check_outlined),
                     label: const Text('字幕质量检查'),
                   ),
+                  TextButton.icon(
+                    key: const Key('studioToggleInspector'),
+                    onPressed: () => setState(() => _showInspector = !_showInspector),
+                    icon: Icon(_showInspector ? Icons.tune_rounded : Icons.tune_outlined),
+                    label: Text(_showInspector ? '收起审查' : '审查抽屉'),
+                  ),
                 ],
               ),
             ),
@@ -642,82 +686,116 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
               ],
             ),
           ),
-        // 双栏 Studio 工作区
+        // 双栏 Studio 工作区 或 资料库网格
         Expanded(
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final bool isWide = constraints.maxWidth >= 720;
-              final Widget monitor = StudioVideoMonitor(
-                controller: widget.videoController,
-                segments: segments,
-                suspendLoop: _timelineOpen,
-                displayMode: _displayMode,
-                onDisplayModeChanged: (VideoSubtitleDisplayMode mode) {
-                  setState(() => _displayMode = mode);
-                },
-                onOpenMedia: widget.onOpen,
-                onSegmentSelected: (Segment s) {
-                  unawaited(
-                    widget.videoController.seek(
-                      Duration(
-                        microseconds: (s.start * Duration.microsecondsPerSecond)
-                            .round(),
-                      ),
-                    ),
-                  );
-                },
-              );
-
-              final Widget subtitlePanel = IgnorePointer(
-                ignoring: c.busy,
-                child: StudioSubtitlePanel(
-                  segments: segments,
-                  videoController: widget.videoController,
-                  onSeek: (Duration pos) {
-                    unawaited(widget.videoController.seek(pos));
+          child: (c.filePath == null && segments.isEmpty)
+              ? WallView(
+                  items: _buildMediaRecords(widget.recentProjects),
+                  showActions: false,
+                  onImportMedia: widget.onOpen,
+                  onOpenMedia: (MediaItemRecord item) {
+                    widget.onOpenRecentProject(item.mediaPath);
                   },
-                  onUpdateSegment: _handleUpdateSegment,
-                  onUpdateTranslation: _handleUpdateTranslation,
-                  onSplitSegment: _handleSplitSegment,
-                  onMergeSegments: _handleMergeSegments,
-                  onDeleteSegment: _handleDeleteSegment,
-                  onRetryTranslation: _retrySingleTranslation,
-                  canRetryTranslation: (_) =>
-                      widget.translationProviderResolver != null,
-                  isRetryingTranslation: (Segment s) => _retryingTranslation
-                      .contains(_StudioSegmentIdentity.fromSegment(s)),
-                ),
-              );
+                  onOpenBatch: widget.onBatch,
+                  onOpenProject: widget.onOpenProject,
+                )
+              : LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    final bool isWide = constraints.maxWidth >= 720;
+                    final Widget monitor = StudioVideoMonitor(
+                      controller: widget.videoController,
+                      segments: segments,
+                      suspendLoop: _timelineOpen,
+                      displayMode: _displayMode,
+                      onDisplayModeChanged: (VideoSubtitleDisplayMode mode) {
+                        setState(() => _displayMode = mode);
+                      },
+                      onOpenMedia: widget.onOpen,
+                      onSegmentSelected: (Segment s) {
+                        unawaited(
+                          widget.videoController.seek(
+                            Duration(
+                              microseconds: (s.start * Duration.microsecondsPerSecond).round(),
+                            ),
+                          ),
+                        );
+                      },
+                    );
 
-              if (isWide) {
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      // 左侧视频监视器
-                      Expanded(flex: 6, child: monitor),
-                      const SizedBox(width: 14),
-                      // 右侧字幕编辑列表
-                      Expanded(flex: 5, child: subtitlePanel),
-                    ],
-                  ),
-                );
-              } else {
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      SizedBox(height: 240, child: monitor),
-                      const SizedBox(height: 10),
-                      Expanded(child: subtitlePanel),
-                    ],
-                  ),
-                );
-              }
-            },
-          ),
+                    final Widget subtitlePanel = IgnorePointer(
+                      ignoring: c.busy,
+                      child: StudioSubtitlePanel(
+                        segments: segments,
+                        videoController: widget.videoController,
+                        onSeek: (Duration pos) {
+                          unawaited(widget.videoController.seek(pos));
+                        },
+                        onUpdateSegment: _handleUpdateSegment,
+                        onUpdateTranslation: _handleUpdateTranslation,
+                        onSplitSegment: _handleSplitSegment,
+                        onMergeSegments: _handleMergeSegments,
+                        onDeleteSegment: _handleDeleteSegment,
+                        onRetryTranslation: _retrySingleTranslation,
+                        canRetryTranslation: (_) =>
+                            widget.translationProviderResolver != null,
+                        isRetryingTranslation: (Segment s) => _retryingTranslation
+                            .contains(_StudioSegmentIdentity.fromSegment(s)),
+                      ),
+                    );
+
+                    final Widget inspector = SizedBox(
+                      width: 280,
+                      child: StudioInspector(
+                        style: _inspectorStyle,
+                        onStyleChanged: (StudioStyleConfig s) {
+                          setState(() => _inspectorStyle = s);
+                        },
+                        suggestions: _buildSuggestions(segments),
+                        onSelectSuggestion: (ClipSuggestion clip) {
+                          unawaited(widget.videoController.seek(Duration(
+                            microseconds: (clip.start * Duration.microsecondsPerSecond).round(),
+                          )));
+                        },
+                      ),
+                    );
+
+                    if (isWide) {
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            // 左侧视频监视器
+                            Expanded(flex: _showInspector ? 5 : 6, child: monitor),
+                            const SizedBox(width: 14),
+                            // 中间字幕编辑列表
+                            Expanded(flex: _showInspector ? 4 : 5, child: subtitlePanel),
+                            if (_showInspector) ...<Widget>[
+                              const SizedBox(width: 14),
+                              inspector,
+                            ],
+                          ],
+                        ),
+                      );
+                    } else {
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            SizedBox(height: 240, child: monitor),
+                            const SizedBox(height: 10),
+                            Expanded(child: subtitlePanel),
+                            if (_showInspector) ...<Widget>[
+                              const SizedBox(height: 10),
+                              SizedBox(height: 220, child: inspector),
+                            ],
+                          ],
+                        ),
+                      );
+                    }
+                  },
+                ),
         ),
         // 底部统计栏
         if (result != null && !result.isEmpty)

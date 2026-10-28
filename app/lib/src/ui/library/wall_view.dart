@@ -16,6 +16,7 @@ class WallView extends StatefulWidget {
     required this.onOpenBatch,
     this.onPasteLink,
     this.libraryTitle = '全部影片',
+    this.showActions = true,
   });
 
   final List<MediaItemRecord> items;
@@ -25,6 +26,7 @@ class WallView extends StatefulWidget {
   final VoidCallback onOpenBatch;
   final ValueChanged<String>? onPasteLink;
   final String libraryTitle;
+  final bool showActions;
 
   @override
   State<WallView> createState() => _WallViewState();
@@ -51,16 +53,18 @@ class _WallViewState extends State<WallView> {
     return Column(
       children: <Widget>[
         // 顶部工具栏：链接输入与快速导入 (LinkField + Import Actions)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          decoration: const BoxDecoration(
-            color: StudioColors.surface,
-            border: Border(
-              bottom: BorderSide(color: StudioColors.border, width: 1),
+        if (widget.showActions)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            decoration: const BoxDecoration(
+              color: StudioColors.surface,
+              border: Border(
+                bottom: BorderSide(color: StudioColors.border, width: 1),
+              ),
             ),
-          ),
-          child: Row(
-            children: <Widget>[
+            child: Row(
+              children: <Widget>[
+                // 模拟 Vimpo 链接解析输入框
               // 模拟 Vimpo 链接解析输入框
               Expanded(
                 child: Container(
@@ -95,11 +99,12 @@ class _WallViewState extends State<WallView> {
                 ),
               ),
               const SizedBox(width: 12),
-              // 导入本地视频
+              // 导入本地音视频
               FilledButton.tonalIcon(
+                key: const Key('pickAudioFile'),
                 onPressed: widget.onImportMedia,
                 icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('导入视频 (⌘I)'),
+                label: const Text('选择音频/视频'),
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -113,6 +118,7 @@ class _WallViewState extends State<WallView> {
               const SizedBox(width: 8),
               // 批量处理
               OutlinedButton.icon(
+                key: const Key('openBatchProcessing'),
                 onPressed: widget.onOpenBatch,
                 icon: const Icon(Icons.queue_rounded, size: 16),
                 label: const Text('批量处理'),
@@ -142,9 +148,49 @@ class _WallViewState extends State<WallView> {
                   ),
                 ),
               ),
-            ],
+              ],
+            ),
+          )
+        else
+          Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+            decoration: const BoxDecoration(
+              color: StudioColors.surface,
+              border: Border(
+                bottom: BorderSide(color: StudioColors.border, width: 0.8),
+              ),
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: StudioColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: StudioColors.border, width: 0.8),
+              ),
+              child: TextField(
+                controller: _linkController,
+                onSubmitted: _handleLinkSubmit,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: StudioColors.textPrimary,
+                ),
+                decoration: const InputDecoration(
+                  hintText: '⌘V 粘贴视频链接下载，或把本地音视频拖进来',
+                  hintStyle: TextStyle(
+                    fontSize: 12.5,
+                    color: StudioColors.textMuted,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.link_rounded,
+                    size: 18,
+                    color: StudioColors.textMuted,
+                  ),
+                  border: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(vertical: 9),
+                ),
+              ),
+            ),
           ),
-        ),
         // 媒体卡片网格
         Expanded(
           child: widget.items.isEmpty
@@ -224,29 +270,31 @@ class _WallViewState extends State<WallView> {
           ),
           const SizedBox(height: 6),
           const Text(
-            '支持 MP4、MKV、TS、WAV 等常见音视频格式，离线高速转写',
+            '选一个音频或视频文件开始',
             style: TextStyle(
               fontSize: 12,
               color: StudioColors.textMuted,
             ),
           ),
-          const SizedBox(height: 20),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              FilledButton.icon(
-                onPressed: widget.onImportMedia,
-                icon: const Icon(Icons.file_upload_outlined, size: 16),
-                label: const Text('导入本地视频'),
-              ),
-              const SizedBox(width: 12),
-              OutlinedButton.icon(
-                onPressed: widget.onOpenProject,
-                icon: const Icon(Icons.folder_open_outlined, size: 16),
-                label: const Text('打开已有项目'),
-              ),
-            ],
-          ),
+          if (widget.showActions) ...<Widget>[
+            const SizedBox(height: 20),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                FilledButton.icon(
+                  onPressed: widget.onImportMedia,
+                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  label: const Text('导入本地视频'),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton.icon(
+                  onPressed: widget.onOpenProject,
+                  icon: const Icon(Icons.folder_open_outlined, size: 16),
+                  label: const Text('打开已有项目'),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
