@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 enum VimpoNavSection {
   allVideos, // 影片 -> 全部影片
+  nowPlaying, // 影片 -> 当前播放
   localImport, // 来源 -> 本地导入
   generalSettings, // 设置 -> 通用
   speechSettings, // 设置 -> 语音识别
@@ -19,6 +20,10 @@ class VimpoSidebar extends StatelessWidget {
     required this.onSectionChanged,
     this.libraryName = '影视库',
     this.videoCount = 36,
+    this.hasActiveMedia = false,
+    this.activeMediaTitle,
+    this.isPlaying = false,
+    this.isTranscribing = false,
     this.onSwitchLibrary,
     this.onFeedback,
   });
@@ -27,6 +32,10 @@ class VimpoSidebar extends StatelessWidget {
   final ValueChanged<VimpoNavSection> onSectionChanged;
   final String libraryName;
   final int videoCount;
+  final bool hasActiveMedia;
+  final String? activeMediaTitle;
+  final bool isPlaying;
+  final bool isTranscribing;
   final VoidCallback? onSwitchLibrary;
   final VoidCallback? onFeedback;
 
@@ -123,6 +132,15 @@ class VimpoSidebar extends StatelessWidget {
                   label: '全部影片',
                   badge: '$videoCount',
                 ),
+                if (hasActiveMedia) ...<Widget>[
+                  const SizedBox(height: 3),
+                  _buildNavItem(
+                    section: VimpoNavSection.nowPlaying,
+                    icon: Icons.play_circle_filled_rounded,
+                    label: '当前播放',
+                    badge: isTranscribing ? '转写中' : (isPlaying ? '播放中' : '就绪'),
+                  ),
+                ],
 
                 const SizedBox(height: 12),
                 // 分组：来源
@@ -261,6 +279,8 @@ class VimpoSidebar extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,

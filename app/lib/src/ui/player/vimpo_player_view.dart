@@ -20,7 +20,7 @@ class VimpoPlayerView extends StatefulWidget {
   const VimpoPlayerView({
     super.key,
     required this.controller,
-    required this.result,
+    this.result,
     required this.videoTitle,
     this.initialMode = VimpoPlayerMode.cinema,
     this.sourceLanguage = '日本語',
@@ -35,11 +35,15 @@ class VimpoPlayerView extends StatefulWidget {
     this.historyAvailable = false,
     this.recentProjects = const <String>[],
     this.onOpenRecentProject,
+    this.isTranscribing = false,
+    this.progress,
+    this.onTranscribe,
+    this.onSettings,
     this.statusText = '',
   });
 
   final VideoPlaybackController controller;
-  final TranscriptionResult result;
+  final TranscriptionResult? result;
   final String videoTitle;
   final VimpoPlayerMode initialMode;
   final String sourceLanguage;
@@ -54,6 +58,10 @@ class VimpoPlayerView extends StatefulWidget {
   final bool historyAvailable;
   final List<String> recentProjects;
   final ValueChanged<String>? onOpenRecentProject;
+  final bool isTranscribing;
+  final double? progress;
+  final VoidCallback? onTranscribe;
+  final VoidCallback? onSettings;
   final String statusText;
   @override
   State<VimpoPlayerView> createState() => _VimpoPlayerViewState();
@@ -84,12 +92,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   void _onPlaybackUpdate() {
     if (!mounted) return;
-    final Segment? current = activeSegment(widget.result.segments, widget.controller.position);
+    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
+    final Segment? current = activeSegment(segments, widget.controller.position);
     if (current != null && current.index != _lastActiveIndex) {
       _lastActiveIndex = current.index;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_transcriptScroll.hasClients) return;
-        final int targetIndex = widget.result.segments.indexOf(current);
+        final int targetIndex = segments.indexOf(current);
         if (targetIndex >= 0) {
           final double viewport = _transcriptScroll.position.viewportDimension;
           final double targetOffset = ((targetIndex * 58.0) - (viewport / 2) + 29.0)
@@ -130,7 +139,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   void _copyAllTranscript() {
-    final String fullText = widget.result.segments.map((Segment s) {
+    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
+    final String fullText = segments.map((Segment s) {
       final String trans = s.translation ?? '';
       return trans.isNotEmpty ? '${s.text}\n$trans' : s.text;
     }).join('\n\n');
@@ -144,8 +154,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   Widget build(BuildContext context) {
     final double currentSec = widget.controller.position.inMicroseconds / 1000000.0;
     final double totalSec = widget.controller.duration.inMicroseconds / 1000000.0;
-    final Segment? current = activeSegment(widget.result.segments, widget.controller.position);
-
+    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
+    final Segment? current = activeSegment(segments, widget.controller.position);
     return Scaffold(
       backgroundColor: Colors.black,
       body: Column(
@@ -159,6 +169,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               children: <Widget>[
                 if (widget.onBack != null)
                   IconButton(
+                    key: const Key('playerBackButton'),
+                    tooltip: '返回影视库',
                     icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: Color(0xFF9E968F)),
                     onPressed: widget.onBack,
                   ),
@@ -230,6 +242,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     icon: const Icon(Icons.timeline_rounded, size: 18, color: Color(0xFF9E968F)),
                     onPressed: widget.onHistory,
                   ),
+                if (widget.onSettings != null)
+                  IconButton(
+                    tooltip: '设置',
+                    icon: const Icon(Icons.settings_outlined, size: 18, color: Color(0xFF9E968F)),
+                    onPressed: widget.onSettings,
+                  ),
                 IconButton(
                   tooltip: '影片信息',
                   icon: const Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFF9E968F)),
@@ -240,7 +258,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         backgroundColor: const Color(0xFF211D1A),
                         title: const Text('影片信息', style: TextStyle(color: Color(0xFFEDEDED), fontSize: 14)),
                         content: Text(
-                          '标题: ${widget.videoTitle}\n时长: ${_formatSeconds(totalSec)}\n字幕: ${widget.result.length} 句\n语言: ${widget.sourceLanguage} → ${widget.targetLanguage}',
+                          '标题: ${widget.videoTitle}\n时长: ${_formatSeconds(totalSec)}\n字幕: ${widget.result?.length ?? 0} 句\n语言: ${widget.sourceLanguage} → ${widget.targetLanguage}',
                           style: const TextStyle(color: Color(0xFF9E968F), fontSize: 12),
                         ),
                       ),
@@ -550,7 +568,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         // 下部常驻多轨时间轴
         StudioTimeline(
           controller: widget.controller,
-          segments: widget.result.segments,
+          segments: widget.result?.segments ?? const <Segment>[],
           duration: totalSec,
           onSeek: (Duration pos) => unawaited(widget.controller.seek(pos)),
           onTimingChanged: widget.onTimingChanged,
@@ -630,14 +648,70 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         ),
         const Divider(color: Color(0xFF26211E), height: 1),
         // 逐字稿行列表 (左侧时间码，右侧上译文下原文)
-        Expanded(
-          child: ListView.separated(
-            controller: _transcriptScroll,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: widget.result.segments.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 6),
-            itemBuilder: (BuildContext context, int index) {
-              final Segment s = widget.result.segments[index];
+        if (widget.isTranscribing)
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Color(0xFFD97706)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    widget.progress != null
+                        ? '语音识别中 ${(widget.progress! * 100).toInt()}%'
+                        : '正在进行离线语音识别…',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED), fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    widget.statusText.trim().isNotEmpty ? widget.statusText : '稍候片刻，字幕将自动同步呈现',
+                    style: const TextStyle(fontSize: 10.5, color: Color(0xFF9E968F)),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (widget.result == null || widget.result!.segments.isEmpty)
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Icon(Icons.subtitles_off_outlined, size: 36, color: Color(0xFF6B635B)),
+                  const SizedBox(height: 10),
+                  const Text('当前视频暂无字幕分段', style: TextStyle(fontSize: 12, color: Color(0xFF9E968F))),
+                  if (widget.onTranscribe != null) ...<Widget>[
+                    const SizedBox(height: 14),
+                    OutlinedButton.icon(
+                      onPressed: widget.onTranscribe,
+                      icon: const Icon(Icons.transcribe_rounded, size: 14, color: Color(0xFFD97706)),
+                      label: const Text('开始识别字幕', style: TextStyle(fontSize: 11.5, color: Color(0xFFEDEDED))),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFF38322D)),
+                        backgroundColor: const Color(0xFF211D1A),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          )
+        else
+          Expanded(
+            child: ListView.separated(
+              controller: _transcriptScroll,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              itemCount: widget.result!.segments.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
+              itemBuilder: (BuildContext context, int index) {
+                final Segment s = widget.result!.segments[index];
               final bool isActive = index == _lastActiveIndex;
               final String timecode = _formatSeconds(s.start);
               final String trans = s.translation ?? '';
@@ -749,13 +823,17 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '${widget.result.segments.length} 段　音频 ${(widget.result.duration > 0 ? widget.result.duration : totalSec).toStringAsFixed(2)}s',
+                      '${widget.result?.segments.length ?? 0} 段　音频 ${(widget.result != null && widget.result!.duration > 0 ? widget.result!.duration : totalSec).toStringAsFixed(2)}s',
                       style: const TextStyle(fontSize: 10.5, color: Color(0xFF7A7269), fontFamily: 'monospace'),
                     ),
                     Text(
                       widget.statusText.trim().isNotEmpty
                           ? widget.statusText
-                          : '识别完成：${widget.result.segments.length} 段',
+                          : (widget.isTranscribing
+                              ? '识别中…'
+                              : (widget.result != null
+                                  ? '识别完成：${widget.result!.segments.length} 段'
+                                  : '就绪')),
                       style: const TextStyle(fontSize: 10.5, color: Color(0xFF9E968F)),
                     ),
                   ],
@@ -769,7 +847,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Widget _buildClipsTabContent() {
-    final List<Segment> segs = widget.result.segments;
+    final List<Segment> segs = widget.result?.segments ?? const <Segment>[];
+    if (segs.isEmpty) {
+      return const Center(
+        child: Text('暂无片段标记', style: TextStyle(fontSize: 12, color: Color(0xFF9E968F))),
+      );
+    }
     return ListView.builder(
       padding: const EdgeInsets.all(12),
       itemCount: segs.length > 5 ? 5 : segs.length,

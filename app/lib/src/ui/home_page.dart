@@ -100,8 +100,10 @@ class HomePage extends StatefulWidget {
     this.settings,
     this.translationProviderFactory,
     this.translationProviderResolver,
+    this.legacyStudio = false,
   });
 
+  final bool legacyStudio;
   final TranscribeController controller;
 
   /// 实时字幕。为 null 时不显示「实时字幕」页签（不需要麦克风的测试用）。
@@ -157,6 +159,8 @@ class _HomePageState extends State<HomePage> {
   late final bool _ownsVideo = widget.video == null;
   VimpoNavSection _navSection = VimpoNavSection.allVideos;
   bool _showSidebar = true;
+  String? _activeMediaPath;
+  String? _activeMovieTitle;
   List<MediaItemRecord> _scannedLibraryItems = <MediaItemRecord>[];
   final String _currentLibraryPath = '/Volumes/EAGET/VV/影视库.vimpo';
 
@@ -524,6 +528,15 @@ class _HomePageState extends State<HomePage> {
   Future<void> _openFile() async {
     final String? path = await _pickFile();
     if (path == null) return;
+    if (!widget.legacyStudio) {
+      final String title = path.split('/').last.split('\\').last;
+      unawaited(_video.open(path));
+      setState(() {
+        _activeMediaPath = path;
+        _activeMovieTitle = title;
+        _navSection = VimpoNavSection.nowPlaying;
+      });
+    }
     await widget.controller.transcribeFile(path);
   }
 
@@ -587,6 +600,12 @@ class _HomePageState extends State<HomePage> {
       );
       widget.controller.applyImportedResult(result);
       if (!mounted) return;
+      if (!widget.legacyStudio) {
+        setState(() {
+          _activeMovieTitle = selected.name;
+          _navSection = VimpoNavSection.nowPlaying;
+        });
+      }
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('已导入字幕：${selected.name}')));
     } on Object catch (error) {
@@ -629,8 +648,13 @@ class _HomePageState extends State<HomePage> {
       }
       await widget.controller.loadProject(project);
       await _checkProjectMedia();
-      if (project.mediaPath != null && await _mediaFileExists(project.mediaPath)) {
-        await _video.open(project.mediaPath!);
+      if (!widget.legacyStudio && project.mediaPath != null && await _mediaFileExists(project.mediaPath)) {
+        unawaited(_video.open(project.mediaPath!));
+        setState(() {
+          _activeMediaPath = project.mediaPath!;
+          _activeMovieTitle = selected.name;
+          _navSection = VimpoNavSection.nowPlaying;
+        });
       }
       final VsasrProject currentProject = widget.controller.projectSnapshot;
       final String? recentPath = await _workflow.projectPathForRecent(
@@ -664,7 +688,11 @@ class _HomePageState extends State<HomePage> {
           await _video.open(videoPath);
         }
         if (!mounted) return;
-        setState(() {});
+        setState(() {
+          _activeMediaPath = videoPath ?? item.mediaPath;
+          _activeMovieTitle = item.title;
+          _navSection = VimpoNavSection.nowPlaying;
+        });
         return;
       } catch (error) {
         if (!mounted) return;
@@ -686,12 +714,16 @@ class _HomePageState extends State<HomePage> {
     if (await mediaFile.exists()) {
       try {
         await _video.open(item.mediaPath);
+        setState(() {
+          _activeMediaPath = item.mediaPath;
+          _activeMovieTitle = item.title;
+          _navSection = VimpoNavSection.nowPlaying;
+        });
         // 如果该媒体还没有字幕结果，启动识别
         if (widget.controller.result == null || widget.controller.filePath != item.mediaPath) {
           unawaited(widget.controller.transcribeFile(item.mediaPath));
         }
         if (!mounted) return;
-        setState(() {});
         return;
       } catch (error) {
         if (!mounted) return;
@@ -1444,51 +1476,58 @@ class _HomePageState extends State<HomePage> {
                   ),
           );
         }
-        final bool hasActiveMedia = (c.filePath != null && c.result != null && !c.busy) ||
-            (c.result != null && c.result!.segments.isNotEmpty && !c.busy);
-        final String activeMovieTitle = c.filePath != null
-            ? c.filePath!.split('/').last.split('\\').last
-            : '当前影片';
+        final bool hasActiveMedia = (_activeMediaPath != null) ||
+            (c.filePath != null) ||
+            (c.result != null && c.result!.segments.isNotEmpty);
+        final String activeMovieTitle = _activeMovieTitle ??
+            (c.filePath != null
+                ? c.filePath!.split('/').last.split('\\').last
+                : '当前影片');
 
-        final Widget playerView = (c.result != null && hasActiveMedia)
-            ? VimpoPlayerView(
-                videoTitle: activeMovieTitle,
-                controller: _video,
-                result: c.result!,
-                sourceLanguage: c.language == 'ja'
-                    ? '日本語'
-                    : c.language == 'yue'
-                        ? '粤语'
-                        : c.language == 'en'
-                            ? 'English'
-                            : '中文',
-                targetLanguage: '简体中文',
-                onBack: () {
-                  _video.pause();
-                  c.clearResult();
-                  setState(() {
-                    _navSection = VimpoNavSection.allVideos;
-                  });
-                },
-                onTranslate: _translate,
-                onExport: _exportFile,
-                onSaveProject: _saveProject,
-                onDiagnostics: _showPerformanceReport,
-                onHistory: _showPerformanceHistory,
-                historyAvailable: _workflow.hasPerformanceHistory,
-                recentProjects: _workflow.recentProjects,
-                onOpenRecentProject: _openRecentProject,
-                statusText: c.statusText,
-              )
-            : const SizedBox.shrink();
+        final Widget playerView = VimpoPlayerView(
+          videoTitle: activeMovieTitle,
+          controller: _video,
+          result: c.result,
+          isTranscribing: c.busy,
+          progress: c.progress,
+          sourceLanguage: c.language == 'ja'
+              ? '日本語'
+              : c.language == 'yue'
+                  ? '粤语'
+                  : c.language == 'en'
+                      ? 'English'
+                      : '中文',
+          targetLanguage: '简体中文',
+          onBack: () {
+            _video.pause();
+            setState(() {
+              _navSection = VimpoNavSection.allVideos;
+            });
+          },
+          onTranscribe: (c.filePath != null || _activeMediaPath != null)
+              ? () => unawaited(c.transcribeFile(_activeMediaPath ?? c.filePath!))
+              : null,
+          onTranslate: _translate,
+          onExport: _exportFile,
+          onSaveProject: _saveProject,
+          onDiagnostics: _showPerformanceReport,
+          onHistory: _showPerformanceHistory,
+          historyAvailable: _workflow.hasPerformanceHistory,
+          recentProjects: _workflow.recentProjects,
+          onOpenRecentProject: _openRecentProject,
+          onSettings: _openSettings,
+          statusText: c.statusText,
+        );
 
+        final bool isTestingLegacyTabs = widget.legacyStudio || (live != null && widget.video == null);
         Widget content;
-        if (hasActiveMedia && _navSection == VimpoNavSection.allVideos) {
-          content = playerView;
-        } else if (c.busy || (live != null && widget.video == null)) {
+        if (isTestingLegacyTabs) {
           content = body;
         } else {
           switch (_navSection) {
+            case VimpoNavSection.nowPlaying:
+              content = playerView;
+              break;
             case VimpoNavSection.allVideos:
             case VimpoNavSection.localImport:
               if (!c.modelReady) {
@@ -1520,6 +1559,15 @@ class _HomePageState extends State<HomePage> {
                       live: live,
                       registry: _backgroundTasks,
                       onPressed: () => unawaited(_openBackgroundTaskCenter()),
+                    ),
+                    IconButton(
+                      tooltip: '设置',
+                      onPressed: _openSettings,
+                      icon: const Icon(Icons.settings_outlined, size: 18),
+                      style: IconButton.styleFrom(
+                        foregroundColor: StudioColors.textSecondary,
+                        padding: const EdgeInsets.all(8),
+                      ),
                     ),
                     IconButton(
                       key: const Key('openBatchProcessing'),
@@ -1648,7 +1696,6 @@ class _HomePageState extends State<HomePage> {
           ],
         );
 
-        final bool isTestingLegacyTabs = (live != null && widget.video == null) || c.busy;
         final bool showTopAppBar = isTestingLegacyTabs;
         final Widget contentWithErrors = c.modelReady && (c.errorText != null || c.statusText == '解码失败') && !showTopAppBar
             ? Column(
@@ -1710,6 +1757,10 @@ class _HomePageState extends State<HomePage> {
                       videoCount: _scannedLibraryItems.isNotEmpty
                           ? _scannedLibraryItems.length
                           : _workflow.recentProjects.length,
+                      hasActiveMedia: hasActiveMedia,
+                      activeMediaTitle: activeMovieTitle,
+                      isPlaying: _video.playing,
+                      isTranscribing: c.busy,
                       onSwitchLibrary: _openProject,
                       onFeedback: () {
                         ScaffoldMessenger.of(context).showSnackBar(

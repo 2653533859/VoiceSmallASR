@@ -75,6 +75,7 @@ void main() {
     AppSettingsRepository? settings,
     TranslationProviderFactory? translationProviderFactory,
     VideoPlaybackController? video,
+    bool legacyStudio = true,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -99,6 +100,7 @@ void main() {
           settings: settings,
           translationProviderFactory: translationProviderFactory,
           video: video,
+          legacyStudio: legacyStudio,
         ),
       ),
     );
