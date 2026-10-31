@@ -17,6 +17,7 @@ import 'package:vsasr_app/src/translation/translation_provider.dart';
 typedef FolderTranslation = ({
   TranslationProvider provider,
   String targetLanguage,
+  int contextWindowSize,
 });
 
 typedef FolderTranscribeWithLanguage = Future<TranscriptionResult?> Function(
@@ -325,6 +326,7 @@ class FolderBatchController extends ChangeNotifier {
               result,
               translation!.provider,
               to: translation.targetLanguage,
+              contextWindowSize: translation.contextWindowSize,
               isCancelled: () => _disposed || _cancelRequested,
             );
           }

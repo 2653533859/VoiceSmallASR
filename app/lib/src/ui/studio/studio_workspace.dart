@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -538,11 +539,22 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
         }
         return;
       }
+      final List<Segment> allSegs = _editor?.result.segments ?? const <Segment>[];
+      final int segIdx = allSegs.indexWhere((s) => s.index == segment.index);
+      final List<String> contextBefore = (segIdx > 0)
+          ? allSegs.sublist(math.max(0, segIdx - 5), segIdx).map((s) => s.text).toList()
+          : const <String>[];
+      final List<String> contextAfter = (segIdx >= 0 && segIdx < allSegs.length - 1)
+          ? allSegs.sublist(segIdx + 1, math.min(allSegs.length, segIdx + 6)).map((s) => s.text).toList()
+          : const <String>[];
+
       final List<String> translated = await translateTexts(
         provider,
         <String>[segment.text],
         from: segment.language.trim().isEmpty ? null : segment.language,
         to: settings.targetLanguage,
+        contextBefore: contextBefore,
+        contextAfter: contextAfter,
         isCancelled: () =>
             !mounted || _subtitleGeneration != generation || _editor == null,
       );

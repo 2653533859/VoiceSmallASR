@@ -593,6 +593,7 @@ class _VideoPageState extends State<VideoPage> {
           result,
           provider,
           to: settings.targetLanguage,
+          contextWindowSize: settings.contextWindowSize,
           batchSize: 8,
           initialBatchSize: 1,
           maxConcurrentBatches: 3,
@@ -667,11 +668,9 @@ class _VideoPageState extends State<VideoPage> {
   ) async {
     final String? apiKey = await repository.translationSecrets.readApiKey();
     if (apiKey == null) return null;
-    return ApiTranslationProvider(
+    return ApiTranslationProvider.fromSettings(
       apiKey: apiKey,
-      endpoint: settings.endpoint,
-      model: settings.model,
-      glossary: settings.glossary,
+      settings: settings,
     );
   }
 

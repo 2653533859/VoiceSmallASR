@@ -155,12 +155,20 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await widget.repository.saveConfig(next);
       await widget.repository.saveOfflineMode(_offlineMode);
+      final TranslationApiSettings currentTranslation =
+          await widget.repository.loadTranslationApiSettings();
       await widget.repository.saveTranslationApiSettings(
         TranslationApiSettings(
           endpoint: _apiEndpoint.text,
           model: _apiModel.text,
           targetLanguage: _targetLanguage,
           glossary: _apiGlossary.text,
+          contextWindowSize: currentTranslation.contextWindowSize,
+          customPrompt: currentTranslation.customPrompt,
+          reasoningEffort: currentTranslation.reasoningEffort,
+          maxConcurrency: currentTranslation.maxConcurrency,
+          customHeaders: currentTranslation.customHeaders,
+          promptTemplate: currentTranslation.promptTemplate,
         ),
       );
       await widget.repository.saveVideoSubtitleSettings(
@@ -202,7 +210,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     final String endpoint = _apiEndpoint.text.trim();
     final String model = _apiModel.text.trim();
-    final String glossary = _apiGlossary.text;
     setState(() {
       _testingConnection = true;
       _errorText = null;
@@ -210,11 +217,12 @@ class _SettingsPageState extends State<SettingsPage> {
     });
     final ApiTranslationProvider provider;
     try {
-      provider = ApiTranslationProvider(
+      // 与其它入口共用同一套构造逻辑，避免新增字段时接线漂移。
+      provider = ApiTranslationProvider.fromSettings(
         apiKey: apiKey,
-        endpoint: endpoint,
-        model: model,
-        glossary: glossary,
+        settings: _currentTranslationSettings(
+          await widget.repository.loadTranslationApiSettings(),
+        ),
       );
       try {
         await provider.testConnection(targetLanguage: _targetLanguage);
@@ -256,9 +264,13 @@ class _SettingsPageState extends State<SettingsPage> {
       _connectionStatus = '正在获取 ${_safeEndpoint(endpoint)} 的模型列表…';
     });
     try {
+      final String savedHeaders =
+          await widget.repository.translationSecrets.readCustomHeaders() ??
+          '';
       final List<String> models = await fetchTranslationModels(
         apiKey: apiKey,
         endpoint: endpoint,
+        customHeaders: savedHeaders,
       );
       if (!mounted) return;
       final String currentModel = _apiModel.text.trim();
@@ -285,13 +297,20 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  TranslationApiSettings _currentTranslationSettings() =>
-      TranslationApiSettings(
-        endpoint: _apiEndpoint.text,
-        model: _apiModel.text,
-        targetLanguage: _targetLanguage,
-        glossary: _apiGlossary.text,
-      );
+  TranslationApiSettings _currentTranslationSettings(
+    TranslationApiSettings current,
+  ) => TranslationApiSettings(
+    endpoint: _apiEndpoint.text,
+    model: _apiModel.text,
+    targetLanguage: _targetLanguage,
+    glossary: _apiGlossary.text,
+    contextWindowSize: current.contextWindowSize,
+    customPrompt: current.customPrompt,
+    reasoningEffort: current.reasoningEffort,
+    maxConcurrency: current.maxConcurrency,
+    customHeaders: current.customHeaders,
+    promptTemplate: current.promptTemplate,
+  );
 
   void _onTranslationFieldChanged(String _) {
     if (_selectedPresetId != null) {
@@ -314,7 +333,7 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  void _applyTranslationPreset(String id) {
+  Future<void> _applyTranslationPreset(String id) async {
     TranslationProviderPreset? selected;
     for (final TranslationProviderPreset preset in _translationPresets) {
       if (preset.id == id) {
@@ -334,6 +353,32 @@ class _SettingsPageState extends State<SettingsPage> {
       _selectedPresetId = selected!.id;
       _availableModels = <String>[];
     });
+    // 思考强度、并发、提示词模板在本页没有输入控件，应用预设时必须随表单
+    // 一起落盘，否则点「保存设置」时又会被仓库里的旧值覆盖回去。
+    // 上下文窗口、自定义 Prompt 与请求头不属于预设内容，沿用仓库现值。
+    try {
+      final TranslationApiSettings current =
+          await widget.repository.loadTranslationApiSettings();
+      await widget.repository.saveTranslationApiSettings(
+        TranslationApiSettings(
+          endpoint: settings.endpoint,
+          model: settings.model,
+          targetLanguage: _targetLanguage,
+          glossary: settings.glossary,
+          contextWindowSize: current.contextWindowSize,
+          customPrompt: current.customPrompt,
+          reasoningEffort: settings.reasoningEffort,
+          maxConcurrency: settings.maxConcurrency,
+          customHeaders: current.customHeaders,
+          promptTemplate: settings.promptTemplate,
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _errorText = null);
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _errorText = '应用翻译服务预设失败：$error');
+    }
   }
 
   Future<void> _saveTranslationPreset() async {
@@ -380,10 +425,36 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     if (name == null || !mounted) return;
     try {
+      // 更新旧预设时沿用预设里已有的思考强度、并发与提示词模板：本页没有
+      // 这些输入控件，不能拿其它页面改过的全局值把它们悄悄覆盖。
+      final TranslationApiSettings repo =
+          await widget.repository.loadTranslationApiSettings();
+      final TranslationProviderPreset? existing = _selectedPresetId == null
+          ? null
+          : _translationPresets
+                .where(
+                  (TranslationProviderPreset preset) =>
+                      preset.id == _selectedPresetId,
+                )
+                .firstOrNull;
+      final TranslationApiSettings base = existing == null
+          ? repo
+          : TranslationApiSettings(
+              endpoint: repo.endpoint,
+              model: repo.model,
+              targetLanguage: repo.targetLanguage,
+              glossary: repo.glossary,
+              contextWindowSize: repo.contextWindowSize,
+              customPrompt: repo.customPrompt,
+              reasoningEffort: existing.settings.reasoningEffort,
+              maxConcurrency: existing.settings.maxConcurrency,
+              customHeaders: repo.customHeaders,
+              promptTemplate: existing.settings.promptTemplate,
+            );
       final List<TranslationProviderPreset> presets = await widget.repository
           .saveTranslationProviderPreset(
             name: name,
-            settings: _currentTranslationSettings(),
+            settings: _currentTranslationSettings(base),
             id: _selectedPresetId,
           );
       if (!mounted) return;

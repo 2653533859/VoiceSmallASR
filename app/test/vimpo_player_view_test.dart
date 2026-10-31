@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
+import 'package:vsasr_app/src/editor/timeline_editor_controller.dart';
+import 'package:vsasr_app/src/editor/timeline_exporter.dart';
+import 'package:vsasr_app/src/ui/editor/editor_page.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
 class _FakeVimpoVideoBackend implements VideoPlayerBackend {
@@ -113,4 +116,86 @@ void main() {
 
     controller.dispose();
   });
+
+  testWidgets('打开网络地址：非法协议被拦下，合法地址交给回调', (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/test.mp4');
+    final List<String> opened = <String>[];
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoPlayerView(
+            videoTitle: '网络片子',
+            controller: controller,
+            onOpenNetworkStream: opened.add,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('videoOpenStream')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('videoStreamUrl')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('videoStreamUrl')),
+      'ftp://example.com/a.mp4',
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pump();
+    expect(find.text('暂不支持 ftp:// 地址'), findsOneWidget);
+    expect(opened, isEmpty);
+
+    await tester.enterText(
+      find.byKey(const Key('videoStreamUrl')),
+      'https://example.com/a.m3u8',
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(opened, <String>['https://example.com/a.m3u8']);
+  });
+
+  testWidgets('剪辑模式：注入工程后出现「剪辑」胶囊，点开渲染 EditorPage', (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/test.mp4');
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    Widget buildView(TimelineEditorController? editor) => MaterialApp(
+          home: Scaffold(
+            body: VimpoPlayerView(
+              videoTitle: '剪辑片子',
+              controller: controller,
+              editor: editor,
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(buildView(null));
+    expect(find.text('剪辑'), findsNothing);
+
+    final TimelineEditorController editor = TimelineEditorController(
+      exporter: const NoopTimelineExporter(),
+    );
+    addTearDown(editor.dispose);
+    await tester.pumpWidget(buildView(editor));
+    await tester.pump();
+    expect(find.text('剪辑'), findsOneWidget);
+
+    await tester.tap(find.text('剪辑'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EditorPage), findsOneWidget);
+    // 剪辑模式收起右侧抽屉：那是工程编辑，不是看片
+    expect(find.text('文稿'), findsNothing);
+  });
+
 }

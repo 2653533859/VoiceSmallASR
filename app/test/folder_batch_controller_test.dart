@@ -96,7 +96,7 @@ void main() {
       },
       prepareTranslation: () async {
         prepares++;
-        return (provider: provider, targetLanguage: 'ZH');
+        return (provider: provider, targetLanguage: 'ZH', contextWindowSize: 15);
       },
     );
     addTearDown(c.dispose);
@@ -126,7 +126,7 @@ void main() {
     final c = FolderBatchController(
       transcribe: (path) async => result(path),
       prepareTranslation: () async =>
-          (provider: provider, targetLanguage: 'ZH'),
+          (provider: provider, targetLanguage: 'ZH', contextWindowSize: 15),
     );
     addTearDown(c.dispose);
     await c.selectDirectory(dir.path);

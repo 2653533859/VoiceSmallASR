@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_engine.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
+import 'package:vsasr_app/src/asr/asr_models.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/speaker_diarization.dart';
 import 'package:vsasr_app/src/asr/speaker_diarization_model_manager.dart';
@@ -21,6 +22,7 @@ import 'package:vsasr_app/src/asr/transcription_worker.dart';
 import 'package:vsasr_app/src/asr/transcription_worker_pool.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/diagnostics/performance_report.dart';
+import 'package:vsasr_app/src/diagnostics/telemetry.dart';
 import 'package:vsasr_app/src/diagnostics/video_transcription_report.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
@@ -71,6 +73,7 @@ class TranscribeController extends ChangeNotifier {
     SpeakerDiarizationRunner? diarize,
     TranscriptionTaskScheduler? scheduler,
     TranscriptionWorkerPool? workerPool,
+    this.telemetry,
   }) : _decoder = decoder ?? const PlatformAudioDecoder(),
        _models = models ?? ModelManager(),
        _speakerModels = speakerModels ?? SpeakerDiarizationModelManager(),
@@ -93,6 +96,9 @@ class TranscribeController extends ChangeNotifier {
   final SpeakerDiarizationModelManager _speakerModels;
   final SpeakerDiarizationRunner _diarize;
   final TranscriptionTaskScheduler _scheduler;
+
+  /// 可选上报。默认关闭时是空操作；留空表示这个实例不参与上报（测试常见）。
+  final TelemetryReporter? telemetry;
 
   /// 怎么起转写器。默认后台 isolate；测试可注入进程内替身。
   final TranscriberLauncher launch;
@@ -132,6 +138,13 @@ class TranscribeController extends ChangeNotifier {
 
   /// 模型目录当前占用的磁盘空间。
   int get modelBytes => _modelBytes;
+  /// 当前选中的识别模型。
+  AsrModelOption get currentModel => asrModelById(_config.modelId);
+
+  /// 指定模型是否已在本地就绪。设置页用它逐项显示状态，不影响当前配置。
+  Future<bool> isModelReady(AsrModelOption option) =>
+      _models.isReady(option: option);
+
 
   /// 是否禁止自动联网下载模型。
   bool get offlineMode => _offlineMode;
@@ -276,7 +289,7 @@ class TranscribeController extends ChangeNotifier {
     _errorText = null;
     notifyListeners();
     try {
-      _modelReady = await _models.isReady();
+      _modelReady = await _models.isReady(option: currentModel);
       _modelBytes = 0;
       _statusText = _modelReady ? '模型就绪' : '首次使用需要下载模型';
       if (_modelReady) unawaited(_updateModelBytes());
@@ -359,9 +372,42 @@ class TranscribeController extends ChangeNotifier {
       if (identical(_clearingWorkers, pending)) _clearingWorkers = null;
     });
   }
+  /// 切换识别模型。
+  ///
+  /// 模型不同就必须丢弃已加载的 worker —— [applyConfig] 会清池，下一次识别
+  /// 按新模型重新加载。新模型没下载过也不会失败，识别时按需下载。
+  Future<void> selectModel(AsrModelOption option) =>
+      applyConfig(_config.copyWith(modelId: option.id));
+
 
   /// 设置页的显式下载操作，即使开启离线模式也允许用户主动触发。
-  Future<void> downloadModel() => prepare(allowDownload: true);
+  ///
+  /// 下载当前选中的模型时会顺带把它加载进 worker 池（走 [prepare]）；
+  /// 下载其它模型只落盘文件，不动已经在跑的识别器。
+  Future<void> downloadModel({AsrModelOption? option}) async {
+    final AsrModelOption target = option ?? currentModel;
+    if (target.id == _config.modelId) {
+      await prepare(allowDownload: true);
+      return;
+    }
+    if (busy) return;
+    _stage = JobStage.managingModel;
+    _errorText = null;
+    _progress = null;
+    _statusText = '正在下载 ${target.label}…';
+    notifyListeners();
+    try {
+      await _models.ensure(option: target, progress: _onModelProgress);
+      _statusText = '${target.label} 已下载';
+    } on Object catch (error) {
+      _errorText = _humanize(error);
+      _statusText = '${target.label} 下载失败';
+    } finally {
+      _progress = null;
+      _stage = JobStage.idle;
+      notifyListeners();
+    }
+  }
 
   /// 切换自动下载策略。已加载的模型继续可用，下一次自动准备时生效。
   void setOfflineMode(bool enabled) {
@@ -370,19 +416,29 @@ class TranscribeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 清空所有 worker 后删除模型缓存。
-  Future<void> deleteModel() async {
+  /// 清空所有 worker 后删除模型缓存。[option] 为空表示清理整个模型目录（含 VAD）。
+  ///
+  /// 删的是当前在用模型时必须先清空 worker，否则原生侧还持有已删除的文件。
+  Future<void> deleteModel({AsrModelOption? option}) async {
     if (busy) return;
+    final AsrModelOption? target = option;
+    final bool inUse = target == null || target.id == _config.modelId;
     _stage = JobStage.managingModel;
     _errorText = null;
-    _statusText = '正在删除模型…';
+    _statusText = target == null ? '正在删除模型…' : '正在删除 ${target.label}…';
     notifyListeners();
     try {
-      await _clearWorkers();
-      await _models.deleteAll();
-      _modelReady = false;
-      _modelBytes = 0;
-      _statusText = '模型已删除';
+      if (inUse) {
+        await _clearWorkers();
+        _modelReady = false;
+        _modelBytes = 0;
+      }
+      if (target == null) {
+        await _models.deleteAll();
+      } else {
+        await _models.deleteModel(target);
+      }
+      _statusText = target == null ? '模型已删除' : '${target.label} 已删除';
     } on Object catch (error) {
       _errorText = _humanize(error);
       _statusText = '删除模型失败';
@@ -604,6 +660,7 @@ class TranscribeController extends ChangeNotifier {
     Transcriber? worker;
     Duration? modelPreparationElapsed;
     final Stopwatch watch = Stopwatch()..start();
+    final String startedModel = _config.modelId;
     try {
       _stage = JobStage.decoding;
       _statusText = '正在解码音频…';
@@ -670,16 +727,32 @@ class TranscribeController extends ChangeNotifier {
       _statusText = '识别完成：${result.length} 段';
       _progress = 1;
       _markProjectChanged();
+      unawaited(
+        telemetry?.capture(
+          'asr_finished',
+          properties: <String, Object?>{
+            'model': startedModel,
+            'language': _config.language,
+            'audio_seconds': result.duration.round(),
+            'segment_count': result.length,
+            'elapsed_ms': _elapsed!.inMilliseconds,
+            'num_threads': _config.numThreads,
+            'streaming': false,
+          },
+        ),
+      );
       return (result: result, report: report);
     } on AudioDecodeException catch (error) {
       if (generation != _cancelGeneration) return null;
       _errorText = error.message;
       _statusText = '解码失败';
+      unawaited(telemetry?.captureError(error, context: 'asr_decode'));
       return null;
-    } on Object catch (error) {
+    } on Object catch (error, stack) {
       if (generation != _cancelGeneration) return null;
       _errorText = _humanize(error);
       _statusText = '识别失败';
+      unawaited(telemetry?.captureError(error, stackTrace: stack, context: 'asr'));
       return null;
     } finally {
       if (worker != null) _pool.release(worker);
@@ -757,6 +830,20 @@ class TranscribeController extends ChangeNotifier {
         _markProjectChanged();
         notifyListeners();
       }
+      unawaited(
+        telemetry?.capture(
+          'asr_finished',
+          properties: <String, Object?>{
+            'model': config.modelId,
+            'language': config.language,
+            'audio_seconds': result.duration.round(),
+            'segment_count': result.length,
+            'elapsed_ms': report.elapsed.inMilliseconds,
+            'num_threads': config.numThreads,
+            'streaming': true,
+          },
+        ),
+      );
       onProgress?.call(1);
       return (result: result, report: report);
     } on Object {
@@ -1315,6 +1402,7 @@ class TranscribeController extends ChangeNotifier {
     int maxConcurrentBatches = 3,
     int maxRetries = 2,
     Duration retryDelay = const Duration(milliseconds: 250),
+    int contextWindowSize = 15,
   }) async {
     if (busy) return;
     final int generation = _cancelGeneration;
@@ -1336,6 +1424,7 @@ class TranscribeController extends ChangeNotifier {
         skipTranslated: true,
         maxRetries: maxRetries,
         retryDelay: retryDelay,
+        contextWindowSize: contextWindowSize,
         isCancelled: () => _disposed || generation != _cancelGeneration,
         onPartialResult: (TranscriptionResult partial, int done, int total) {
           if (_disposed || generation != _cancelGeneration) return;
@@ -1387,6 +1476,7 @@ class TranscribeController extends ChangeNotifier {
     final VadConfig av = a.vad;
     final VadConfig bv = b.vad;
     return a.language == b.language &&
+        a.modelId == b.modelId &&
         a.useItn == b.useItn &&
         a.numThreads == b.numThreads &&
         a.partialInterval == b.partialInterval &&

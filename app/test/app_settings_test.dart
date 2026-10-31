@@ -4,6 +4,8 @@ import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
+import 'package:flutter/material.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 void main() {
   test('缺失或无效增益回退，支持旧偏好设置', () async {
@@ -21,6 +23,20 @@ void main() {
         3,
       );
     }
+  });
+
+  test('未设置资料库路径时回退到用户影片目录，而不是开发机外置盘', () async {
+    final _FakePreferenceStore preferences = _FakePreferenceStore();
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: preferences,
+    );
+    final String path = await repository.loadLibraryPath();
+    expect(path, AppSettingsRepository.defaultLibraryPath());
+    expect(path, endsWith('影视库.vimpo'));
+    expect(path, isNot(contains('/Volumes/EAGET')));
+
+    await repository.saveLibraryPath('  /tmp/my-lib.vlib  ');
+    expect(await repository.loadLibraryPath(), '/tmp/my-lib.vlib');
   });
 
   test('普通识别设置可以保存并在下一次加载时恢复', () async {
@@ -230,6 +246,71 @@ void main() {
     expect(preferences.strings.values, isNot(contains('secret')));
   });
 
+  test('AI 服务四项设置项可以持久化，自定义请求头进安全存储', () async {
+    final _FakePreferenceStore preferences = _FakePreferenceStore();
+    final _FakeSecretStore secrets = _FakeSecretStore();
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: preferences,
+      secrets: TranslationSecrets(store: secrets),
+    );
+
+    await repository.saveTranslationApiSettings(
+      const TranslationApiSettings(
+        endpoint: 'https://provider.example/v1/chat/completions',
+        model: 'm',
+        targetLanguage: 'zh-CN',
+        reasoningEffort: TranslationReasoningEffort.medium,
+        maxConcurrency: 6,
+        customHeaders: 'X-Org: team',
+        promptTemplate: '口语化，%@',
+      ),
+    );
+
+    final TranslationApiSettings loaded = await repository
+        .loadTranslationApiSettings();
+    expect(loaded.reasoningEffort, TranslationReasoningEffort.medium);
+    expect(loaded.maxConcurrency, 6);
+    expect(loaded.customHeaders, 'X-Org: team');
+    expect(loaded.promptTemplate, '口语化，%@');
+    // 请求头确实进了安全存储，不落在普通偏好里。
+    expect(
+      secrets.values[kTranslationCustomHeadersStorageKey],
+      'X-Org: team',
+    );
+    expect(
+      preferences.strings.values.join('\n'),
+      isNot(contains('X-Org')),
+    );
+
+    // 并发越界收拢；空请求头清掉安全存储里的旧值。
+    await repository.saveTranslationApiSettings(
+      const TranslationApiSettings(
+        endpoint: 'https://provider.example/v1/chat/completions',
+        model: 'm',
+        maxConcurrency: 99,
+        reasoningEffort: TranslationReasoningEffort.high,
+      ),
+    );
+    final TranslationApiSettings clamped = await repository
+        .loadTranslationApiSettings();
+    expect(clamped.maxConcurrency, 8);
+    expect(clamped.customHeaders, isEmpty);
+    expect(secrets.values.containsKey(kTranslationCustomHeadersStorageKey), isFalse);
+
+    // 非法请求头在保存前就被拒绝，不会写进存储。
+    expect(
+      () => repository.saveTranslationApiSettings(
+        const TranslationApiSettings(
+          endpoint: 'https://provider.example/v1/chat/completions',
+          model: 'm',
+          customHeaders: '没有冒号',
+        ),
+      ),
+      throwsArgumentError,
+    );
+    expect(secrets.values.containsKey(kTranslationCustomHeadersStorageKey), isFalse);
+  });
+
   test('翻译服务预设可以新增、更新、删除并限制数量', () async {
     final _FakePreferenceStore preferences = _FakePreferenceStore();
     final AppSettingsRepository repository = AppSettingsRepository(
@@ -241,6 +322,7 @@ void main() {
       model: 'one-model',
       targetLanguage: 'en',
       glossary: 'ASR=automatic speech recognition',
+      customHeaders: 'X-Org: team',
     );
     final TranslationApiSettings second = const TranslationApiSettings(
       endpoint: 'https://two.example/v1/chat/completions',
@@ -255,6 +337,18 @@ void main() {
           settings: first,
         );
     expect(presets.single.id, 'first');
+    // 请求头属于凭据：预设落普通偏好时不得带出，回读后也不应携带。
+    expect(
+      preferences.strings['settings.translation.provider_presets'],
+      isNot(contains('X-Org')),
+    );
+    expect(
+      (await repository.loadTranslationProviderPresets())
+          .single
+          .settings
+          .customHeaders,
+      isEmpty,
+    );
     presets = await repository.saveTranslationProviderPreset(
       id: 'second',
       name: '第二个服务',
@@ -282,6 +376,21 @@ void main() {
       'second',
     ]);
     expect(await repository.loadTranslationProviderPresets(), hasLength(1));
+  });
+  test('全局主题模式与强调色可以持久化并在下一次加载时恢复', () async {
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: _FakePreferenceStore(),
+      secrets: TranslationSecrets(store: _FakeSecretStore()),
+    );
+
+    expect(await repository.loadThemeMode(), ThemeMode.dark);
+    expect(await repository.loadThemeAccent(), AppThemeAccent.amber);
+
+    await repository.saveThemeMode(ThemeMode.light);
+    await repository.saveThemeAccent(AppThemeAccent.blue);
+
+    expect(await repository.loadThemeMode(), ThemeMode.light);
+    expect(await repository.loadThemeAccent(), AppThemeAccent.blue);
   });
 }
 

@@ -35,7 +35,9 @@ from voice_small_asr import audio, models, subtitles, vad
 from voice_small_asr.config import (
     ENV_MODEL_DIR,
     LANGUAGES,
+    MODEL_IDS,
     SAMPLE_RATE,
+    SENSE_VOICE_MODEL_ID,
     ASRConfig,
     VADConfig,
     default_model_dir,
@@ -79,7 +81,9 @@ def transcribe(
 __all__ = [
     "ENV_MODEL_DIR",
     "LANGUAGES",
+    "MODEL_IDS",
     "SAMPLE_RATE",
+    "SENSE_VOICE_MODEL_ID",
     "ASRConfig",
     "Recognizer",
     "Segment",

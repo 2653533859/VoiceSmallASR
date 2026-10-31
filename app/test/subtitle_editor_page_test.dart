@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_page.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
@@ -201,6 +202,53 @@ void main() {
 
     expect(find.byKey(const Key('subtitleReadingSpeed')), findsOneWidget);
     expect(find.byKey(const Key('subtitleSave')), findsOneWidget);
+  });
+
+  testWidgets('字幕校对页在英文界面下全是英文', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      AppStringsScope(
+        strings: const AppStrings(UiLanguage.english),
+        child: MaterialApp(
+          home: SubtitleEditorPage(
+            initialResult: result,
+            onSave: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Subtitle proofreading'), findsOneWidget);
+    expect(find.text('Line 1'), findsOneWidget);
+    expect(find.text('Line 2'), findsOneWidget);
+    expect(find.text('2 lines'), findsOneWidget);
+    expect(find.text('Subtitle text'), findsNWidgets(2));
+    expect(find.text('Speaker label (optional)'), findsNWidgets(2));
+    expect(find.text('Start (s)'), findsNWidgets(2));
+    expect(find.text('Done'), findsOneWidget);
+
+    // 控制器产出的约束报错也跟着语言走
+    await tester.enterText(find.byKey(const Key('subtitleText_0')), '');
+    await tester.tap(find.byKey(const Key('subtitleApply_0')));
+    await tester.pump();
+    expect(find.text('Subtitle text cannot be empty'), findsOneWidget);
+
+    for (final String zh in <String>[
+      '字幕校对',
+      '字幕文本',
+      '第 1 条',
+      '说话人标签（可选）',
+      '完成',
+    ]) {
+      expect(find.text(zh), findsNothing, reason: '$zh 还在英文界面里');
+    }
+
+    // 对话框标题也走查表（弹窗在 Navigator 之上，靠 AppStringsScope 罩住 MaterialApp）
+    await tester.tap(find.byKey(const Key('subtitleOffset')));
+    await tester.pumpAndSettle();
+    expect(find.text('Shift all subtitle times'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }
 

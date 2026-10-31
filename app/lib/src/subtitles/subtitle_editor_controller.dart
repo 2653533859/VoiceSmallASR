@@ -3,6 +3,8 @@ library;
 
 import 'package:flutter/foundation.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/settings/ui_language.dart';
+import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 
 /// 用户输入不满足字幕编辑约束时抛出的异常。
@@ -72,6 +74,9 @@ class SubtitleEditorController extends ChangeNotifier {
     _ensureValid(_result);
   }
 
+  /// 界面文案。页面在 build 时同步当前语言；没同步过时按简体中文走。
+  AppStrings strings = const AppStrings(UiLanguage.zhHans);
+
   TranscriptionResult _result;
   final List<TranscriptionResult> _undo = <TranscriptionResult>[];
   final List<TranscriptionResult> _redo = <TranscriptionResult>[];
@@ -96,7 +101,7 @@ class SubtitleEditorController extends ChangeNotifier {
         !limit.isFinite ||
         limit <= 0 ||
         end > limit) {
-      throw const SubtitleEditException('选区必须位于媒体时长内，且结束时间大于开始时间');
+      throw SubtitleEditException(strings.ui('选区必须位于媒体时长内，且结束时间大于开始时间'));
     }
     for (final segment in _result.segments) {
       if (segment.end > start && segment.start < end) {
@@ -116,13 +121,13 @@ class SubtitleEditorController extends ChangeNotifier {
   }) {
     final range = resolveRange(start, end, mediaDuration: mediaDuration);
     if (range.start != start || range.end != end) {
-      throw const SubtitleEditException('选区必须包含完整字幕');
+      throw SubtitleEditException(strings.ui('选区必须包含完整字幕'));
     }
     if (replacements.isEmpty) {
-      throw const SubtitleEditException('没有识别到语音，保留原字幕');
+      throw SubtitleEditException(strings.ui('没有识别到语音，保留原字幕'));
     }
     if (replacements.any((s) => s.start < start || s.end > end)) {
-      throw const SubtitleEditException('新字幕超出选区');
+      throw SubtitleEditException(strings.ui('新字幕超出选区'));
     }
     _commit(<Segment>[
       ..._result.segments.where((s) => s.end <= start),
@@ -154,7 +159,7 @@ class SubtitleEditorController extends ChangeNotifier {
   }) {
     final Segment current = _segmentAt(index);
     final String nextText = text?.trim() ?? current.text;
-    if (nextText.isEmpty) throw const SubtitleEditException('字幕文本不能为空');
+    if (nextText.isEmpty) throw SubtitleEditException(strings.ui('字幕文本不能为空'));
     final bool textChanged = nextText != current.text;
     final bool timingChanged = start != null || end != null;
     final String? nextSpeaker = clearSpeaker
@@ -192,7 +197,7 @@ class SubtitleEditorController extends ChangeNotifier {
   /// 合并第 [index] 条与下一条字幕。
   void mergeSegments(int index) {
     if (index < 0 || index + 1 >= _result.segments.length) {
-      throw const SubtitleEditException('没有可合并的下一条字幕');
+      throw SubtitleEditException(strings.ui('没有可合并的下一条字幕'));
     }
     final Segment first = _result.segments[index];
     final Segment second = _result.segments[index + 1];
@@ -219,12 +224,12 @@ class SubtitleEditorController extends ChangeNotifier {
     final Segment current = _segmentAt(index);
     final String text = current.text.trim();
     if (characterOffset <= 0 || characterOffset >= text.length) {
-      throw const SubtitleEditException('分割位置必须在字幕文本中间');
+      throw SubtitleEditException(strings.ui('分割位置必须在字幕文本中间'));
     }
     if (!splitTime.isFinite ||
         splitTime <= current.start ||
         splitTime >= current.end) {
-      throw const SubtitleEditException('分割时间必须位于当前字幕的起止时间之间');
+      throw SubtitleEditException(strings.ui('分割时间必须位于当前字幕的起止时间之间'));
     }
     final List<Segment> segments = List<Segment>.of(_result.segments)
       ..replaceRange(index, index + 1, <Segment>[
@@ -253,10 +258,10 @@ class SubtitleEditorController extends ChangeNotifier {
   /// 删除第 [index] 条字幕。
   void deleteSegment(int index) {
     if (index < 0 || index >= _result.segments.length) {
-      throw const SubtitleEditException('字幕序号无效');
+      throw SubtitleEditException(strings.ui('字幕序号无效'));
     }
     if (_result.segments.length <= 1) {
-      throw const SubtitleEditException('至少保留一条字幕');
+      throw SubtitleEditException(strings.ui('至少保留一条字幕'));
     }
     final List<Segment> segments = List<Segment>.of(_result.segments)
       ..removeAt(index);
@@ -291,7 +296,7 @@ class SubtitleEditorController extends ChangeNotifier {
 
   void _shiftTimeOffset(double seconds, {double? duration}) {
     if (!seconds.isFinite) {
-      throw const SubtitleEditException('时间偏移必须是有限数字');
+      throw SubtitleEditException(strings.ui('时间偏移必须是有限数字'));
     }
     if (seconds == 0) return;
     final List<Segment> segments = _result.segments
@@ -321,7 +326,7 @@ class SubtitleEditorController extends ChangeNotifier {
   /// 同时仍作为一次编辑进入撤销记录。
   void alignToAnchor(int index, double anchorTime, {double? mediaDuration}) {
     if (!anchorTime.isFinite || anchorTime < 0) {
-      throw const SubtitleEditException('锚点时间必须是非负有限数字');
+      throw SubtitleEditException(strings.ui('锚点时间必须是非负有限数字'));
     }
     final Segment anchor = _segmentAt(index);
     final double offset = anchorTime - anchor.start;
@@ -350,7 +355,7 @@ class SubtitleEditorController extends ChangeNotifier {
     bool caseSensitive = true,
   }) {
     if (query.isEmpty) {
-      throw const SubtitleEditException('搜索内容不能为空');
+      throw SubtitleEditException(strings.ui('搜索内容不能为空'));
     }
     final RegExp pattern = RegExp(
       RegExp.escape(query),
@@ -385,7 +390,7 @@ class SubtitleEditorController extends ChangeNotifier {
     double maxCharactersPerSecond = kDefaultMaxCharactersPerSecond,
   }) {
     if (!maxCharactersPerSecond.isFinite || maxCharactersPerSecond <= 0) {
-      throw const SubtitleEditException('阅读速度阈值必须是正数');
+      throw SubtitleEditException(strings.ui('阅读速度阈值必须是正数'));
     }
     final List<SubtitleReadingSpeedIssue> issues =
         <SubtitleReadingSpeedIssue>[];
@@ -424,7 +429,7 @@ class SubtitleEditorController extends ChangeNotifier {
         maxCharactersPerSecond <= 0 ||
         !longGapSeconds.isFinite ||
         longGapSeconds <= 0) {
-      throw const SubtitleEditException('质量检查阈值必须是正数');
+      throw SubtitleEditException(strings.ui('质量检查阈值必须是正数'));
     }
     final issues = <SubtitleQualityIssue>[];
     final segments = _result.segments;
@@ -436,7 +441,7 @@ class SubtitleEditorController extends ChangeNotifier {
           SubtitleQualityIssue(
             kind: SubtitleQualityIssueKind.emptyText,
             index: index,
-            message: '字幕文本为空',
+            message: strings.ui('字幕文本为空'),
             start: segment.start,
             end: segment.end,
           ),
@@ -453,8 +458,10 @@ class SubtitleEditorController extends ChangeNotifier {
             SubtitleQualityIssue(
               kind: SubtitleQualityIssueKind.readingSpeed,
               index: index,
-              message:
-                  '${speed.toStringAsFixed(1)} 字/秒，超过 ${maxCharactersPerSecond.toStringAsFixed(1)}',
+              message: strings.ui('%1 字/秒，超过 %2', <Object>[
+                speed.toStringAsFixed(1),
+                maxCharactersPerSecond.toStringAsFixed(1),
+              ]),
               start: segment.start,
               end: segment.end,
             ),
@@ -469,7 +476,7 @@ class SubtitleEditorController extends ChangeNotifier {
           SubtitleQualityIssue(
             kind: SubtitleQualityIssueKind.languageMismatch,
             index: index,
-            message: '文本字符与语言标签 $declared 疑似不一致',
+            message: strings.ui('文本字符与语言标签 %1 疑似不一致', <Object>[declared]),
             start: segment.start,
             end: segment.end,
           ),
@@ -482,7 +489,7 @@ class SubtitleEditorController extends ChangeNotifier {
           SubtitleQualityIssue(
             kind: SubtitleQualityIssueKind.overlap,
             index: index,
-            message: '与上一条字幕重叠',
+            message: strings.ui('与上一条字幕重叠'),
             start: segment.start,
             end: previous.end > segment.end ? previous.end : segment.end,
           ),
@@ -492,8 +499,9 @@ class SubtitleEditorController extends ChangeNotifier {
           SubtitleQualityIssue(
             kind: SubtitleQualityIssueKind.longGap,
             index: index,
-            message:
-                '与上一条之间空白 ${(segment.start - previous.end).toStringAsFixed(1)} 秒',
+            message: strings.ui('与上一条之间空白 %1 秒', <Object>[
+              (segment.start - previous.end).toStringAsFixed(1),
+            ]),
             start: previous.end,
             end: segment.start,
           ),
@@ -504,7 +512,7 @@ class SubtitleEditorController extends ChangeNotifier {
           SubtitleQualityIssue(
             kind: SubtitleQualityIssueKind.duplicateText,
             index: index,
-            message: '与上一条字幕文本重复',
+            message: strings.ui('与上一条字幕文本重复'),
             start: previous.start,
             end: segment.end,
           ),
@@ -565,7 +573,7 @@ class SubtitleEditorController extends ChangeNotifier {
 
   Segment _segmentAt(int index) {
     if (index < 0 || index >= _result.segments.length) {
-      throw const SubtitleEditException('字幕序号无效');
+      throw SubtitleEditException(strings.ui('字幕序号无效'));
     }
     return _result.segments[index];
   }
@@ -601,7 +609,7 @@ class SubtitleEditorController extends ChangeNotifier {
     if (errors.isNotEmpty) throw SubtitleEditException(errors.first);
     for (final Segment segment in result.segments) {
       if (segment.text.trim().isEmpty) {
-        throw const SubtitleEditException('字幕文本不能为空');
+        throw SubtitleEditException(strings.ui('字幕文本不能为空'));
       }
     }
   }

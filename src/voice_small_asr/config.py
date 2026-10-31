@@ -12,6 +12,13 @@ from pathlib import Path
 #: SenseVoice 支持的语言代码。``auto`` 为自动检测。
 LANGUAGES: tuple[str, ...] = ("auto", "zh", "en", "ja", "ko", "yue")
 
+#: 本库唯一支持的识别模型 id，与客户端 ``asr_models.dart`` 的 ``kSenseVoiceModelId`` 同值。
+SENSE_VOICE_MODEL_ID = "sense-voice-small"
+
+#: 可接受的模型 id。客户端还内置了 Whisper 系列，Python 端作为转写基准固定 SenseVoice，
+#: 收到别的 id 直接报错，而不是静默换模型让两端结果不可比。
+MODEL_IDS: tuple[str, ...] = (SENSE_VOICE_MODEL_ID,)
+
 #: 模型要求的采样率，所有音频都会被重采样到该值。
 SAMPLE_RATE: int = 16000
 
@@ -69,6 +76,8 @@ class ASRConfig:
         partial_interval: 流式局部结果的最小间隔（秒）。
             设为 ``0`` 关闭局部结果，只输出最终句子。
         vad: 端点检测参数。
+        model_id: 识别模型 id，只接受 ``sense-voice-small``；
+            客户端的 Whisper 系列在 Python 端不可用。
     """
 
     language: str = "auto"
@@ -77,10 +86,17 @@ class ASRConfig:
     model_dir: Path | None = None
     partial_interval: float = 0.6
     vad: VADConfig = field(default_factory=VADConfig)
+    #: 与客户端 ``AsrConfig.modelId`` 同名同义，保证两端配置字段集一致。
+    model_id: str = SENSE_VOICE_MODEL_ID
 
     def __post_init__(self) -> None:
         if self.language not in LANGUAGES:
             raise ValueError(f"language 必须是 {LANGUAGES} 之一，收到 {self.language!r}")
+        if self.model_id not in MODEL_IDS:
+            raise ValueError(
+                f"model_id 必须是 {MODEL_IDS} 之一，收到 {self.model_id!r}"
+                "（Whisper 等模型仅客户端支持，Python 端固定 SenseVoice）"
+            )
         if self.num_threads < 1:
             raise ValueError(f"num_threads 必须 >= 1，收到 {self.num_threads}")
         if self.partial_interval < 0:

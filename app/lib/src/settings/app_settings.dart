@@ -2,9 +2,17 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import 'package:flutter/material.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/download/browser_cookies.dart';
+import 'package:vsasr_app/src/download/download_models.dart';
+import 'package:vsasr_app/src/settings/ui_language.dart';
+import 'package:vsasr_app/src/video/watermark.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
@@ -24,8 +32,19 @@ const String _translationModelKey = 'settings.translation.model';
 const String _translationTargetLanguageKey =
     'settings.translation.target_language';
 const String _translationGlossaryKey = 'settings.translation.glossary';
+const String _translationReasoningEffortKey =
+    'settings.translation.reasoning_effort';
+const String _translationMaxConcurrencyKey =
+    'settings.translation.max_concurrency';
+const String _translationPromptTemplateKey =
+    'settings.translation.prompt_template';
+const String _translationContextWindowKey = 'settings.translation.context_window_size';
+const String _translationCustomPromptKey = 'settings.translation.custom_prompt';
 const String _translationProviderPresetsKey =
     'settings.translation.provider_presets';
+const String _themeModeKey = 'settings.appearance.theme_mode';
+const String _themeAccentKey = 'settings.appearance.theme_accent';
+const String _libraryPathKey = 'settings.library.current_path';
 const String _subtitleStyleKey = 'settings.video.subtitle_style';
 const String _videoSubtitlesEnabledKey = 'settings.video.subtitles_enabled';
 const String _videoSubtitleDisplayModeKey =
@@ -34,6 +53,40 @@ const String _videoTranslationEnabledKey = 'settings.video.translation_enabled';
 const String _videoSubtitleCacheEnabledKey =
     'settings.video.subtitle_cache_enabled';
 const String _recentProjectsKey = 'settings.projects.recent';
+
+/// 通用设置（Vimpo「通用」页）的持久化键。
+const String _autoCheckUpdateKey = 'settings.update.auto_check';
+const String _exportQualityKey = 'settings.video.export_quality';
+const String _smartBreaksKey = 'settings.subtitles.smart_breaks';
+
+/// 更新清单地址。留空表示用内置默认地址（本仓库的 GitHub Releases）。
+const String _updateManifestKey = 'settings.update.manifest_url';
+
+/// 导出时叠加的用户文字水印。
+const String _watermarkKey = 'settings.export.watermark';
+
+/// 界面语言。存语言标签（`zh-Hans` / `en` / `system`），不存枚举序号。
+const String _uiLanguageKey = 'settings.ui.language';
+
+/// AI 建议（找精彩片段）的偏好键。
+const String _highlightCountKey = 'settings.ai.highlight_count';
+const String _highlightModelKey = 'settings.ai.highlight_model';
+
+/// 下载用的登录信息（cookie）来源：类型 + 浏览器 + cookies 文件。
+const String _cookiesSourceKey = 'settings.download.cookies_source';
+const String _cookiesBrowserKey = 'settings.download.cookies_browser';
+const String _cookiesFileKey = 'settings.download.cookies_file';
+
+/// 首次引导是否已完成。只看「有没有这个标记」，跳过也算完成。
+const String _onboardingDoneKey = 'settings.onboarding.done';
+
+/// 播放器观看偏好。
+const String _videoCinemaModeKey = 'settings.video.cinema_mode';
+const String _videoFullscreenOnOpenKey = 'settings.video.fullscreen_on_open';
+
+/// 外部组件（yt-dlp / ffmpeg / ffprobe）的用户自定义路径。
+/// 一个工具一个键，值为空串表示「没指定，按自动探测走」。
+String _toolPathKey(String commandName) => 'settings.tool.$commandName.path';
 
 /// 视频播放页的字幕行为设置。
 enum VideoSubtitleDisplayMode { off, original, translation, bilingual }
@@ -50,6 +103,81 @@ class VideoSubtitleSettings {
   final bool translationEnabled;
   final bool cacheEnabled;
   final VideoSubtitleDisplayMode displayMode;
+}
+
+/// 硬字幕导出画质档位，映射到 ffmpeg 的 CRF、preset 与音频码率。
+enum ExportQuality {
+  high('高（画质优先）', 16, 'slow', '256k'),
+  balanced('均衡（推荐）', 18, 'veryfast', '192k'),
+  small('小体积', 23, 'veryfast', '128k');
+
+  const ExportQuality(this.label, this.crf, this.preset, this.audioBitrate);
+
+  final String label;
+  final int crf;
+  final String preset;
+  final String audioBitrate;
+
+  static ExportQuality fromName(String? name) => values.firstWhere(
+    (ExportQuality value) => value.name == name,
+    orElse: () => ExportQuality.balanced,
+  );
+}
+
+/// 「AI 建议」一次挑几条的可选档位，对应 Vimpo 的数量档位。
+const List<int> kHighlightCountChoices = <int>[3, 5, 8];
+
+/// AI 找精彩片段的设置。
+///
+/// [model] 留空表示跟随翻译模型——多数人不想为挑片段再养一个模型。
+class HighlightSettings {
+  const HighlightSettings({this.count = 3, this.model = ''});
+
+  /// 一次挑几条；只能是 [kHighlightCountChoices] 里的档位。
+  final int count;
+
+  /// 挑片段用的模型名；空串跟随翻译模型。
+  final String model;
+
+  /// 档位外的值一律收拢到最近的合法档位，损坏数据不至于让页面报错。
+  static int clampCount(Object? value) {
+    final int parsed = value is int
+        ? value
+        : value is String
+        ? int.tryParse(value.trim()) ?? kHighlightCountChoices.first
+        : kHighlightCountChoices.first;
+    int best = kHighlightCountChoices.first;
+    int bestDistance = 1 << 62;
+    for (final int choice in kHighlightCountChoices) {
+      final int distance = (parsed - choice).abs();
+      if (distance < bestDistance) {
+        best = choice;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+}
+
+/// 播放器观看偏好。
+///
+/// 「影院模式」隐藏工具栏、时间线与字幕列表，只留画面和控制条——对应 Vimpo 的
+/// 放映室（`PlayerMode` + `cinemaAutoFullScreen`）；「打开视频时全屏」是它设置里
+/// 的「打开影片时全屏」。两项都默认关，不替用户改观看习惯。
+class VideoViewingSettings {
+  const VideoViewingSettings({
+    this.cinemaMode = false,
+    this.fullscreenOnOpen = false,
+  });
+
+  final bool cinemaMode;
+  final bool fullscreenOnOpen;
+
+  VideoViewingSettings copyWith({bool? cinemaMode, bool? fullscreenOnOpen}) =>
+      VideoViewingSettings(
+        cinemaMode: cinemaMode ?? this.cinemaMode,
+        fullscreenOnOpen: fullscreenOnOpen ?? this.fullscreenOnOpen,
+      );
 }
 
 /// 最近项目最多保留的路径数，最新打开的项目排在最前面。
@@ -344,6 +472,199 @@ class AppSettingsRepository {
     }
     return updated;
   }
+  Future<ThemeMode> loadThemeMode() async {
+    final String? raw = await _preferences.readString(_themeModeKey);
+    return switch (raw) {
+      'light' => ThemeMode.light,
+      'system' => ThemeMode.system,
+      _ => ThemeMode.dark,
+    };
+  }
+
+  Future<void> saveThemeMode(ThemeMode mode) async {
+    final String raw = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+      ThemeMode.dark => 'dark',
+    };
+    await _preferences.writeString(_themeModeKey, raw);
+  }
+
+  Future<AppThemeAccent> loadThemeAccent() async {
+    final String? raw = await _preferences.readString(_themeAccentKey);
+    return AppThemeAccent.fromName(raw);
+  }
+
+  Future<void> saveThemeAccent(AppThemeAccent accent) async {
+    await _preferences.writeString(_themeAccentKey, accent.name);
+  }
+  Future<String> loadLibraryPath() async {
+    try {
+      final String? raw = await _preferences.readString(_libraryPathKey);
+      if (raw != null && raw.trim().isNotEmpty) {
+        return raw.trim();
+      }
+    } catch (_) {}
+    return defaultLibraryPath();
+  }
+
+  /// 未设置过资料库时的默认位置：用户影片目录下的「影视库.vimpo」。
+  ///
+  /// 不能写死开发机的外置盘路径——别的机器上既不存在也不可写。
+  /// Windows 没有 `HOME`，退回 `USERPROFILE`；两者都没有时用当前工作目录。
+  static String defaultLibraryPath() {
+    final Map<String, String> env = Platform.environment;
+    final String home = env['HOME'] ?? env['USERPROFILE'] ?? '';
+    if (home.isNotEmpty) {
+      return p.join(home, 'Movies', '影视库.vimpo');
+    }
+    return p.join(Directory.current.path, '影视库.vimpo');
+  }
+
+  Future<void> saveLibraryPath(String path) async {
+    await _preferences.writeString(_libraryPathKey, path.trim());
+  }
+
+
+
+  /// 供其它模块复用同一个偏好存储（例如资料库的「最近打开」列表）。
+  PreferenceStore get preferences => _preferences;
+
+  /// 更新清单地址。为空表示用内置默认地址（本仓库的 GitHub Releases）。
+  Future<String> loadUpdateManifestUrl() async =>
+      (await _preferences.readString(_updateManifestKey) ?? '').trim();
+
+  Future<void> saveUpdateManifestUrl(String url) =>
+      _preferences.writeString(_updateManifestKey, url.trim());
+
+  /// 自动检查更新，默认开启。
+  Future<bool> loadAutoCheckUpdate() async =>
+      await _preferences.readBool(_autoCheckUpdateKey) ?? true;
+
+  Future<void> saveAutoCheckUpdate(bool enabled) =>
+      _preferences.writeBool(_autoCheckUpdateKey, enabled);
+
+  /// 读取某个组件的自定义路径；没指定时返回空串。
+  Future<String> loadToolPath(String commandName) async =>
+      (await _preferences.readString(_toolPathKey(commandName)) ?? '').trim();
+
+  /// 保存某个组件的自定义路径。传空串等于「恢复自动探测」。
+  Future<void> saveToolPath(String commandName, String path) =>
+      _preferences.writeString(_toolPathKey(commandName), path.trim());
+
+  /// 读取播放器观看偏好（影院模式、打开视频时全屏）。
+  Future<VideoViewingSettings> loadVideoViewingSettings() async =>
+      VideoViewingSettings(
+        cinemaMode:
+            await _preferences.readBool(_videoCinemaModeKey) ?? false,
+        fullscreenOnOpen:
+            await _preferences.readBool(_videoFullscreenOnOpenKey) ?? false,
+      );
+
+  /// 保存播放器观看偏好。
+  Future<void> saveVideoViewingSettings(VideoViewingSettings settings) async {
+    await _preferences.writeBool(_videoCinemaModeKey, settings.cinemaMode);
+    await _preferences.writeBool(
+      _videoFullscreenOnOpenKey,
+      settings.fullscreenOnOpen,
+    );
+  }
+
+  /// 读取导出水印设置；没配过或数据坏了都是「关闭」。
+  Future<WatermarkSettings> loadWatermarkSettings() async {
+    final String? raw = await _preferences.readString(_watermarkKey);
+    if (raw == null || raw.trim().isEmpty) return const WatermarkSettings();
+    try {
+      return WatermarkSettings.fromJson(jsonDecode(raw));
+    } on FormatException {
+      return const WatermarkSettings();
+    }
+  }
+
+  Future<void> saveWatermarkSettings(WatermarkSettings settings) async {
+    await _preferences.writeString(
+      _watermarkKey,
+      jsonEncode(settings.toJson()),
+    );
+  }
+
+  /// 读取界面语言；没配过时跟随系统。
+  Future<UiLanguage> loadUiLanguage() async =>
+      UiLanguage.parse(await _preferences.readString(_uiLanguageKey));
+
+  Future<void> saveUiLanguage(UiLanguage language) async {
+    await _preferences.writeString(_uiLanguageKey, language.wireName);
+  }
+
+  /// 读取 AI 建议（找精彩片段）的设置。
+  Future<HighlightSettings> loadHighlightSettings() async {
+    final int? count = await _preferences.readInt(_highlightCountKey);
+    final String? model = await _preferences.readString(_highlightModelKey);
+    return HighlightSettings(
+      count: HighlightSettings.clampCount(count),
+      model: model?.trim() ?? '',
+    );
+  }
+
+  /// 保存 AI 建议的设置。
+  Future<void> saveHighlightSettings(HighlightSettings settings) async {
+    await _preferences.writeInt(
+      _highlightCountKey,
+      HighlightSettings.clampCount(settings.count),
+    );
+    await _preferences.writeString(_highlightModelKey, settings.model.trim());
+  }
+
+  /// 首次引导是否已完成。没写过标记 = 未完成（首次启动）。
+  Future<bool> loadOnboardingDone() async =>
+      await _preferences.readBool(_onboardingDoneKey) ?? false;
+
+  /// 标记首次引导完成（包括「跳过」——跳过只是不想看引导，不是没看过）。
+  Future<void> saveOnboardingDone() async {
+    await _preferences.writeBool(_onboardingDoneKey, true);
+  }
+
+  /// 读取下载用的登录信息来源。
+  ///
+  /// 只持久化与登录相关的三项：画质、字幕、输出目录这类「这一批怎么下」
+  /// 的选择每次进页面重选，不该跨会话保留。
+  Future<DownloadCookieOptions> loadDownloadCookieOptions() async {
+    final String? source = await _preferences.readString(_cookiesSourceKey);
+    final String? browser = await _preferences.readString(_cookiesBrowserKey);
+    final String? file = await _preferences.readString(_cookiesFileKey);
+    return DownloadCookieOptions(
+      source: CookiesSource.values.firstWhere(
+        (CookiesSource value) => value.name == source?.trim(),
+        orElse: () => CookiesSource.none,
+      ),
+      browser: BrowserKind.tryParse(browser),
+      file: file?.trim().isNotEmpty == true ? file!.trim() : null,
+    );
+  }
+
+  /// 保存下载用的登录信息来源。
+  Future<void> saveDownloadCookieOptions(DownloadCookieOptions options) async {
+    await _preferences.writeString(_cookiesSourceKey, options.source.name);
+    await _preferences.writeString(
+      _cookiesBrowserKey,
+      options.browser?.label ?? '',
+    );
+    await _preferences.writeString(_cookiesFileKey, options.file ?? '');
+  }
+
+  /// 导出画质档位，默认均衡。
+  Future<ExportQuality> loadExportQuality() async =>
+      ExportQuality.fromName(await _preferences.readString(_exportQualityKey));
+
+  Future<void> saveExportQuality(ExportQuality quality) =>
+      _preferences.writeString(_exportQualityKey, quality.name);
+
+  /// 智能断句开关：识别出的长句按停顿与语义切短后再翻译。
+  Future<bool> loadSmartBreaks() async =>
+      await _preferences.readBool(_smartBreaksKey) ?? false;
+
+  Future<void> saveSmartBreaks(bool enabled) =>
+      _preferences.writeBool(_smartBreaksKey, enabled);
 
   /// 读取第三方翻译 API 的普通配置；API Key 仍由 [translationSecrets] 单独读取。
   Future<TranslationApiSettings> loadTranslationApiSettings({
@@ -361,6 +682,20 @@ class AppSettingsRepository {
     final String? glossary = await _preferences.readString(
       _translationGlossaryKey,
     );
+    final int? windowSize = await _preferences.readInt(_translationContextWindowKey);
+    final String? prompt = await _preferences.readString(_translationCustomPromptKey);
+    final String? reasoningEffort = await _preferences.readString(
+      _translationReasoningEffortKey,
+    );
+    final int? maxConcurrency = await _preferences.readInt(
+      _translationMaxConcurrencyKey,
+    );
+    final String? promptTemplate = await _preferences.readString(
+      _translationPromptTemplateKey,
+    );
+    // 自定义请求头与 API Key 同级，放在安全存储里；读不到就当没有配置。
+    final String customHeaders =
+        await translationSecrets.readCustomHeaders() ?? '';
     return TranslationApiSettings(
       endpoint: endpoint?.trim().isNotEmpty == true
           ? endpoint!.trim()
@@ -370,6 +705,22 @@ class AppSettingsRepository {
           ? targetLanguage!.trim()
           : base.targetLanguage,
       glossary: glossary != null ? glossary.trim() : base.glossary,
+      contextWindowSize: windowSize ?? base.contextWindowSize,
+      customPrompt: prompt != null ? prompt.trim() : base.customPrompt,
+      reasoningEffort: TranslationReasoningEffort.fromName(
+        reasoningEffort?.trim().isNotEmpty == true
+            ? reasoningEffort!.trim()
+            : null,
+      ),
+      maxConcurrency: clampTranslationConcurrency(
+        maxConcurrency ?? base.maxConcurrency,
+      ),
+      customHeaders: customHeaders.trim().isNotEmpty
+          ? customHeaders.trim()
+          : base.customHeaders,
+      promptTemplate: promptTemplate != null
+          ? promptTemplate.trim()
+          : base.promptTemplate,
     );
   }
 
@@ -381,6 +732,7 @@ class AppSettingsRepository {
       settings,
     );
     await _writeTranslationApiSettings(normalized);
+    await translationSecrets.saveCustomHeaders(normalized.customHeaders);
   }
 
   /// 读取用户保存的翻译服务预设。单个损坏条目不会阻塞其他设置加载。
@@ -496,11 +848,18 @@ class AppSettingsRepository {
       );
     }
     parseTranslationGlossary(glossary);
+    parseTranslationCustomHeaders(settings.customHeaders);
     return TranslationApiSettings(
       endpoint: endpoint,
       model: model,
       targetLanguage: targetLanguage,
       glossary: glossary,
+      contextWindowSize: settings.contextWindowSize.clamp(0, 30),
+      customPrompt: settings.customPrompt.trim(),
+      reasoningEffort: settings.reasoningEffort,
+      maxConcurrency: clampTranslationConcurrency(settings.maxConcurrency),
+      customHeaders: settings.customHeaders.trim(),
+      promptTemplate: settings.promptTemplate.trim(),
     );
   }
 
@@ -514,6 +873,20 @@ class AppSettingsRepository {
       settings.targetLanguage,
     );
     await _preferences.writeString(_translationGlossaryKey, settings.glossary);
+    await _preferences.writeString(
+      _translationReasoningEffortKey,
+      settings.reasoningEffort.name,
+    );
+    await _preferences.writeInt(
+      _translationMaxConcurrencyKey,
+      settings.maxConcurrency,
+    );
+    await _preferences.writeString(
+      _translationPromptTemplateKey,
+      settings.promptTemplate,
+    );
+    await _preferences.writeInt(_translationContextWindowKey, settings.contextWindowSize);
+    await _preferences.writeString(_translationCustomPromptKey, settings.customPrompt);
   }
 
   Future<void> _writeTranslationProviderPresets(

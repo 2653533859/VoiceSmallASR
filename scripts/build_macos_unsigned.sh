@@ -29,7 +29,7 @@ trap 'rm -rf "$BUILD_ROOT"' EXIT
 PRODUCTS_DIR="$BUILD_ROOT/products"
 DERIVED_DIR="$BUILD_ROOT/derived"
 STAGING_DIR="$BUILD_ROOT/dmg"
-APP_SOURCE="$PRODUCTS_DIR/vsasr_app.app"
+APP_SOURCE=""
 APP_DEST="$DIST_DIR/VoiceSmallASR.app"
 DMG_DEST="$DIST_DIR/VoiceSmallASR-unsigned.dmg"
 
@@ -55,8 +55,21 @@ mkdir -p "$DIST_DIR" "$STAGING_DIR"
     CODE_SIGNING_REQUIRED=NO
 )
 
-if [[ ! -d "$APP_SOURCE" ]]; then
-  echo "Xcode 构建成功但没有找到 $APP_SOURCE" >&2
+if [[ -d "$PRODUCTS_DIR/VoiceSmallASR.app" ]]; then
+  APP_SOURCE="$PRODUCTS_DIR/VoiceSmallASR.app"
+elif [[ -d "$PRODUCTS_DIR/vsasr_app.app" ]]; then
+  APP_SOURCE="$PRODUCTS_DIR/vsasr_app.app"
+else
+  for app in "$PRODUCTS_DIR/"*.app; do
+    if [[ -d "$app" ]]; then
+      APP_SOURCE="$app"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$APP_SOURCE" || ! -d "$APP_SOURCE" ]]; then
+  echo "Xcode 构建成功但在 $PRODUCTS_DIR 下没有找到 .app 产物" >&2
   exit 1
 fi
 

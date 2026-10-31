@@ -1,5 +1,7 @@
 /// 识别配置与常量。对应 Python 端 `voice_small_asr/config.py`。
 library;
+import 'package:vsasr_app/src/asr/asr_models.dart';
+
 
 /// SenseVoice 支持的语言代码，`auto` 为自动检测。
 const List<String> kLanguages = <String>['auto', 'zh', 'en', 'ja', 'ko', 'yue'];
@@ -117,6 +119,7 @@ class AsrConfig {
     this.inputGainDb = 0,
     this.vad = const VadConfig(),
     this.provider = 'auto',
+    this.modelId = kSenseVoiceModelId,
   }) {
     if (!kLanguages.contains(language)) {
       throw ArgumentError.value(language, 'language', '必须是 $kLanguages 之一');
@@ -152,6 +155,9 @@ class AsrConfig {
   final String provider;
 
   final VadConfig vad;
+  /// 识别模型 id，见 `asr_models.dart` 的内置清单。默认 SenseVoice。
+  final String modelId;
+
 
   factory AsrConfig.fromJson(Object? value) {
     if (value is! Map<String, dynamic>) {
@@ -185,6 +191,11 @@ class AsrConfig {
         fallback: 'auto',
       ),
       vad: VadConfig.fromJson(value['vad'] ?? const <String, Object?>{}),
+      modelId: _configString(
+        value['model_id'],
+        'config.model_id',
+        fallback: kSenseVoiceModelId,
+      ),
     );
   }
 
@@ -195,6 +206,7 @@ class AsrConfig {
     'partial_interval': partialInterval,
     'input_gain_db': inputGainDb,
     'provider': provider,
+    'model_id': modelId,
     'vad': <String, dynamic>{
       'threshold': vad.threshold,
       'min_silence_duration': vad.minSilenceDuration,
@@ -215,6 +227,7 @@ class AsrConfig {
     double? inputGainDb,
     VadConfig? vad,
     String? provider,
+    String? modelId,
   }) {
     return AsrConfig(
       language: language ?? this.language,
@@ -224,6 +237,7 @@ class AsrConfig {
       inputGainDb: inputGainDb ?? this.inputGainDb,
       vad: vad ?? this.vad,
       provider: provider ?? this.provider,
+      modelId: modelId ?? this.modelId,
     );
   }
 }

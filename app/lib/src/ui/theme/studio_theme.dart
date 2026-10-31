@@ -1,7 +1,29 @@
-/// Studio 专属精致浅色主题规范。
+/// Studio 专属精致主题规范与多配色支持。
 library;
 
 import 'package:flutter/material.dart';
+
+/// 全局可选的主题强调色方案（6 种风格对齐现代 macOS 规范）。
+enum AppThemeAccent {
+  amber('暖曜琥珀', Color(0xFFD97706), Color(0xFFF59E0B)),
+  blue('极光冰蓝', Color(0xFF0284C7), Color(0xFF38BDF8)),
+  green('翡翠青绿', Color(0xFF059669), Color(0xFF34D399)),
+  purple('紫罗星芒', Color(0xFF7C3AED), Color(0xFFA78BFA)),
+  rose('赤红玛瑙', Color(0xFFE11D48), Color(0xFFFB7185)),
+  mono('钛金极简', Color(0xFF71717A), Color(0xFFA1A1AA));
+
+  const AppThemeAccent(this.label, this.primary, this.highlight);
+  final String label;
+  final Color primary;
+  final Color highlight;
+
+  static AppThemeAccent fromName(String? name) {
+    for (final AppThemeAccent a in values) {
+      if (a.name == name) return a;
+    }
+    return AppThemeAccent.amber;
+  }
+}
 
 abstract final class StudioColors {
   // 背景与表面 (Vimpo 经典黑曜暗色体系)
@@ -33,6 +55,13 @@ abstract final class StudioColors {
   static const Color timelineTrack = Color(0xFF26211E);
   static const Color timelineBuffer = Color(0xFF38312B);
 
+  // 播放器视口专用色（深色舞台与控制条，播放器组件共用）
+  static const Color playerStage = Color(0xFF0D0D0F);
+  static const Color playerControlBar = Color(0xFF18181B);
+  static const Color playerDivider = Color(0xFF2A2A30);
+  static const Color playerText = Color(0xFFE4E4E7);
+  static const Color playerTextMuted = Color(0xFF9A9AA2);
+
   // 状态语义色 (低饱和度)
   static const Color success = Color(0xFF10B981); // Emerald 500
   static const Color successSubtle = Color(0xFF132B20);
@@ -55,25 +84,46 @@ abstract final class StudioColors {
 class StudioTheme {
   const StudioTheme._();
 
-  static ThemeData get lightTheme {
+  static ThemeData get lightTheme =>
+      getThemeData(accent: AppThemeAccent.amber, brightness: Brightness.light);
+
+  static ThemeData get darkTheme =>
+      getThemeData(accent: AppThemeAccent.amber, brightness: Brightness.dark);
+
+  static ThemeData getThemeData({
+    AppThemeAccent accent = AppThemeAccent.amber,
+    Brightness brightness = Brightness.dark,
+  }) {
+    final bool isDark = brightness == Brightness.dark;
+    final Color primary = accent.primary;
+    final Color highlight = accent.highlight;
+    final Color background = isDark ? StudioColors.background : const Color(0xFFF7F6F4);
+    final Color surface = isDark ? StudioColors.surface : const Color(0xFFFFFFFF);
+    final Color surfaceElevated = isDark ? StudioColors.surfaceElevated : const Color(0xFFFCFBFA);
+    final Color border = isDark ? StudioColors.border : const Color(0xFFE4E1DC);
+    final Color textPrimary = isDark ? StudioColors.textPrimary : const Color(0xFF181512);
+    final Color textSecondary = isDark ? StudioColors.textSecondary : const Color(0xFF71717A);
+
     final ColorScheme colorScheme = ColorScheme.fromSeed(
-      seedColor: StudioColors.primary,
-      brightness: Brightness.light,
+      seedColor: primary,
+      brightness: brightness,
     ).copyWith(
-      surface: StudioColors.surface,
-      surfaceContainerLowest: StudioColors.surface,
-      surfaceContainerLow: StudioColors.surfaceSubtle,
-      surfaceContainer: StudioColors.surfaceElevated,
-      surfaceContainerHigh: StudioColors.border,
-      surfaceContainerHighest: StudioColors.borderActive,
-      onSurface: StudioColors.textPrimary,
-      onSurfaceVariant: StudioColors.textSecondary,
-      outline: StudioColors.border,
-      outlineVariant: StudioColors.borderSubtle,
-      primary: StudioColors.primary,
+      surface: surface,
+      surfaceContainerLowest: background,
+      surfaceContainerLow: isDark ? StudioColors.surfaceSubtle : const Color(0xFFF0EEE9),
+      surfaceContainer: surfaceElevated,
+      surfaceContainerHigh: border,
+      surfaceContainerHighest: highlight,
+      onSurface: textPrimary,
+      onSurfaceVariant: textSecondary,
+      outline: border,
+      outlineVariant: isDark ? StudioColors.borderSubtle : const Color(0xFFEBE8E3),
+      primary: primary,
       onPrimary: Colors.white,
-      primaryContainer: StudioColors.primarySubtle,
-      onPrimaryContainer: StudioColors.primaryHover,
+      primaryContainer: isDark
+          ? Color.lerp(primary, Colors.black, 0.75)!
+          : Color.lerp(primary, Colors.white, 0.85)!,
+      onPrimaryContainer: isDark ? Colors.white : primary,
       error: StudioColors.error,
       errorContainer: StudioColors.errorSubtle,
       onErrorContainer: StudioColors.error,
@@ -81,40 +131,41 @@ class StudioTheme {
 
     return ThemeData(
       useMaterial3: true,
+      brightness: brightness,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: StudioColors.background,
+      scaffoldBackgroundColor: background,
       visualDensity: VisualDensity.adaptivePlatformDensity,
-      dividerColor: StudioColors.border,
-      dividerTheme: const DividerThemeData(
-        color: StudioColors.border,
+      dividerColor: border,
+      dividerTheme: DividerThemeData(
+        color: border,
         thickness: 1,
         space: 1,
       ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: StudioColors.surface,
-        foregroundColor: StudioColors.textPrimary,
+      appBarTheme: AppBarTheme(
+        backgroundColor: surface,
+        foregroundColor: textPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w600,
-          color: StudioColors.textPrimary,
+          color: textPrimary,
           letterSpacing: -0.2,
         ),
       ),
       cardTheme: CardThemeData(
-        color: StudioColors.surface,
+        color: surfaceElevated,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          side: const BorderSide(color: StudioColors.border, width: 1),
+          side: BorderSide(color: border, width: 1),
           borderRadius: BorderRadius.circular(10),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: StudioColors.primary,
+          backgroundColor: primary,
           foregroundColor: Colors.white,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -124,8 +175,8 @@ class StudioTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: StudioColors.textPrimary,
-          side: const BorderSide(color: StudioColors.border, width: 1),
+          foregroundColor: textPrimary,
+          side: BorderSide(color: border, width: 1),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
@@ -133,172 +184,27 @@ class StudioTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: StudioColors.textSecondary,
+          foregroundColor: primary,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
           textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
         ),
       ),
-      iconButtonTheme: IconButtonThemeData(
-        style: IconButton.styleFrom(
-          foregroundColor: StudioColors.textSecondary,
-          hoverColor: StudioColors.primarySubtle,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        ),
-      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: StudioColors.surfaceElevated,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        fillColor: isDark ? StudioColors.surface : const Color(0xFFF5F3EF),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.border, width: 1),
+          borderSide: BorderSide(color: border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.border, width: 1),
+          borderSide: BorderSide(color: border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.primary, width: 1.5),
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
-        hintStyle: const TextStyle(
-          color: StudioColors.textMuted,
-          fontSize: 13,
-        ),
-      ),
-      tooltipTheme: TooltipThemeData(
-        decoration: BoxDecoration(
-          color: StudioColors.textPrimary,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        textStyle: const TextStyle(color: Colors.white, fontSize: 12),
-        waitDuration: const Duration(milliseconds: 500),
-      ),
-    );
-  }
-
-  static ThemeData get darkTheme {
-    final ColorScheme colorScheme = ColorScheme.fromSeed(
-      seedColor: StudioColors.primary,
-      brightness: Brightness.dark,
-    ).copyWith(
-      surface: StudioColors.surface,
-      surfaceContainerLowest: StudioColors.background,
-      surfaceContainerLow: StudioColors.surfaceSubtle,
-      surfaceContainer: StudioColors.surfaceElevated,
-      surfaceContainerHigh: StudioColors.border,
-      surfaceContainerHighest: StudioColors.borderActive,
-      onSurface: StudioColors.textPrimary,
-      onSurfaceVariant: StudioColors.textSecondary,
-      outline: StudioColors.border,
-      outlineVariant: StudioColors.borderSubtle,
-      primary: StudioColors.primary,
-      onPrimary: Colors.white,
-      primaryContainer: StudioColors.primarySubtle,
-      onPrimaryContainer: Colors.white,
-      error: StudioColors.error,
-      errorContainer: StudioColors.errorSubtle,
-      onErrorContainer: StudioColors.error,
-    );
-
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      colorScheme: colorScheme,
-      scaffoldBackgroundColor: StudioColors.background,
-      visualDensity: VisualDensity.adaptivePlatformDensity,
-      dividerColor: StudioColors.border,
-      dividerTheme: const DividerThemeData(
-        color: StudioColors.border,
-        thickness: 1,
-        space: 1,
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: StudioColors.surface,
-        foregroundColor: StudioColors.textPrimary,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
-        titleTextStyle: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w600,
-          color: StudioColors.textPrimary,
-          letterSpacing: -0.2,
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: StudioColors.surfaceElevated,
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          side: const BorderSide(color: StudioColors.border, width: 1),
-          borderRadius: BorderRadius.circular(10),
-        ),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          backgroundColor: StudioColors.primary,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
-        ),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: StudioColors.textPrimary,
-          side: const BorderSide(color: StudioColors.border, width: 1),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
-        ),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: StudioColors.textSecondary,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
-        ),
-      ),
-      iconButtonTheme: IconButtonThemeData(
-        style: IconButton.styleFrom(
-          foregroundColor: StudioColors.textSecondary,
-          hoverColor: StudioColors.primarySubtle,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: StudioColors.surfaceSubtle,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.border, width: 1),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.border, width: 1),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: const BorderSide(color: StudioColors.primary, width: 1.5),
-        ),
-        hintStyle: const TextStyle(
-          color: StudioColors.textMuted,
-          fontSize: 13,
-        ),
-      ),
-      tooltipTheme: TooltipThemeData(
-        decoration: BoxDecoration(
-          color: StudioColors.surfaceElevated,
-          border: Border.all(color: StudioColors.border),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        textStyle: const TextStyle(color: StudioColors.textPrimary, fontSize: 12),
-        waitDuration: const Duration(milliseconds: 500),
       ),
     );
   }

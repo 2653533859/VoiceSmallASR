@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/subtitles/sentence_splitter.dart';
 
 /// 支持的导出格式。
 const List<String> kSubtitleFormats = <String>['srt', 'vtt', 'json', 'txt'];
@@ -494,6 +495,10 @@ Iterable<Cue> _splitByWords(Segment seg, int maxChars, double maxDuration) {
 /// 除字符上限外还要收紧到 [maxDuration]：VAD 会在
 /// `maxSpeechDuration`（默认 20 秒）处硬切，这种长段若只按字符切，
 /// 会留下挂在屏幕上二十秒的字幕。
+///
+/// 断点目前只按字符数：带 token 时间戳的段走 [_splitByWords]，没有时间戳的
+/// 段走这里均分。[splitTextIntoLines] 的语义断句还没接进这条链路，
+/// 设置里的 `smartBreaks` 也还没有消费者。
 Iterable<Cue> _splitEvenly(Segment seg, int maxChars, double maxDuration) {
   final String text = seg.text.trim();
   if (text.isEmpty) return const <Cue>[];

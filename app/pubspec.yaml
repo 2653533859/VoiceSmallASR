@@ -30,6 +30,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Material 内置文案与本地化：zh_Hans 界面（中文系统）必须有它，
+  # 否则 MaterialLocalizations 缺失，输入框等控件会直接构建失败。
+  flutter_localizations:
+    sdk: flutter
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -41,6 +45,8 @@ dependencies:
   http: ^1.6.0
   flutter_secure_storage: ^10.3.1
   shared_preferences: ^2.5.5
+  # 读取实际安装包的版本号，供「检查更新」显示与比较。
+  package_info_plus: ^10.0.0
   archive: ^4.0.9
   path: ^1.9.1
   # 麦克风采集。运行时授权用它自带的 hasPermission()，因此不需要 permission_handler。

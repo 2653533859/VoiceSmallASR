@@ -11,8 +11,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | 端 | 位置 | 角色与定位 | 状态 |
 | --- | --- | --- | --- |
-| Python 库 + CLI | `src/voice_small_asr/` | 算法底座、命令行工具与转写基准 | 已完成，117 项测试 |
-| Flutter 客户端（Windows/macOS/Android） | `app/` | **本地媒体库 + AI 播放器（影视墙 WallView + 影院/工作室播放器 + 多轨波形字幕时间轴）** | 440 项 `flutter test` 全部通过，macOS / Android / Windows 全端构建验证 |
+| Python 库 + CLI | `src/voice_small_asr/` | 算法底座、命令行工具与转写基准 | 已完成，119 项测试 |
+| Flutter 客户端（Windows/macOS/Android） | `app/` | **本地媒体库 + AI 播放器（影视墙 WallView + 影院/工作室播放器 + 多轨波形字幕时间轴）** | 562 项 `flutter test` 全部通过，macOS / Android / Windows 全端构建验证 |
 
 两端固定 sherpa-onnx **1.13.5**，因此识别结果应逐字一致 —— **Python 端是客户端的算法与转写对照基准**。
 客户端以影视库管理（`.vimpo` 格式与本地视频目录）、影院沉浸播放（双语字幕、智能片段）、工作室微调（波形时间轴、剪辑导出）为主界面交互，将转写与翻译作为底层原生服务静默赋能，告别传统单一的“文件转写工具”心智。
@@ -26,7 +26,7 @@ uv run vsasr download          # 下载模型（约 155 MB 压缩包 → 240 MB�
 
 uv run ruff check .            # 静态检查（本项目的"type-check"等价物，无 mypy）
 uv run ruff format .
-uv run pytest                  # 全量：117 项
+uv run pytest                  # 全量：119 项
 uv run pytest tests/test_subtitles.py::test_short_segment_is_not_split   # 单个测试
 uv run pytest -k cantonese     # 按名字筛
 ```
@@ -45,7 +45,7 @@ export PATH="$HOME/development/flutter/bin:$PATH"   # 本机 Flutter 3.47.0 装�
 
 cd app && flutter pub get
 flutter analyze                # 验收标准：No issues found
-flutter test                   # 336 项，不需要模型也不需要设备
+flutter test                   # 562 项，不需要模型也不需要设备
 flutter test --plain-name "yue.wav 解出的采样数与文件头自洽"   # 跑单个
 flutter build apk --release   # Android release APK；需要 Android SDK/JDK
 flutter build appbundle --release # Android release AAB；无签名变量时使用 debug signing 做构建验证

@@ -1,0 +1,157 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/asr/model_manager.dart';
+import 'package:vsasr_app/src/settings/asr_model_picker.dart';
+import 'package:vsasr_app/src/ui/transcribe_controller.dart';
+
+/// 只桩掉真正会碰磁盘/网络的三件事，配置切换仍走控制器真实实现。
+class FakeController extends TranscribeController {
+  FakeController({super.config, super.models});
+
+  final Set<String> ready = <String>{};
+  final List<String> calls = <String>[];
+
+  @override
+  Future<bool> isModelReady(AsrModelOption option) async =>
+      ready.contains(option.id);
+
+  @override
+  Future<void> downloadModel({AsrModelOption? option}) async {
+    final AsrModelOption target = option ?? currentModel;
+    calls.add('download:${target.id}');
+    ready.add(target.id);
+  }
+
+  @override
+  Future<void> deleteModel({AsrModelOption? option}) async {
+    final AsrModelOption target = option ?? currentModel;
+    calls.add('delete:${target.id}');
+    ready.remove(target.id);
+  }
+}
+
+void main() {
+  Future<FakeController> mountPicker(
+    WidgetTester tester, {
+    AsrConfig? config,
+    Set<String> ready = const <String>{},
+  }) async {
+    // 必须同步建目录：testWidgets 跑在 FakeAsync 里，异步 dart:io 永远不完成。
+    final Directory root = Directory.systemTemp.createTempSync(
+      'vsasr_model_picker_test',
+    );
+    addTearDown(() => root.deleteSync(recursive: true));
+    final FakeController controller = FakeController(
+      config: config,
+      models: ModelManager(root: root.path),
+    );
+    addTearDown(controller.shutdown);
+    controller.ready.addAll(ready);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: AsrModelPicker(controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return controller;
+  }
+
+  Future<void> tapTile(WidgetTester tester, String id) async {
+    final Finder tile = find.byKey(Key('asrModelTile-$id'));
+    await tester.ensureVisible(tile);
+    await tester.pump();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
+  /// 读某个模型行展示的状态文案（"已下载 · 使用中" / "已下载" / "未下载"）。
+  String stateOf(WidgetTester tester, String id) {
+    final Text text = tester.widget<Text>(
+      find.byKey(Key('asrModelState-$id')),
+    );
+    final String raw = text.data ?? '';
+    // 文案形如「约 155 MB · 已下载 · 使用中」，去掉体积前缀。
+    final int separator = raw.indexOf(' · ');
+    return separator < 0 ? raw : raw.substring(separator + 3);
+  }
+
+  testWidgets('列出全部可选模型并标出当前选中与下载状态', (tester) async {
+    await mountPicker(tester, ready: <String>{kSenseVoiceModelId});
+
+    for (final AsrModelOption option in kAsrModelOptions) {
+      expect(find.byKey(Key('asrModelTile-${option.id}')), findsOneWidget);
+    }
+    expect(stateOf(tester, kSenseVoiceModelId), '已下载 · 使用中');
+    expect(stateOf(tester, 'whisper-tiny'), '未下载');
+    expect(stateOf(tester, 'whisper-small'), '未下载');
+  });
+
+  testWidgets('选未下载的模型会先询问，选「稍后」只切换不下载', (tester) async {
+    final FakeController controller = await mountPicker(tester);
+
+    await tapTile(tester, 'whisper-tiny');
+    expect(find.text('下载识别模型？'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '稍后'));
+    await tester.pumpAndSettle();
+
+    expect(controller.config.modelId, 'whisper-tiny');
+    expect(controller.calls, isEmpty);
+    expect(stateOf(tester, 'whisper-tiny'), '未下载');
+  });
+
+  testWidgets('确认下载后调用下载并刷新状态', (tester) async {
+    final FakeController controller = await mountPicker(tester);
+
+    await tapTile(tester, 'whisper-tiny');
+    // 列表里每行的下载按钮也叫「下载」，这里只点对话框里的那个。
+    await tester.tap(find.widgetWithText(FilledButton, '下载'));
+    await tester.pumpAndSettle();
+
+    expect(controller.calls, <String>['download:whisper-tiny']);
+    expect(stateOf(tester, 'whisper-tiny'), '已下载 · 使用中');
+  });
+
+  testWidgets('已下载的模型可以单独删除', (tester) async {
+    final FakeController controller = await mountPicker(
+      tester,
+      ready: <String>{kSenseVoiceModelId, 'whisper-base'},
+    );
+    expect(stateOf(tester, 'whisper-base'), '已下载');
+
+    final Finder delete = find.byKey(const Key('asrModelDelete-whisper-base'));
+    await tester.ensureVisible(delete);
+    await tester.pump();
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+    expect(find.text('删除这个模型？'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+
+    expect(controller.calls, <String>['delete:whisper-base']);
+    // 只删了 base，SenseVoice 仍在且仍被选中。
+    expect(stateOf(tester, 'whisper-base'), '未下载');
+    expect(stateOf(tester, kSenseVoiceModelId), '已下载 · 使用中');
+  });
+
+  testWidgets('粤语配 Whisper 时给出提示，配 SenseVoice 时不提示', (tester) async {
+    await mountPicker(
+      tester,
+      config: AsrConfig(language: 'yue', modelId: 'whisper-tiny'),
+    );
+    expect(find.byKey(const Key('asrModelLanguageWarning')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    await mountPicker(tester, config: AsrConfig(language: 'yue'));
+    expect(find.byKey(const Key('asrModelLanguageWarning')), findsNothing);
+  });
+}

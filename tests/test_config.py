@@ -9,7 +9,9 @@ import pytest
 from voice_small_asr.config import (
     ENV_MODEL_DIR,
     LANGUAGES,
+    MODEL_IDS,
     SAMPLE_RATE,
+    SENSE_VOICE_MODEL_ID,
     ASRConfig,
     VADConfig,
     default_model_dir,
@@ -91,3 +93,15 @@ def test_default_model_dir_without_env(monkeypatch) -> None:
 def test_resolved_model_dir_falls_back_to_default(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv(ENV_MODEL_DIR, str(tmp_path))
     assert ASRConfig().resolved_model_dir == tmp_path.resolve()
+
+
+def test_model_id_defaults_to_sense_voice() -> None:
+    config = ASRConfig()
+    assert config.model_id == SENSE_VOICE_MODEL_ID
+    assert config.model_id in MODEL_IDS
+
+
+def test_unknown_model_id_is_rejected() -> None:
+    """客户端的 Whisper 模型 id 不能被 Python 端静默接受。"""
+    with pytest.raises(ValueError, match="model_id"):
+        ASRConfig(model_id="whisper-turbo")

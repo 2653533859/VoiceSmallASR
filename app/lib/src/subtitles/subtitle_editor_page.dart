@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
@@ -34,6 +35,13 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
   void initState() {
     super.initState();
     _editor = SubtitleEditorController(initial: widget.initialResult);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 控制器自己拿不到 BuildContext，语言在这里同步过去。
+    _editor.strings = context.strings;
   }
 
   @override
@@ -75,7 +83,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
     final _SplitRequest? request = await showDialog<_SplitRequest>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: Text('拆分第 ${index + 1} 条字幕'),
+        title: Text(context.ui('拆分第 %1 条字幕', <Object>[index + 1])),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -83,7 +91,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               key: const Key('subtitleSplitOffset'),
               controller: offset,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: '左侧字数'),
+              decoration: InputDecoration(labelText: context.ui('左侧字数')),
             ),
             TextField(
               key: const Key('subtitleSplitTime'),
@@ -91,14 +99,14 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(labelText: '分割时间（秒）'),
+              decoration: InputDecoration(labelText: context.ui('分割时间（秒）')),
             ),
           ],
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
+            child: Text(context.ui('取消')),
           ),
           FilledButton(
             key: const Key('subtitleSplitConfirm'),
@@ -108,7 +116,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               if (parsedOffset == null || parsedTime == null) return;
               Navigator.pop(context, _SplitRequest(parsedOffset, parsedTime));
             },
-            child: const Text('拆分'),
+            child: Text(context.ui('拆分')),
           ),
         ],
       ),
@@ -130,7 +138,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
     final double? seconds = await showDialog<double>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('批量偏移字幕时间'),
+        title: Text(context.ui('批量偏移字幕时间')),
         content: TextFormField(
           key: const Key('subtitleOffsetSeconds'),
           initialValue: '0.000',
@@ -139,12 +147,12 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
             decimal: true,
             signed: true,
           ),
-          decoration: const InputDecoration(labelText: '偏移秒数（正数后移，负数前移）'),
+          decoration: InputDecoration(labelText: context.ui('偏移秒数（正数后移，负数前移）')),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
+            child: Text(context.ui('取消')),
           ),
           FilledButton(
             key: const Key('subtitleOffsetConfirm'),
@@ -153,7 +161,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               if (value == null) return;
               Navigator.pop(context, value);
             },
-            child: const Text('应用偏移'),
+            child: Text(context.ui('应用偏移')),
           ),
         ],
       ),
@@ -195,7 +203,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               void Function(void Function()) setDialogState,
             ) {
               return AlertDialog(
-                title: const Text('搜索替换字幕文本'),
+                title: Text(context.ui('搜索替换字幕文本')),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
@@ -203,27 +211,31 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
                       key: const Key('subtitleReplaceQuery'),
                       onChanged: (String value) =>
                           setDialogState(() => query = value),
-                      decoration: const InputDecoration(labelText: '搜索内容'),
+                      decoration: InputDecoration(
+                        labelText: context.ui('搜索内容'),
+                      ),
                     ),
                     TextFormField(
                       key: const Key('subtitleReplaceWith'),
                       onChanged: (String value) =>
                           setDialogState(() => replacement = value),
-                      decoration: const InputDecoration(labelText: '替换为（可为空）'),
+                      decoration: InputDecoration(
+                        labelText: context.ui('替换为（可为空）'),
+                      ),
                     ),
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       value: caseSensitive,
                       onChanged: (bool? value) =>
                           setDialogState(() => caseSensitive = value ?? true),
-                      title: const Text('区分大小写'),
+                      title: Text(context.ui('区分大小写')),
                     ),
                   ],
                 ),
                 actions: <Widget>[
                   TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('取消'),
+                    child: Text(context.ui('取消')),
                   ),
                   FilledButton(
                     key: const Key('subtitleReplaceConfirm'),
@@ -237,7 +249,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
                               caseSensitive: caseSensitive,
                             ),
                           ),
-                    child: const Text('替换全部'),
+                    child: Text(context.ui('替换全部')),
                   ),
                 ],
               );
@@ -259,18 +271,18 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
     final double? threshold = await showDialog<double>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('检查阅读速度'),
+        title: Text(context.ui('检查阅读速度')),
         content: TextFormField(
           key: const Key('subtitleMaxCharactersPerSecond'),
           initialValue: input,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           onChanged: (String value) => input = value,
-          decoration: const InputDecoration(labelText: '最大阅读速度（字符/秒）'),
+          decoration: InputDecoration(labelText: context.ui('最大阅读速度（字符/秒）')),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
+            child: Text(context.ui('取消')),
           ),
           FilledButton(
             key: const Key('subtitleReadingSpeedConfirm'),
@@ -279,7 +291,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               if (value == null) return;
               Navigator.pop(context, value);
             },
-            child: const Text('开始检查'),
+            child: Text(context.ui('开始检查')),
           ),
         ],
       ),
@@ -295,10 +307,12 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
         context: context,
         builder: (BuildContext context) => AlertDialog(
           title: Text(
-            issues.isEmpty ? '阅读速度检查完成' : '发现 ${issues.length} 条字幕阅读过快',
+            issues.isEmpty
+                ? context.ui('阅读速度检查完成')
+                : context.ui('发现 %1 条字幕阅读过快', <Object>[issues.length]),
           ),
           content: issues.isEmpty
-              ? const Text('没有超过设定阈值的字幕。')
+              ? Text(context.ui('没有超过设定阈值的字幕。'))
               : SizedBox(
                   width: double.maxFinite,
                   height: 300,
@@ -309,10 +323,16 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
                       return ListTile(
                         dense: true,
                         title: Text(
-                          '第 ${issue.index + 1} 条：${issue.charactersPerSecond.toStringAsFixed(1)} 字/秒',
+                          context.ui('第 %1 条：%2 字/秒', <Object>[
+                            issue.index + 1,
+                            issue.charactersPerSecond.toStringAsFixed(1),
+                          ]),
                         ),
                         subtitle: Text(
-                          '${issue.characters} 字 / ${issue.duration.toStringAsFixed(2)} 秒',
+                          context.ui('%1 字 / %2 秒', <Object>[
+                            issue.characters,
+                            issue.duration.toStringAsFixed(2),
+                          ]),
                         ),
                       );
                     },
@@ -321,7 +341,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('关闭'),
+              child: Text(context.ui('关闭')),
             ),
           ],
         ),
@@ -346,7 +366,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('字幕校对')),
+      appBar: AppBar(title: Text(context.ui('字幕校对'))),
       body: ListenableBuilder(
         listenable: _editor,
         builder: (BuildContext context, Widget? _) {
@@ -366,7 +386,7 @@ class _SubtitleEditorPageState extends State<SubtitleEditorPage> {
               ),
               Expanded(
                 child: segments.isEmpty
-                    ? const Center(child: Text('没有可校对的字幕'))
+                    ? Center(child: Text(context.ui('没有可校对的字幕')))
                     : ListView.builder(
                         padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
                         itemCount: segments.length,
@@ -448,37 +468,37 @@ class _EditorToolbar extends StatelessWidget {
                   children: <Widget>[
                     IconButton(
                       key: const Key('subtitleUndo'),
-                      tooltip: '撤销',
+                      tooltip: context.ui('撤销'),
                       onPressed: editor.canUndo ? onUndo : null,
                       icon: const Icon(Icons.undo),
                     ),
                     IconButton(
                       key: const Key('subtitleRedo'),
-                      tooltip: '重做',
+                      tooltip: context.ui('重做'),
                       onPressed: editor.canRedo ? onRedo : null,
                       icon: const Icon(Icons.redo),
                     ),
                     IconButton(
                       key: const Key('subtitleOffset'),
-                      tooltip: '批量偏移时间',
+                      tooltip: context.ui('批量偏移时间'),
                       onPressed: onOffset,
                       icon: const Icon(Icons.schedule),
                     ),
                     IconButton(
                       key: const Key('subtitleAnchorAlign'),
-                      tooltip: '按锚点校时',
+                      tooltip: context.ui('按锚点校时'),
                       onPressed: onAlign,
                       icon: const Icon(Icons.vertical_align_center),
                     ),
                     IconButton(
                       key: const Key('subtitleReplace'),
-                      tooltip: '搜索替换',
+                      tooltip: context.ui('搜索替换'),
                       onPressed: onReplace,
                       icon: const Icon(Icons.find_replace),
                     ),
                     IconButton(
                       key: const Key('subtitleReadingSpeed'),
-                      tooltip: '检查阅读速度',
+                      tooltip: context.ui('检查阅读速度'),
                       onPressed: onReadingSpeed,
                       icon: const Icon(Icons.speed),
                     ),
@@ -489,7 +509,7 @@ class _EditorToolbar extends StatelessWidget {
             Expanded(
               child: errorText == null
                   ? Text(
-                      '${editor.result.length} 条字幕',
+                      context.ui('%1 条字幕', <Object>[editor.result.length]),
                       textAlign: TextAlign.center,
                     )
                   : Text(
@@ -504,7 +524,7 @@ class _EditorToolbar extends StatelessWidget {
               key: const Key('subtitleSave'),
               onPressed: onSave,
               icon: const Icon(Icons.check),
-              label: const Text('完成'),
+              label: Text(context.ui('完成')),
             ),
           ],
         ),
@@ -597,34 +617,34 @@ class _EditableSegmentTileState extends State<_EditableSegmentTile> {
             Row(
               children: <Widget>[
                 Text(
-                  '第 ${index + 1} 条',
+                  context.ui('第 %1 条', <Object>[index + 1]),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const Spacer(),
                 if (widget.onSeek != null)
                   IconButton(
                     key: Key('subtitleSeek_$index'),
-                    tooltip: '定位到此处',
+                    tooltip: context.ui('定位到此处'),
                     onPressed: widget.onSeek,
                     icon: const Icon(Icons.my_location_outlined),
                   ),
                 IconButton(
                   key: Key('subtitleApply_$index'),
-                  tooltip: '应用修改',
+                  tooltip: context.ui('应用修改'),
                   onPressed: _apply,
                   icon: const Icon(Icons.done),
                 ),
                 if (widget.canMerge)
                   IconButton(
                     key: Key('subtitleMerge_$index'),
-                    tooltip: '与下一条合并',
+                    tooltip: context.ui('与下一条合并'),
                     onPressed: widget.onMerge,
                     icon: const Icon(Icons.merge),
                   ),
                 if (widget.canSplit)
                   IconButton(
                     key: Key('subtitleSplit_$index'),
-                    tooltip: '拆分此条',
+                    tooltip: context.ui('拆分此条'),
                     onPressed: widget.onSplit,
                     icon: const Icon(Icons.call_split),
                   ),
@@ -635,13 +655,13 @@ class _EditableSegmentTileState extends State<_EditableSegmentTile> {
               controller: _text,
               minLines: 1,
               maxLines: 3,
-              decoration: const InputDecoration(labelText: '字幕文本'),
+              decoration: InputDecoration(labelText: context.ui('字幕文本')),
             ),
             const SizedBox(height: 4),
             TextField(
               key: Key('subtitleSpeaker_$index'),
               controller: _speaker,
-              decoration: const InputDecoration(labelText: '说话人标签（可选）'),
+              decoration: InputDecoration(labelText: context.ui('说话人标签（可选）')),
             ),
             const SizedBox(height: 4),
             Row(
@@ -653,7 +673,7 @@ class _EditableSegmentTileState extends State<_EditableSegmentTile> {
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
-                    decoration: const InputDecoration(labelText: '开始（秒）'),
+                    decoration: InputDecoration(labelText: context.ui('开始（秒）')),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -664,7 +684,7 @@ class _EditableSegmentTileState extends State<_EditableSegmentTile> {
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
-                    decoration: const InputDecoration(labelText: '结束（秒）'),
+                    decoration: InputDecoration(labelText: context.ui('结束（秒）')),
                   ),
                 ),
               ],
@@ -700,20 +720,23 @@ class _AnchorDialogState extends State<_AnchorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('按锚点校时'),
+      title: Text(context.ui('按锚点校时')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           DropdownButtonFormField<int>(
             key: const Key('subtitleAnchorSegment'),
             initialValue: _selectedIndex,
-            decoration: const InputDecoration(labelText: '锚点字幕'),
+            decoration: InputDecoration(labelText: context.ui('锚点字幕')),
             items: <DropdownMenuItem<int>>[
               for (int index = 0; index < widget.segments.length; index++)
                 DropdownMenuItem<int>(
                   value: index,
                   child: Text(
-                    '第 ${index + 1} 条 · ${widget.segments[index].start.toStringAsFixed(3)} 秒',
+                    context.ui('第 %1 条 · %2 秒', <Object>[
+                      index + 1,
+                      widget.segments[index].start.toStringAsFixed(3),
+                    ]),
                   ),
                 ),
             ],
@@ -728,9 +751,9 @@ class _AnchorDialogState extends State<_AnchorDialog> {
             key: const Key('subtitleAnchorTime'),
             controller: _time,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-              labelText: '实际开始时间（秒）',
-              helperText: '整份字幕会保持相对间隔并一起移动',
+            decoration: InputDecoration(
+              labelText: context.ui('实际开始时间（秒）'),
+              helperText: context.ui('整份字幕会保持相对间隔并一起移动'),
             ),
           ),
         ],
@@ -738,7 +761,7 @@ class _AnchorDialogState extends State<_AnchorDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          child: Text(context.ui('取消')),
         ),
         FilledButton(
           key: const Key('subtitleAnchorConfirm'),
@@ -747,7 +770,7 @@ class _AnchorDialogState extends State<_AnchorDialog> {
             if (anchorTime == null) return;
             Navigator.pop(context, _AnchorRequest(_selectedIndex, anchorTime));
           },
-          child: const Text('整体对齐'),
+          child: Text(context.ui('整体对齐')),
         ),
       ],
     );

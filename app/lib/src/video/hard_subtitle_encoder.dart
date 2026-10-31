@@ -197,11 +197,16 @@ String buildAssSubtitle(TranscriptionResult result, SubtitleStyle style) {
       'ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, '
       'Alignment, MarginL, MarginR, MarginV, Encoding',
     )
+    // BorderStyle 3 = 底框（不透明盒），1 = 只有描边+阴影。
+    // 底框关掉时必须退回 1，否则 libass 会画一个用户明明关掉的盒子。
     ..writeln(
-      'Style: Default,Arial,${style.fontSize},${_assColor(style.textColor)},'
-      '${_assColor(style.textColor)},${_assColor(0xFF000000)},'
-      '${_assColor(style.backgroundColor)},0,0,0,0,100,100,0,0,3,0,0,'
-      '${_assAlignment(style.position)},40,40,20,1',
+      'Style: Default,${_assFontName(style.fontFamily)},${style.fontSize},'
+      '${_assColor(style.textColor)},${_assColor(style.textColor)},'
+      '${_assColor(style.outlineColor)},${_assColor(style.backgroundColor)},'
+      '${style.bold ? -1 : 0},0,0,0,100,100,0,0,${style.boxEnabled ? 3 : 1},'
+      '${style.outlineWidth.toStringAsFixed(1)},0,'
+      '${_assAlignment(style.position)},40,40,'
+      '${style.bottomMargin.round()},1',
     )
     ..writeln()
     ..writeln('[Events]')
@@ -211,12 +216,18 @@ String buildAssSubtitle(TranscriptionResult result, SubtitleStyle style) {
     );
 
   for (final Segment segment in result.segments) {
+    final String translation = (segment.translation ?? '').trim();
     final List<String> lines = <String>[
       if ((segment.speaker ?? '').trim().isNotEmpty)
         '【${segment.speaker!.trim()}】',
+      // 双语的上下顺序跟着播放器样式走，导出与预览必须一致。
+      if (style.bilingualOrder == SubtitleBilingualOrder.translationFirst &&
+          translation.isNotEmpty)
+        translation,
       if (segment.text.trim().isNotEmpty) segment.text.trim(),
-      if ((segment.translation ?? '').trim().isNotEmpty)
-        segment.translation!.trim(),
+      if (style.bilingualOrder == SubtitleBilingualOrder.originalFirst &&
+          translation.isNotEmpty)
+        translation,
     ];
     if (lines.isEmpty) continue;
     output.writeln(
@@ -277,6 +288,14 @@ String _assColor(int argb) {
       '${blue.toRadixString(16).padLeft(2, '0')}'
       '${green.toRadixString(16).padLeft(2, '0')}'
       '${red.toRadixString(16).padLeft(2, '0')}';
+}
+
+/// ASS 的字体名里逗号是分隔符，带逗号的字体名会整行错位，直接回退 Arial。
+String _assFontName(String? family) {
+  if (family == null || family.isEmpty || family.contains(',')) {
+    return 'Arial';
+  }
+  return family;
 }
 
 int _assAlignment(SubtitlePosition position) {

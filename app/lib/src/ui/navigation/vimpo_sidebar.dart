@@ -7,6 +7,7 @@ enum VimpoNavSection {
   allVideos, // 影片 -> 全部影片
   nowPlaying, // 影片 -> 当前播放
   localImport, // 来源 -> 本地导入
+  downloads, // 来源 -> 下载
   generalSettings, // 设置 -> 通用
   speechSettings, // 设置 -> 语音识别
   aiSettings, // 设置 -> AI 服务
@@ -149,6 +150,11 @@ class VimpoSidebar extends StatelessWidget {
                   section: VimpoNavSection.localImport,
                   icon: Icons.move_to_inbox_outlined,
                   label: '本地导入',
+                ),
+                _buildNavItem(
+                  section: VimpoNavSection.downloads,
+                  icon: Icons.cloud_download_outlined,
+                  label: '下载',
                 ),
 
                 const SizedBox(height: 12),

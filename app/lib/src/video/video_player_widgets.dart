@@ -8,15 +8,18 @@ import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
+import 'package:vsasr_app/src/settings/ui_language.dart';
+import 'package:vsasr_app/src/settings/ui_strings.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 import 'package:vsasr_app/src/video/video_timeline.dart';
 
 extension on VideoSubtitleDisplayMode {
-  String get label => switch (this) {
-    VideoSubtitleDisplayMode.off => '关闭',
-    VideoSubtitleDisplayMode.original => '原文',
-    VideoSubtitleDisplayMode.translation => '译文',
-    VideoSubtitleDisplayMode.bilingual => '双语',
+  String labelIn(AppStrings strings) => switch (this) {
+    VideoSubtitleDisplayMode.off => strings.ui('关闭'),
+    VideoSubtitleDisplayMode.original => strings.ui('原文'),
+    VideoSubtitleDisplayMode.translation => strings.ui('译文'),
+    VideoSubtitleDisplayMode.bilingual => strings.ui('双语'),
   };
 }
 
@@ -29,6 +32,8 @@ class VideoSurface extends StatelessWidget {
     required this.displayMode,
     required this.controls,
     required this.quarterTurns,
+    this.onFullscreenReady,
+    this.backdrop,
   });
 
   final VideoPlaybackController controller;
@@ -38,11 +43,29 @@ class VideoSurface extends StatelessWidget {
   final Widget? controls;
   final int quarterTurns;
 
+  /// 「只有声音」时压在画面之上的占位内容（波形）。
+  ///
+  /// 放在播放器覆盖层的最底下：字幕与控制条仍在它上面，所以波形不会挡住
+  /// 任何操作。不放在画面下层——无画面的音轨，其贴图是否透明取决于平台后端，
+  /// 押在"透明"上不如自己盖一层确定。
+  final Widget? backdrop;
+
+  /// 把 media_kit 的全屏开关交给调用方保存，供「打开视频时全屏」用。
+  ///
+  /// 这个回调只能在 overlay 构建时拿到（它是 `VideoState` 上的方法），
+  /// 页面自己创建不了，所以只能从这里往上传。
+  final void Function(Future<void> Function() toggleFullscreen)?
+      onFullscreenReady;
+
   @override
   Widget build(BuildContext context) {
     final String subtitleText = current == null
         ? ''
-        : subtitleTextForSegment(current!, displayMode);
+        : subtitleTextForSegment(
+            current!,
+            displayMode,
+            order: style.bilingualOrder,
+          );
     final Widget? subtitle = subtitleText.isEmpty
         ? null
         : Positioned.fill(
@@ -52,33 +75,42 @@ class VideoSurface extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     16,
-                    20,
+                    style.position == SubtitlePosition.bottom
+                        ? style.bottomMargin
+                        : 20,
                     16,
-                    style.position == SubtitlePosition.bottom &&
-                            controls != null
-                        ? 92
+                    style.position == SubtitlePosition.bottom
+                        ? style.bottomMargin
                         : 20,
                   ),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: style.background,
+                      // 底框关掉时不能留残留色块，否则亮画面上会出现一块黑板。
+                      color: style.boxEnabled
+                          ? style.background
+                          : Colors.transparent,
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: style.boxEnabled ? 12 : 2,
+                        vertical: style.boxEnabled ? 8 : 2,
                       ),
                       child: Builder(
                         builder: (BuildContext context) {
-                          final Widget text = Text(
+                          final Widget text = buildOutlinedText(
                             subtitleText,
-                            textAlign: TextAlign.center,
                             style: TextStyle(
                               color: style.foreground,
                               fontSize: style.fontSize,
+                              fontFamily: style.fontFamily,
+                              fontWeight: style.bold
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
                               height: 1.35,
                             ),
+                            outlineWidth: style.outlineWidth,
+                            outlineColor: style.outline,
                           );
                           // Flutter macOS 的 AccessibilityBridge 在高频替换
                           // 字幕语义节点时可能崩溃。只排除动态字幕文本，保留
@@ -95,23 +127,27 @@ class VideoSurface extends StatelessWidget {
             ),
           );
 
-    return ColoredBox(
-      color: Colors.black,
-      child: controller.filePath == null
-          ? const Center(
-              child: Text('打开视频开始播放', style: TextStyle(color: Colors.white70)),
-            )
-          : RotatedBox(
-              key: const Key('videoRotation'),
-              quarterTurns: quarterTurns,
-              child: controller.buildVideo(
-                overlayBuilder: (Future<void> Function() toggleFullscreen) =>
-                    RotatedBox(
+    final Widget stage = controller.filePath == null
+        ? Center(
+            child: Text(context.ui('打开视频开始播放'), style: const TextStyle(color: Colors.white70)),
+          )
+        : RotatedBox(
+            key: const Key('videoRotation'),
+            quarterTurns: quarterTurns,
+            child: controller.buildVideo(
+                overlayBuilder: (Future<void> Function() toggleFullscreen) {
+                  onFullscreenReady?.call(toggleFullscreen);
+                  return RotatedBox(
                       key: const Key('videoOverlayRotation'),
                       quarterTurns: (4 - quarterTurns) % 4,
                       child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
+                          // 波形先铺，字幕与控制条压在上面。
+                          if (backdrop != null)
+                            Positioned.fill(
+                              child: IgnorePointer(child: backdrop!),
+                            ),
                           ?subtitle,
                           if (controls != null)
                             Positioned(
@@ -142,10 +178,12 @@ class VideoSurface extends StatelessWidget {
                             const Center(child: CircularProgressIndicator()),
                         ],
                       ),
-                    ),
-              ),
-            ),
-    );
+                    );
+                  },
+                ),
+              );
+
+    return ColoredBox(color: StudioColors.playerStage, child: stage);
   }
 }
 
@@ -177,6 +215,7 @@ class VideoPlaybackControls extends StatelessWidget {
     required this.onTranslationEnabledChanged,
     this.onPrevious,
     this.onNext,
+    this.progressOverride,
   });
 
   final VideoPlaybackController controller;
@@ -187,6 +226,12 @@ class VideoPlaybackControls extends StatelessWidget {
   final ValueChanged<bool> onTranslationEnabledChanged;
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
+
+  /// 自定义进度条。为空时用默认的 [Slider]。
+  ///
+  /// 用注入而不是让控件直接依赖片段数据：片段高亮属于资料库语义，
+  /// 这一层只该负责"进度条长什么样"，不该认识 `LibraryClip`。
+  final Widget? progressOverride;
 
   @override
   Widget build(BuildContext context) {
@@ -201,7 +246,9 @@ class VideoPlaybackControls extends StatelessWidget {
       key: const Key('videoSubtitleMode'),
       enabled: hasSubtitles,
       initialValue: subtitleDisplayMode,
-      tooltip: '字幕显示：${subtitleDisplayMode.label}',
+      tooltip: context.ui('字幕显示：%1', <Object>[
+        subtitleDisplayMode.labelIn(context.strings),
+      ]),
       onSelected: onSubtitleDisplayModeChanged,
       itemBuilder: (BuildContext context) =>
           <PopupMenuEntry<VideoSubtitleDisplayMode>>[
@@ -211,20 +258,26 @@ class VideoPlaybackControls extends StatelessWidget {
                 key: Key('videoSubtitleMode-${mode.name}'),
                 value: mode,
                 checked: mode == subtitleDisplayMode,
-                child: Text(mode.label),
+                child: Text(mode.labelIn(context.strings)),
               ),
           ],
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Semantics(
-          label: '字幕显示：${subtitleDisplayMode.label}',
+          label: context.ui('字幕显示：%1', <Object>[
+            subtitleDisplayMode.labelIn(context.strings),
+          ]),
           child: ExcludeSemantics(
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 const Icon(Icons.closed_caption_outlined, size: 20),
                 const SizedBox(width: 4),
-                Text('字幕：${subtitleDisplayMode.label}'),
+                Text(
+                  context.ui('字幕：%1', <Object>[
+                    subtitleDisplayMode.labelIn(context.strings),
+                  ]),
+                ),
                 const Icon(Icons.arrow_drop_down),
               ],
             ),
@@ -235,7 +288,7 @@ class VideoPlaybackControls extends StatelessWidget {
     final Widget rateMenu = PopupMenuButton<double>(
       key: const Key('videoPlaybackRate'),
       initialValue: controller.rate,
-      tooltip: '播放倍速：${controller.rate}x',
+      tooltip: context.ui('播放倍速：%1x', <Object>[controller.rate]),
       onSelected: (double rate) => unawaited(controller.setRate(rate)),
       itemBuilder: (BuildContext context) => <PopupMenuEntry<double>>[
         for (final double rate in const <double>[
@@ -283,7 +336,7 @@ class VideoPlaybackControls extends StatelessWidget {
         : Duration.zero;
     final Widget position = Semantics(
       container: true,
-      label: '当前播放位置',
+      label: context.ui('当前播放位置'),
       value: '$currentLabel / $totalLabel',
       child: ExcludeSemantics(child: Text('$currentLabel / $totalLabel')),
     );
@@ -292,11 +345,11 @@ class VideoPlaybackControls extends StatelessWidget {
       enabled: canSeek,
       container: true,
       explicitChildNodes: true,
-      label: '播放进度',
+      label: context.ui('播放进度'),
       value: '$currentLabel / $totalLabel',
       increasedValue: '${formatVideoDuration(increasedPosition)} / $totalLabel',
       decreasedValue: '${formatVideoDuration(decreasedPosition)} / $totalLabel',
-      hint: '拖动调整播放位置，每次增减 10 秒',
+      hint: context.ui('拖动调整播放位置，每次增减 10 秒'),
       onIncrease: canSeek
           ? () => unawaited(
               controller.seek(
@@ -312,47 +365,60 @@ class VideoPlaybackControls extends StatelessWidget {
             )
           : null,
       excludeSemantics: true,
-      child: Slider(
-        value: current.clamp(0.0, max),
-        max: max,
-        onChanged: canSeek
-            ? (double value) => unawaited(
-                controller.seek(
-                  Duration(
-                    microseconds: (value * Duration.microsecondsPerSecond)
-                        .round(),
-                  ),
-                ),
-              )
-            : null,
+      child: SliderTheme(
+        key: const Key('videoProgressTheme'),
+        data: SliderTheme.of(context).copyWith(
+          trackHeight: 3,
+          activeTrackColor: StudioColors.primary,
+          inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
+          thumbColor: Colors.white,
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+          overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
+        ),
+        child:
+            progressOverride ??
+            Slider(
+              value: current.clamp(0.0, max),
+              max: max,
+              onChanged: canSeek
+                  ? (double value) => unawaited(
+                      controller.seek(
+                        Duration(
+                          microseconds:
+                              (value * Duration.microsecondsPerSecond).round(),
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
       ),
     );
     Widget timeline() => Expanded(child: progress);
     final Widget previous = IconButton(
-      tooltip: '上一个视频',
+      tooltip: context.ui('上一个视频'),
       onPressed: controller.busy ? null : onPrevious,
       icon: const Icon(Icons.skip_previous),
     );
     final Widget play = IconButton(
-      tooltip: controller.playing ? '暂停' : '播放',
+      tooltip: controller.playing ? context.ui('暂停') : context.ui('播放'),
       onPressed: controller.busy
           ? null
           : () => unawaited(controller.playOrPause()),
       icon: Icon(controller.playing ? Icons.pause : Icons.play_arrow),
     );
     final Widget next = IconButton(
-      tooltip: '下一个视频',
+      tooltip: context.ui('下一个视频'),
       onPressed: controller.busy ? null : onNext,
       icon: const Icon(Icons.skip_next),
     );
     final Widget fullscreen = IconButton(
-      tooltip: '切换全屏',
+      tooltip: context.ui('切换全屏'),
       onPressed: () => unawaited(toggleFullscreen()),
       icon: const Icon(Icons.fullscreen),
     );
     final Widget translationToggle = IconButton(
       key: const Key('videoTranslationToggle'),
-      tooltip: translationEnabled ? '关闭自动翻译字幕' : '开启自动翻译字幕',
+      tooltip: translationEnabled ? context.ui('关闭自动翻译字幕') : context.ui('开启自动翻译字幕'),
       onPressed: controller.busy
           ? null
           : () => onTranslationEnabledChanged(!translationEnabled),
@@ -360,53 +426,65 @@ class VideoPlaybackControls extends StatelessWidget {
         translationEnabled ? Icons.translate : Icons.translate_outlined,
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints constraints) {
-          if (constraints.maxWidth < 720) {
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    previous,
-                    play,
-                    position,
-                    timeline(),
-                    next,
-                  ],
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
+    // 走带分组的两段式：左边「上一个/播放/下一个」，右边「字幕/翻译/倍速/全屏」，
+    // 中间腾给进度条。之前是九个控件一字排开，找按钮只能靠扫。
+    final Widget transport = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[previous, play, next],
+    );
+    final Widget options = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[subtitleMenu, translationToggle, rateMenu, fullscreen],
+    );
+    return DecoratedBox(
+      key: const Key('videoControlBar'),
+      decoration: const BoxDecoration(
+        color: StudioColors.playerControlBar,
+        border: Border(top: BorderSide(color: StudioColors.playerDivider)),
+      ),
+      // 控制条是深色底，图标和文字必须翻成浅色，否则沿用主题的深色前景会看不见。
+      child: IconTheme.merge(
+        data: const IconThemeData(color: StudioColors.playerText, size: 20),
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(
+            color: StudioColors.playerTextMuted,
+            fontSize: 12,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+            if (constraints.maxWidth < 720) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
                     children: <Widget>[
-                      subtitleMenu,
-                      translationToggle,
-                      rateMenu,
-                      fullscreen,
+                      transport,
+                      const SizedBox(width: 6),
+                      position,
+                      timeline(),
                     ],
                   ),
-                ),
+                  Align(alignment: Alignment.centerRight, child: options),
+                ],
+              );
+            }
+            return Row(
+              children: <Widget>[
+                transport,
+                const SizedBox(width: 8),
+                position,
+                const SizedBox(width: 12),
+                  timeline(),
+                const SizedBox(width: 12),
+                options,
               ],
             );
-          }
-          return Row(
-            children: <Widget>[
-              previous,
-              play,
-              position,
-              const SizedBox(width: 8),
-              subtitleMenu,
-              translationToggle,
-              rateMenu,
-              timeline(),
-              next,
-              fullscreen,
-            ],
-          );
-        },
+              },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -449,10 +527,12 @@ class VideoSubtitleList extends StatelessWidget {
             (current != null &&
                 segment.index == current.index &&
                 segment.start == current.start);
-        return ListTile(
-          dense: true,
-          selected: selected,
-          title: Column(
+        return _FollowCurrentSegment(
+          follow: selected,
+          child: ListTile(
+            dense: true,
+            selected: selected,
+            title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               if (showOriginal && (segment.speaker ?? '').trim().isNotEmpty)
@@ -469,7 +549,7 @@ class VideoSubtitleList extends StatelessWidget {
                 )
               else if (showTranslation && !showOriginal)
                 Text(
-                  '暂无译文',
+                  context.ui('暂无译文'),
                   style: Theme.of(context).textTheme.bodyMedium
                       ?.copyWith(color: Theme.of(context).colorScheme.outline),
                 ),
@@ -487,10 +567,54 @@ class VideoSubtitleList extends StatelessWidget {
               ),
             ),
           ),
+          ),
         );
       },
     );
   }
+}
+
+/// 播放到哪一句就把哪一句滚进视野。
+///
+/// `Scrollable.ensureVisible` 自己会判断：已经可见就不动，所以用户手动翻看
+/// 别的句子时不会被强行拽回去，只有当前句滚出视野才拉回来。
+class _FollowCurrentSegment extends StatefulWidget {
+  const _FollowCurrentSegment({required this.follow, required this.child});
+
+  final bool follow;
+  final Widget child;
+
+  @override
+  State<_FollowCurrentSegment> createState() => _FollowCurrentSegmentState();
+}
+
+class _FollowCurrentSegmentState extends State<_FollowCurrentSegment> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.follow) _ensureVisible();
+  }
+
+  @override
+  void didUpdateWidget(_FollowCurrentSegment oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.follow && !oldWidget.follow) _ensureVisible();
+  }
+
+  void _ensureVisible() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Scrollable.ensureVisible(
+        context,
+        alignment: 0.4,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 String formatVideoDuration(Duration duration) {
@@ -506,7 +630,11 @@ String formatVideoDuration(Duration duration) {
       : '$minutes:$seconds';
 }
 
-String subtitleTextForSegment(Segment segment, VideoSubtitleDisplayMode mode) {
+String subtitleTextForSegment(
+  Segment segment,
+  VideoSubtitleDisplayMode mode, {
+  SubtitleBilingualOrder order = SubtitleBilingualOrder.originalFirst,
+}) {
   final String translation = (segment.translation ?? '').trim();
   return switch (mode) {
     VideoSubtitleDisplayMode.off => '',
@@ -519,8 +647,14 @@ String subtitleTextForSegment(Segment segment, VideoSubtitleDisplayMode mode) {
     VideoSubtitleDisplayMode.bilingual => <String>[
       if ((segment.speaker ?? '').trim().isNotEmpty)
         '【${segment.speaker!.trim()}】',
+      // 双语时原文的上下位置跟着样式走：有人习惯先看译文，有人习惯先看原文。
+      if (order == SubtitleBilingualOrder.translationFirst &&
+          translation.isNotEmpty)
+        translation,
       segment.text,
-      if (translation.isNotEmpty) translation,
+      if (order == SubtitleBilingualOrder.originalFirst &&
+          translation.isNotEmpty)
+        translation,
     ].join('\n'),
   };
 }

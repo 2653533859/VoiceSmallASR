@@ -146,6 +146,30 @@ void main() {
     expect(() => parseTranslationGlossary('invalid-line'), throwsArgumentError);
   });
 
+  test('自定义系统提示词只换风格描述，JSON 数组输出契约始终附加', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'translations': <String>['你好'],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      customPrompt: '  你是一位精通口语的字幕译者。  ',
+      client: client,
+    );
+
+    await provider.translate(<String>['hello'], to: 'zh-CN');
+
+    final Map<String, dynamic> body =
+        jsonDecode(client.body) as Map<String, dynamic>;
+    final List<dynamic> messages = body['messages'] as List<dynamic>;
+    final String systemPrompt = messages[0]['content'] as String;
+    expect(systemPrompt, startsWith('你是一位精通口语的字幕译者。'));
+    expect(systemPrompt, contains('只返回 JSON 字符串数组'));
+    expect(systemPrompt, contains('"context_before"'));
+    expect(systemPrompt, isNot(contains('高水准影视字幕翻译引擎')));
+  });
+
   test('翻译服务预设可以序列化并且不包含 API Key', () {
     const TranslationProviderPreset preset = TranslationProviderPreset(
       id: 'work',
@@ -262,6 +286,323 @@ void main() {
       () => ApiTranslationProvider(apiKey: 'key', timeout: Duration.zero),
       throwsArgumentError,
     );
+  });
+
+  test('429 响应里的 Retry-After 会被带到异常上', () async {
+    final _FakeClient client = _FakeClient(
+      http.Response(
+        jsonEncode(<String, Object>{
+          'error': <String, String>{'message': 'rate limited'},
+        }),
+        429,
+        headers: <String, String>{
+          'content-type': 'application/json',
+          'retry-after': '7',
+        },
+      ),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      client: client,
+    );
+
+    await expectLater(
+      provider.translate(<String>['hello'], to: 'zh'),
+      throwsA(
+        isA<TranslationException>().having(
+          (TranslationException error) => error.retryAfter,
+          'retryAfter',
+          const Duration(seconds: 7),
+        ),
+      ),
+    );
+  });
+
+  test('Retry-After 是 HTTP 日期时也能解析，非法值忽略', () async {
+    final DateTime until = DateTime.now().toUtc().add(
+      const Duration(seconds: 30),
+    );
+    final _FakeClient client = _FakeClient(
+      http.Response(
+        jsonEncode(<String, Object>{
+          'error': <String, String>{'message': 'rate limited'},
+        }),
+        429,
+        headers: <String, String>{'retry-after': until.toIso8601String()},
+      ),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      client: client,
+    );
+    await expectLater(
+      provider.translate(<String>['hello'], to: 'zh'),
+      throwsA(
+        isA<TranslationException>().having(
+          (TranslationException error) => error.retryAfter,
+          'retryAfter',
+          isNotNull,
+        ),
+      ),
+    );
+
+    client.response = http.Response(
+      jsonEncode(<String, Object>{
+        'error': <String, String>{'message': 'rate limited'},
+      }),
+      429,
+      headers: <String, String>{'retry-after': 'not-a-date'},
+    );
+    await expectLater(
+      provider.translate(<String>['hello'], to: 'zh'),
+      throwsA(
+        isA<TranslationException>().having(
+          (TranslationException error) => error.retryAfter,
+          'retryAfter',
+          isNull,
+        ),
+      ),
+    );
+  });
+
+  test('限流槽按 endpoint 区分', () {
+    final ApiTranslationProvider a = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://api.deepseek.com/v1/chat/completions',
+    );
+    final ApiTranslationProvider b = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+    );
+    expect(a.limiterKey, 'api.deepseek.com/v1/chat/completions');
+    expect(a.limiterKey, isNot(b.limiterKey));
+  });
+
+  test('自定义请求头随每个请求发送，同名覆盖默认认证头', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '["你好"]'},
+          },
+        ],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      customHeaders: 'Authorization: Bearer gateway-token\nX-Trace: abc',
+      client: client,
+    );
+
+    await provider.translate(<String>['hello'], to: 'zh-CN');
+    expect(client.headers['Authorization'], 'Bearer gateway-token');
+    expect(client.headers['X-Trace'], 'abc');
+    expect(client.headers['Content-Type'], 'application/json');
+
+    // 获取模型列表同样带上自定义头（同名覆盖认证头）。
+    client.response = _jsonResponse(<String, Object>{
+      'data': <Object>[<String, Object>{'id': 'model-a'}],
+    });
+    await fetchTranslationModels(
+      apiKey: 'key',
+      customHeaders: 'Authorization: Bearer gateway-token',
+      client: client,
+    );
+    expect(client.headers['Authorization'], 'Bearer gateway-token');
+  });
+
+  test('自定义请求头格式非法时给出明确错误', () {
+    // 缺冒号。
+    expect(
+      () => parseTranslationCustomHeaders('Authorization Bearer x'),
+      throwsArgumentError,
+    );
+    // 空值。
+    expect(
+      () => parseTranslationCustomHeaders('X-Trace:'),
+      throwsArgumentError,
+    );
+    // 大小写不敏感的重复名。
+    expect(
+      () => parseTranslationCustomHeaders('X-Trace: a\nx-trace: b'),
+      throwsArgumentError,
+    );
+    // 注释行和空行被忽略，合法值正常解析。
+    final Map<String, String> parsed = parseTranslationCustomHeaders(
+      '# 说明\n\nX-Trace: abc',
+    );
+    expect(parsed, <String, String>{'X-Trace': 'abc'});
+  });
+
+  test('思考强度：关闭时不发送，其余档位写入 reasoning_effort', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '["你好"]'},
+          },
+        ],
+      }),
+    );
+
+    final ApiTranslationProvider off = ApiTranslationProvider(
+      apiKey: 'key',
+      client: client,
+    );
+    await off.translate(<String>['hello'], to: 'zh-CN');
+    Map<String, dynamic> body = jsonDecode(client.body) as Map<String, dynamic>;
+    expect(body.containsKey('reasoning_effort'), isFalse);
+
+    final ApiTranslationProvider low = ApiTranslationProvider(
+      apiKey: 'key',
+      reasoningEffort: TranslationReasoningEffort.low,
+      client: client,
+    );
+    await low.translate(<String>['hello'], to: 'zh-CN');
+    body = jsonDecode(client.body) as Map<String, dynamic>;
+    expect(body['reasoning_effort'], 'low');
+  });
+
+  test('提示词模板：%@ 替换为目标语言，返回格式说明始终由本端附加', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '["你好"]'},
+          },
+        ],
+      }),
+    );
+
+    // 有占位符：替换，不追加目标语言尾巴。
+    final ApiTranslationProvider templated = ApiTranslationProvider(
+      apiKey: 'key',
+      promptTemplate: '你是口语化字幕译者，目标语言是%@。人名保留英文。',
+      client: client,
+    );
+    await templated.translate(<String>['hello'], to: 'zh-CN');
+    Map<String, dynamic> body = jsonDecode(client.body) as Map<String, dynamic>;
+    final Map<String, dynamic> system =
+        (body['messages'] as List<dynamic>).first as Map<String, dynamic>;
+    final String content = system['content'] as String;
+    expect(content, contains('目标语言是zh-CN。人名保留英文。'));
+    expect(content, isNot(contains('%@')));
+    expect(content, contains('只返回 JSON 字符串数组'));
+
+    // 没写占位符：把目标语言附在末尾，保证指令完整。
+    final ApiTranslationProvider bare = ApiTranslationProvider(
+      apiKey: 'key',
+      promptTemplate: '口语化，简洁。',
+      client: client,
+    );
+    await bare.translate(<String>['hello'], to: 'ja');
+    body = jsonDecode(client.body) as Map<String, dynamic>;
+    final String bareContent =
+        ((body['messages'] as List<dynamic>).first
+            as Map<String, dynamic>)['content'] as String;
+    expect(bareContent, contains('口语化，简洁。目标语言：ja。'));
+
+    // 空模板走内置默认提示词。
+    final ApiTranslationProvider defaulted = ApiTranslationProvider(
+      apiKey: 'key',
+      client: client,
+    );
+    await defaulted.translate(<String>['hello'], to: 'zh-CN');
+    body = jsonDecode(client.body) as Map<String, dynamic>;
+    final String defaultContent =
+        ((body['messages'] as List<dynamic>).first
+            as Map<String, dynamic>)['content'] as String;
+    expect(defaultContent, contains('字幕翻译引擎'));
+    expect(defaultContent, isNot(contains('口语化')));
+  });
+
+  test('提示词或思考强度变化会使缓存命名空间失效，并发数被收拢', () {
+    final ApiTranslationProvider base = ApiTranslationProvider(
+      apiKey: 'key',
+      model: 'm',
+    );
+    final ApiTranslationProvider otherPrompt = ApiTranslationProvider(
+      apiKey: 'key',
+      model: 'm',
+      promptTemplate: '口语化',
+    );
+    final ApiTranslationProvider otherEffort = ApiTranslationProvider(
+      apiKey: 'key',
+      model: 'm',
+      reasoningEffort: TranslationReasoningEffort.high,
+    );
+    expect(base.cacheNamespace, isNot(otherPrompt.cacheNamespace));
+    expect(base.cacheNamespace, isNot(otherEffort.cacheNamespace));
+
+    // 并发数收拢到 1–8。
+    expect(
+      ApiTranslationProvider(apiKey: 'key', maxConcurrency: 0).maxConcurrency,
+      1,
+    );
+    expect(
+      ApiTranslationProvider(apiKey: 'key', maxConcurrency: 99).maxConcurrency,
+      8,
+    );
+    expect(clampTranslationConcurrency('5'), 5);
+    expect(clampTranslationConcurrency(null), kDefaultTranslationConcurrency);
+  });
+
+  test('翻译服务预设携带三项 AI 服务细节且不落请求头', () {
+    const TranslationProviderPreset preset = TranslationProviderPreset(
+      id: 'work',
+      name: '工作服务',
+      settings: TranslationApiSettings(
+        endpoint: 'https://provider.example/v1/chat/completions',
+        model: 'translate-model',
+        targetLanguage: 'ja',
+        glossary: 'ASR=自動音声認識',
+        reasoningEffort: TranslationReasoningEffort.medium,
+        maxConcurrency: 6,
+        customHeaders: 'X-Org: team',
+        promptTemplate: '术语风格正式，%@',
+      ),
+    );
+
+    final TranslationProviderPreset restored =
+        TranslationProviderPreset.fromJson(preset.toJson());
+
+    expect(restored.settings.reasoningEffort, TranslationReasoningEffort.medium);
+    expect(restored.settings.maxConcurrency, 6);
+    // 请求头属于凭据，只进安全存储，不随预设序列化。
+    expect(restored.settings.customHeaders, isEmpty);
+    expect(restored.settings.promptTemplate, '术语风格正式，%@');
+
+    // 旧预设没有这些项：默认关闭/3/空。
+    final TranslationProviderPreset legacy =
+        TranslationProviderPreset.fromJson(<String, Object>{
+          'id': 'legacy',
+          'name': '旧预设',
+          'settings': <String, String>{
+            'endpoint': 'https://provider.example/v1/chat/completions',
+            'model': 'm',
+            'targetLanguage': 'zh-CN',
+            'glossary': '',
+          },
+        });
+    expect(legacy.settings.reasoningEffort, TranslationReasoningEffort.off);
+    expect(legacy.settings.maxConcurrency, kDefaultTranslationConcurrency);
+    expect(legacy.settings.customHeaders, isEmpty);
+    expect(legacy.settings.promptTemplate, isEmpty);
+
+    // 旧预设里遗留的自定义请求头字段直接忽略，不再解析也不再写出。
+    final TranslationProviderPreset legacyHeaders =
+        TranslationProviderPreset.fromJson(<String, Object>{
+          'id': 'legacy-headers',
+          'name': '旧头',
+          'settings': <String, Object>{
+            'endpoint': 'https://provider.example/v1/chat/completions',
+            'model': 'm',
+            'targetLanguage': 'zh-CN',
+            'glossary': '',
+            'customHeaders': 'X-Org: team',
+          },
+        });
+    expect(legacyHeaders.settings.customHeaders, isEmpty);
   });
 }
 

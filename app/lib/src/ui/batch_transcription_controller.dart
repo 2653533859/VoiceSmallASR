@@ -296,6 +296,7 @@ class BatchTranscriptionController extends ChangeNotifier {
     int batchSize = 20,
     int maxRetries = 2,
     Duration retryDelay = const Duration(milliseconds: 250),
+    int contextWindowSize = 15,
     BatchTranslationResultCallback? onItemTranslated,
   }) {
     if (_running || _paused) {
@@ -334,6 +335,7 @@ class BatchTranscriptionController extends ChangeNotifier {
       batchSize: batchSize,
       maxRetries: maxRetries,
       retryDelay: retryDelay,
+      contextWindowSize: contextWindowSize,
       onItemTranslated: onItemTranslated,
     );
     _runFuture = future;
@@ -598,6 +600,7 @@ class BatchTranscriptionController extends ChangeNotifier {
     required int batchSize,
     required int maxRetries,
     required Duration retryDelay,
+    required int contextWindowSize,
     required BatchTranslationResultCallback? onItemTranslated,
   }) async {
     final Set<int> attempted = <int>{};
@@ -629,6 +632,7 @@ class BatchTranscriptionController extends ChangeNotifier {
             source,
             provider,
             to: targetLanguage,
+            contextWindowSize: contextWindowSize,
             batchSize: batchSize,
             maxRetries: maxRetries,
             retryDelay: retryDelay,

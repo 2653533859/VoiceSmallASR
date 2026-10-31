@@ -5,6 +5,7 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
+import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_translate_settings_view.dart';
@@ -80,7 +81,8 @@ void main() {
   });
 
   testWidgets('VimpoTranslateSettingsView 渲染目标语言、Prompt 与术语表', (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1200, 1600);
+    // 新增「高级请求选项」分组后内容变长，视口调高保证所有控件都在构建范围内。
+    tester.view.physicalSize = const Size(1200, 2600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -99,9 +101,43 @@ void main() {
     expect(find.text('翻译'), findsOneWidget);
     expect(find.text('翻译目标语言'), findsOneWidget);
     expect(find.text('联系上下全文翻译 (Full-Context)'), findsOneWidget);
+    expect(find.text('思考强度'), findsOneWidget);
+    expect(find.text('最高并发数'), findsOneWidget);
     expect(find.text('智能翻译提示词 (Prompt Template)'), findsOneWidget);
+    expect(find.text('提示词模板（%@ 代表目标语言）'), findsOneWidget);
     expect(find.text('固定专有名词术语表 (Glossary)'), findsOneWidget);
+    expect(find.text('高级请求选项'), findsOneWidget);
+    expect(find.text('自定义请求头（可选）'), findsOneWidget);
     expect(find.text('保存翻译设置'), findsOneWidget);
+  });
+
+  testWidgets('VimpoTranslateSettingsView 未改动的默认提示词不落成自定义 Prompt',
+      (WidgetTester tester) async {
+    // 视口调高，保证「保存翻译设置」按钮在构建与滚动范围内。
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final AppSettingsRepository repository = createRepo();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoTranslateSettingsView(repository: repository),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('保存翻译设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存翻译设置'));
+    await tester.pumpAndSettle();
+
+    // 未改动默认文案时不应把它落成自定义提示词，否则会盖住内置模板兜底。
+    final TranslationApiSettings saved =
+        await repository.loadTranslationApiSettings();
+    expect(saved.customPrompt, isEmpty);
   });
 }
 

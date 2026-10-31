@@ -3,7 +3,10 @@ library;
 
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:vsasr_app/src/translation/provider_request_limiter.dart';
+import 'package:vsasr_app/src/translation/translation_cache.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 
 /// 常见 OpenAI-compatible 服务的默认地址；第三方服务可在设置中覆盖。
@@ -30,6 +33,48 @@ const List<String> kTranslationLanguages = <String>[
   'yue',
 ];
 
+/// 「思考强度」（Reasoning Effort）。对应 OpenAI-compatible 请求里的
+/// `reasoning_effort` 字段；「关闭」时不发送该字段。
+///
+/// 翻译通常不需要深度思考，默认关闭——更快也更省钱。
+enum TranslationReasoningEffort {
+  off,
+  low,
+  medium,
+  high;
+
+  String get label => switch (this) {
+    TranslationReasoningEffort.off => '关闭',
+    TranslationReasoningEffort.low => '低',
+    TranslationReasoningEffort.medium => '中',
+    TranslationReasoningEffort.high => '高',
+  };
+
+  /// 偏好里存的是枚举名；读不到或拼写错误回退到关闭。
+  static TranslationReasoningEffort fromName(String? name) =>
+      TranslationReasoningEffort.values.firstWhere(
+        (TranslationReasoningEffort value) => value.name == name,
+        orElse: () => TranslationReasoningEffort.off,
+      );
+}
+
+/// 「最高并发数」的取值范围。超出按边界收拢，不让设置页直接报错。
+const int kMinTranslationConcurrency = 1;
+const int kMaxTranslationConcurrency = 8;
+const int kDefaultTranslationConcurrency = 3;
+
+/// 把任意来源的并发数收拢到 1–8；解析不出就用默认值。
+int clampTranslationConcurrency(Object? value) {
+  final int parsed = value is int
+      ? value
+      : value is String
+      ? int.tryParse(value.trim()) ?? kDefaultTranslationConcurrency
+      : kDefaultTranslationConcurrency;
+  if (parsed < kMinTranslationConcurrency) return kMinTranslationConcurrency;
+  if (parsed > kMaxTranslationConcurrency) return kMaxTranslationConcurrency;
+  return parsed;
+}
+
 /// 用户可配置的第三方翻译 API 参数。
 class TranslationApiSettings {
   const TranslationApiSettings({
@@ -37,6 +82,12 @@ class TranslationApiSettings {
     this.model = kDefaultTranslationApiModel,
     this.targetLanguage = kDefaultTranslationTargetLanguage,
     this.glossary = '',
+    this.contextWindowSize = 15,
+    this.customPrompt = '',
+    this.reasoningEffort = TranslationReasoningEffort.off,
+    this.maxConcurrency = kDefaultTranslationConcurrency,
+    this.customHeaders = '',
+    this.promptTemplate = '',
   });
 
   final String endpoint;
@@ -44,6 +95,21 @@ class TranslationApiSettings {
   final String targetLanguage;
 
   /// 每行一个 `原词=译词`，空行和 `#` 开头的行会被忽略。
+  final int contextWindowSize;
+  final String customPrompt;
+
+  /// 请求是否带 `reasoning_effort` 以及带哪一档。
+  final TranslationReasoningEffort reasoningEffort;
+
+  /// 同一服务商共享的并发上限（1–8），接到进程级限流器上。
+  final int maxConcurrency;
+
+  /// 每行一条 `名称: 值` 的自定义请求头原文；同名覆盖默认认证头。
+  final String customHeaders;
+
+  /// 提示词模板，`%@` 代表目标语言；留空表示使用内置默认提示词。
+  final String promptTemplate;
+
   final String glossary;
 }
 
@@ -83,6 +149,8 @@ class TranslationProviderPreset {
       throw const FormatException('翻译服务预设参数格式无效');
     }
     parseTranslationGlossary(glossary);
+    // 旧预设没有这三项，按默认值补齐；自定义请求头属于凭据，只进安全存储，
+    // 不随预设序列化，旧数据里遗留的 customHeaders 字段直接忽略。
     return TranslationProviderPreset(
       id: id.trim(),
       name: name.trim(),
@@ -91,6 +159,17 @@ class TranslationProviderPreset {
         model: model,
         targetLanguage: targetLanguage,
         glossary: glossary,
+        reasoningEffort: TranslationReasoningEffort.fromName(
+          rawSettings['reasoningEffort'] is String
+              ? rawSettings['reasoningEffort'] as String
+              : null,
+        ),
+        maxConcurrency: clampTranslationConcurrency(
+          rawSettings['maxConcurrency'],
+        ),
+        promptTemplate: rawSettings['promptTemplate'] is String
+            ? rawSettings['promptTemplate'] as String
+            : '',
       ),
     );
   }
@@ -102,11 +181,14 @@ class TranslationProviderPreset {
   Map<String, Object> toJson() => <String, Object>{
     'id': id,
     'name': name,
-    'settings': <String, String>{
+    'settings': <String, Object>{
       'endpoint': settings.endpoint,
       'model': settings.model,
       'targetLanguage': settings.targetLanguage,
       'glossary': settings.glossary,
+      'reasoningEffort': settings.reasoningEffort.name,
+      'maxConcurrency': settings.maxConcurrency,
+      'promptTemplate': settings.promptTemplate,
     },
   };
 }
@@ -117,18 +199,52 @@ class TranslationProviderPreset {
 /// 因此兼容大多数提供 OpenAI API 格式的第三方服务。API Key 只存在于
 /// provider 实例中，持久化由设置层的安全存储负责。
 class ApiTranslationProvider
-    implements ClosableTranslationProvider, FullContextTranslationProvider {
+    implements
+        ClosableTranslationProvider,
+        FullContextTranslationProvider,
+        TranslationLimitScope,
+        TranslationConcurrencyScope,
+        TranslationCacheScope {
+  /// 从设置页的完整配置构造 provider；各调用点（主页/播放页/播放列表）共用，
+  /// 避免每处都手动搬一遍字段、新增设置项时漏掉某一处。
+  factory ApiTranslationProvider.fromSettings({
+    required String apiKey,
+    required TranslationApiSettings settings,
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 30),
+  }) => ApiTranslationProvider(
+    apiKey: apiKey,
+    endpoint: settings.endpoint,
+    model: settings.model,
+    glossary: settings.glossary,
+    customPrompt: settings.customPrompt,
+    reasoningEffort: settings.reasoningEffort,
+    maxConcurrency: settings.maxConcurrency,
+    customHeaders: settings.customHeaders,
+    promptTemplate: settings.promptTemplate,
+    client: client,
+    timeout: timeout,
+  );
+
   ApiTranslationProvider({
     required String apiKey,
     String endpoint = kDefaultTranslationApiEndpoint,
     String model = kDefaultTranslationApiModel,
     String glossary = '',
+    this.customPrompt = '',
+    this.reasoningEffort = TranslationReasoningEffort.off,
+    int maxConcurrency = kDefaultTranslationConcurrency,
+    String customHeaders = '',
+    String promptTemplate = '',
     http.Client? client,
     Duration timeout = const Duration(seconds: 30),
   }) : _apiKey = _requireApiKey(apiKey),
        _endpoint = _buildEndpoint(endpoint),
        _model = _requireModel(model),
        _glossary = parseTranslationGlossary(glossary),
+       _maxConcurrency = clampTranslationConcurrency(maxConcurrency),
+       _customHeaders = parseTranslationCustomHeaders(customHeaders),
+       _promptTemplate = promptTemplate.trim(),
        _timeout = _requireTimeout(timeout),
        _client = client ?? http.Client(),
        _ownsClient = client == null;
@@ -139,7 +255,45 @@ class ApiTranslationProvider
   final Map<String, String> _glossary;
   final http.Client _client;
   final bool _ownsClient;
+  final String customPrompt;
   final Duration _timeout;
+
+  /// 请求是否带 `reasoning_effort` 以及带哪一档。
+  final TranslationReasoningEffort reasoningEffort;
+  final int _maxConcurrency;
+  final Map<String, String> _customHeaders;
+  final String _promptTemplate;
+
+  /// 同一个 endpoint 的请求共用一个限流槽：不同服务商的额度互相独立。
+  @override
+  String get limiterKey => '${_endpoint.host}${_endpoint.path}';
+
+  /// 该服务商建议的并发上限；限流器用它替代全局默认值。
+  @override
+  int get maxConcurrency => _maxConcurrency;
+
+  /// 缓存命名空间带上模型、术语表、提示词与思考强度指纹：
+  /// 任何会影响译文结果的输入变了，旧译文自然失效。
+  @override
+  late final String cacheNamespace = _buildCacheNamespace();
+
+  String _buildCacheNamespace() {
+    final String glossaryPrint = sha256
+        .convert(utf8.encode(jsonEncode(_glossary)))
+        .toString();
+    final String promptPrint = sha256
+        .convert(utf8.encode('${customPrompt.trim()}\u0000$_promptTemplate'))
+        .toString();
+    return '$_model|$glossaryPrint|${reasoningEffort.name}|$promptPrint';
+  }
+
+  /// 每个请求都带的请求头；自定义头同名时覆盖默认认证头。
+  Map<String, String> _headers() => <String, String>{
+    'Authorization': 'Bearer $_apiKey',
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    ..._customHeaders,
+  };
 
   /// 发送一条最小请求，验证 endpoint、模型和 API Key 是否可用。
   ///
@@ -184,15 +338,7 @@ class ApiTranslationProvider
       contextAfter: contextAfter,
     );
     final http.Response response = await _client
-        .post(
-          _endpoint,
-          headers: <String, String>{
-            'Authorization': 'Bearer $_apiKey',
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode(payload),
-        )
+        .post(_endpoint, headers: _headers(), body: jsonEncode(payload))
         .timeout(_timeout);
 
     final Object? decoded = _decodeJson(response.body);
@@ -200,6 +346,7 @@ class ApiTranslationProvider
       throw TranslationException(
         _errorMessage(decoded) ?? '翻译 API 请求失败（HTTP ${response.statusCode}）',
         statusCode: response.statusCode,
+        retryAfter: _parseRetryAfter(response.headers['retry-after']),
       );
     }
     return _parseTranslations(decoded, expected: texts.length);
@@ -209,6 +356,19 @@ class ApiTranslationProvider
     if (_ownsClient) _client.close();
   }
 
+  /// 默认系统提示词：只描述译者角色与质量要求，输入输出格式由 [_kIoContract] 约定。
+  static const String _kDefaultSystemPrompt =
+      '你是高水准影视字幕翻译引擎。将输入对象中 "texts" 数组里的每一句逐条翻译成目标语言，'
+      '保持原意、语气、人称代词和顺序。';
+
+  /// 输入输出契约。无论是否自定义提示词都会附加：解析端只认 JSON 字符串数组，
+  /// 设置页里的提示词只描述译文风格，若让它整段替换系统提示，批量翻译会整批解析失败。
+  static const String _kIoContract =
+      '输入是一个 JSON 对象，"texts" 数组是待翻译的句子；'
+      '如果提供了 "context_before"（前文参考）或 "context_after"（后文参考），'
+      '仅供理解剧情语境与消除代词歧义，严禁翻译它们！'
+      '只返回 JSON 字符串数组，数组长度必须与 "texts" 严格相同，不要添加解释、Markdown 或代码围栏。';
+
   Map<String, Object> _payload(
     List<String> texts,
     String? from,
@@ -217,21 +377,30 @@ class ApiTranslationProvider
     List<String> contextAfter = const <String>[],
   }) {
     final String source = (from ?? '').trim();
+    final String trimmedPrompt = customPrompt.trim();
     final String glossaryInstruction = _glossary.isEmpty
         ? ''
         : '必须优先使用以下术语表中的译法：${jsonEncode(_glossary)}。术语表中未出现的词按上下文翻译。';
-    return <String, Object>{
+    // 返回格式说明始终由本端 [_kIoContract] 自动附加，提示词只负责翻译风格部分。
+    final String styleInstruction = trimmedPrompt.isNotEmpty
+        ? trimmedPrompt
+        : _promptTemplate.isEmpty
+        ? _kDefaultSystemPrompt
+        // `%@` 代表目标语言；没写占位符就把目标语言附在末尾，保证指令完整。
+        : _promptTemplate.contains('%@')
+        ? _promptTemplate.replaceAll('%@', target)
+        : '$_promptTemplate目标语言：$target。';
+    final Map<String, Object> payload = <String, Object>{
       'model': _model,
       'temperature': 0,
       'messages': <Map<String, String>>[
         <String, String>{
           'role': 'system',
-          'content':
-              '你是高水准影视字幕翻译引擎。'
-              '将输入对象中 "texts" 数组里的每一句逐条翻译成目标语言，保持原意、语气、人称代词和顺序。'
-              '如果提供了 "context_before"（前文参考）或 "context_after"（后文参考），仅供理解剧情语境与消除代词歧义，严禁翻译它们！'
-              '只返回 JSON 字符串数组，数组长度必须与 "texts" 严格相同，不要添加解释、Markdown 或代码围栏。'
-              '$glossaryInstruction',
+          'content': <String>[
+            styleInstruction,
+            _kIoContract,
+            if (glossaryInstruction.isNotEmpty) glossaryInstruction,
+          ].join('\n'),
         },
         <String, String>{
           'role': 'user',
@@ -247,6 +416,10 @@ class ApiTranslationProvider
         },
       ],
     };
+    if (reasoningEffort != TranslationReasoningEffort.off) {
+      payload['reasoning_effort'] = reasoningEffort.name;
+    }
+    return payload;
   }
 }
 
@@ -257,10 +430,14 @@ class ApiTranslationProvider
 Future<List<String>> fetchTranslationModels({
   required String apiKey,
   String endpoint = kDefaultTranslationApiEndpoint,
+  String customHeaders = '',
   http.Client? client,
   Duration timeout = const Duration(seconds: 30),
 }) async {
   final String key = _requireApiKey(apiKey);
+  final Map<String, String> extraHeaders = parseTranslationCustomHeaders(
+    customHeaders,
+  );
   final Uri modelsEndpoint = _buildModelsEndpoint(_buildEndpoint(endpoint));
   final Duration requestTimeout = _requireTimeout(timeout);
   final http.Client requestClient = client ?? http.Client();
@@ -272,6 +449,7 @@ Future<List<String>> fetchTranslationModels({
           headers: <String, String>{
             'Authorization': 'Bearer $key',
             'Accept': 'application/json',
+            ...extraHeaders,
           },
         )
         .timeout(requestTimeout);
@@ -309,6 +487,35 @@ Map<String, String> parseTranslationGlossary(String raw) {
     terms[source] = target;
   }
   return Map<String, String>.unmodifiable(terms);
+}
+
+/// 解析并校验自定义请求头：每行一条 `名称: 值`。
+///
+/// 名称大小写不敏感地查重——HTTP 头本身大小写不敏感，重复只会让人困惑
+/// 到底哪一份生效。返回不可变映射；同名时覆盖默认认证头由调用方合并实现。
+Map<String, String> parseTranslationCustomHeaders(String raw) {
+  final Map<String, String> headers = <String, String>{};
+  final Map<String, String> seen = <String, String>{};
+  for (final String rawLine in raw.replaceAll('\r\n', '\n').split('\n')) {
+    final String line = rawLine.trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    final int separator = line.indexOf(':');
+    if (separator <= 0) {
+      throw ArgumentError.value(raw, 'customHeaders', '自定义请求头每行必须是“名称: 值”');
+    }
+    final String name = line.substring(0, separator).trim();
+    final String value = line.substring(separator + 1).trim();
+    if (name.isEmpty || value.isEmpty) {
+      throw ArgumentError.value(raw, 'customHeaders', '自定义请求头的名称和值不能为空');
+    }
+    final String key = name.toLowerCase();
+    if (seen.containsKey(key)) {
+      throw ArgumentError.value(raw, 'customHeaders', '自定义请求头重复：$name');
+    }
+    seen[key] = name;
+    headers[name] = value;
+  }
+  return Map<String, String>.unmodifiable(headers);
 }
 
 Object? _decodeJson(String body) {
@@ -452,6 +659,23 @@ Uri _buildModelsEndpoint(Uri endpoint) {
     segments.add('models');
   }
   return endpoint.replace(path: '/${segments.join('/')}');
+}
+
+/// 解析 `Retry-After`。支持秒数与 HTTP 日期两种写法，解析不出返回 null。
+Duration? _parseRetryAfter(String? header) {
+  final String value = (header ?? '').trim();
+  if (value.isEmpty) return null;
+  final int? seconds = int.tryParse(value);
+  if (seconds != null) {
+    return seconds <= 0 ? null : Duration(seconds: seconds);
+  }
+  try {
+    final DateTime until = DateTime.parse(value);
+    final Duration wait = until.difference(DateTime.now());
+    return wait <= Duration.zero ? null : wait;
+  } on FormatException {
+    return null;
+  }
 }
 
 List<String> _parseModelIds(Object? decoded) {

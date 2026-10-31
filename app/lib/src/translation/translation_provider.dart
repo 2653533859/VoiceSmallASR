@@ -7,6 +7,8 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/translation/provider_request_limiter.dart';
+import 'package:vsasr_app/src/translation/translation_cache.dart';
 
 /// 翻译进度回调：已完成的文本数 / 总文本数。
 typedef TranslationProgress = void Function(int done, int total);
@@ -53,10 +55,17 @@ abstract interface class ClosableTranslationProvider
 }
 /// 翻译服务请求或响应无效时抛出的错误。
 class TranslationException implements Exception {
-  const TranslationException(this.message, {this.statusCode});
+  const TranslationException(
+    this.message, {
+    this.statusCode,
+    this.retryAfter,
+  });
 
   final String message;
   final int? statusCode;
+
+  /// 服务端通过 `Retry-After` 给出的建议等待时长。仅 429 等限流响应才会有。
+  final Duration? retryAfter;
 
   @override
   String toString() => 'TranslationException: $message';
@@ -109,6 +118,9 @@ class TranslationRequestPolicy {
 }
 
 /// 统一执行一批文本翻译，校验数量、超时、取消与可重试错误。
+///
+/// [limiter] 为空时退到进程级共享限流器：同一个服务商跨任务共用并发额度，
+/// 撞到 429 时整体退避并遵守 `Retry-After`，而不是各 worker 各自重试。
 Future<List<String>> translateTexts(
   TranslationProvider provider,
   List<String> texts, {
@@ -118,6 +130,8 @@ Future<List<String>> translateTexts(
   List<String> contextAfter = const <String>[],
   TranslationRequestPolicy policy = const TranslationRequestPolicy(),
   TranslationCancellation? isCancelled,
+  ProviderRequestLimiter? limiter,
+  String? limiterKey,
 }) async {
   policy.validate();
   if (texts.isEmpty) return const <String>[];
@@ -129,6 +143,10 @@ Future<List<String>> translateTexts(
     throw ArgumentError.value(texts, 'texts', '不能包含空文本');
   }
 
+  final ProviderRequestLimiter requestLimiter =
+      limiter ?? sharedProviderRequestLimiter;
+  final String key = limiterKey ?? _limiterKeyFor(provider);
+
   Object? lastError;
   StackTrace? lastStack;
   for (int attempt = 0; attempt <= policy.maxRetries; attempt++) {
@@ -136,18 +154,31 @@ Future<List<String>> translateTexts(
       throw const TranslationCancelledException();
     }
     try {
-      final Future<List<String>> callFuture =
-          (provider is FullContextTranslationProvider)
-              ? provider.translateWithContext(
-                  texts,
-                  from: from,
-                  to: target,
-                  contextBefore: contextBefore,
-                  contextAfter: contextAfter,
-                )
-              : provider.translate(texts, from: from, to: target);
-      final List<String> translated =
-          await callFuture.timeout(policy.requestTimeout);
+      // 真实请求必须放在限流器内部发起，否则排队/退避都形同虚设。
+      // provider 自报了「最高并发数」就按它的来，没有则用全局默认额度。
+      // 先收窄成 Object 再判断：两个接口互不相关，Dart 提升不出交集类型。
+      final Object candidate = provider;
+      final int? concurrency = candidate is TranslationConcurrencyScope
+          ? candidate.maxConcurrency
+          : null;
+      final List<String> translated = await requestLimiter.run<List<String>>(
+        key,
+        () {
+          final Future<List<String>> callFuture =
+              (provider is FullContextTranslationProvider)
+                  ? provider.translateWithContext(
+                      texts,
+                      from: from,
+                      to: target,
+                      contextBefore: contextBefore,
+                      contextAfter: contextAfter,
+                    )
+                  : provider.translate(texts, from: from, to: target);
+          return callFuture.timeout(policy.requestTimeout);
+        },
+        limit: concurrency,
+        isCancelled: isCancelled,
+      );
       if (isCancelled?.call() == true) {
         throw const TranslationCancelledException();
       }
@@ -171,6 +202,17 @@ Future<List<String>> translateTexts(
     }
   }
   Error.throwWithStackTrace(lastError!, lastStack!);
+}
+
+/// provider 自己声明了限流槽就用它，否则落到同一个默认槽。
+///
+/// 先收窄成 Object 再判断：`TranslationLimitScope` 与 `TranslationProvider`
+/// 没有继承关系，Dart 不会为两个无关接口生成交集类型，直接写 `provider is …`
+/// 提升不出 `limiterKey`。
+String _limiterKeyFor(TranslationProvider provider) {
+  final Object candidate = provider;
+  if (candidate is TranslationLimitScope) return candidate.limiterKey;
+  return 'default';
 }
 
 bool _isRetryableTranslationError(Object error) {
@@ -205,6 +247,11 @@ Future<TranscriptionResult> translateResult(
   int maxRetries = 2,
   Duration retryDelay = const Duration(milliseconds: 250),
   Duration requestTimeout = const Duration(seconds: 30),
+  int contextWindowSize = 15,
+  ProviderRequestLimiter? limiter,
+  String? limiterKey,
+  TranslationCache? cache,
+  String? cacheNamespace,
   TranslationProgress? onProgress,
   TranslationResultProgress? onPartialResult,
   TranslationCancellation? isCancelled,
@@ -280,6 +327,9 @@ Future<TranscriptionResult> translateResult(
   int nextBatch = 0;
   Object? firstError;
   StackTrace? firstStack;
+  final TranslationCache requestCache = cache ?? sharedTranslationCache;
+  final String requestNamespace =
+      cacheNamespace ?? _cacheNamespaceFor(provider);
   onProgress?.call(0, texts.length);
   Future<void> translateNextBatches() async {
     while (firstError == null && nextBatch < batches.length) {
@@ -289,22 +339,26 @@ Future<TranscriptionResult> translateResult(
       final List<String> batch = texts.sublist(start, end);
       late final List<String> translatedBatch;
       try {
-        final List<String> contextBefore = start > 0
-            ? texts.sublist(math.max(0, start - 15), start)
+        final List<String> contextBefore = (start > 0 && contextWindowSize > 0)
+            ? texts.sublist(math.max(0, start - contextWindowSize), start)
             : const <String>[];
-        final List<String> contextAfter = end < texts.length
-            ? texts.sublist(end, math.min(texts.length, end + 15))
+        final List<String> contextAfter = (end < texts.length && contextWindowSize > 0)
+            ? texts.sublist(end, math.min(texts.length, end + contextWindowSize))
             : const <String>[];
 
-        translatedBatch = await translateTexts(
-          provider,
-          batch,
+        translatedBatch = await _translateBatchWithCache(
+          provider: provider,
+          batch: batch,
           from: from,
           to: target,
           contextBefore: contextBefore,
           contextAfter: contextAfter,
           policy: policy,
           isCancelled: isCancelled,
+          limiter: limiter,
+          limiterKey: limiterKey,
+          cache: requestCache,
+          namespace: requestNamespace,
         );
       } on Object catch (error, stack) {
         firstError ??= error;
@@ -335,4 +389,70 @@ Future<TranscriptionResult> translateResult(
     Error.throwWithStackTrace(firstError!, firstStack!);
   }
   return result.copyWith(segments: segments);
+}
+
+/// provider 声明的缓存命名空间，没有声明就落到默认命名空间。
+String _cacheNamespaceFor(TranslationProvider provider) {
+  final Object candidate = provider;
+  if (candidate is TranslationCacheScope) return candidate.cacheNamespace;
+  return 'default';
+}
+
+/// 先查缓存，只把未命中的句子发给服务商，命中部分按原位置回填。
+///
+/// 整批命中时一个请求都不发；部分命中时仍只发一个请求（装的是未命中的那些），
+/// 所以请求数不会因为加了缓存而变多。
+Future<List<String>> _translateBatchWithCache({
+  required TranslationProvider provider,
+  required List<String> batch,
+  required String? from,
+  required String to,
+  required List<String> contextBefore,
+  required List<String> contextAfter,
+  required TranslationRequestPolicy policy,
+  required TranslationCancellation? isCancelled,
+  required ProviderRequestLimiter? limiter,
+  required String? limiterKey,
+  required TranslationCache cache,
+  required String namespace,
+}) async {
+  final List<String> resolved = List<String>.filled(batch.length, '');
+  final List<int> missOffsets = <int>[];
+  final List<String> missTexts = <String>[];
+  final List<String> missKeys = <String>[];
+  for (int i = 0; i < batch.length; i++) {
+    final String key = translationCacheKey(
+      namespace: namespace,
+      text: batch[i],
+      from: from,
+      to: to,
+    );
+    final String? hit = await cache.read(key);
+    if (hit != null && hit.trim().isNotEmpty) {
+      resolved[i] = hit;
+    } else {
+      missOffsets.add(i);
+      missTexts.add(batch[i]);
+      missKeys.add(key);
+    }
+  }
+  if (missTexts.isEmpty) return resolved;
+
+  final List<String> fresh = await translateTexts(
+    provider,
+    missTexts,
+    from: from,
+    to: to,
+    contextBefore: contextBefore,
+    contextAfter: contextAfter,
+    policy: policy,
+    isCancelled: isCancelled,
+    limiter: limiter,
+    limiterKey: limiterKey,
+  );
+  for (int i = 0; i < fresh.length; i++) {
+    resolved[missOffsets[i]] = fresh[i];
+    await cache.write(missKeys[i], fresh[i]);
+  }
+  return resolved;
 }

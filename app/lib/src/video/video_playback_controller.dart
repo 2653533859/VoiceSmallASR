@@ -10,6 +10,10 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' as media_kit_video;
 
+import 'package:vsasr_app/src/player/frame_stepper.dart';
+import 'package:vsasr_app/src/video/media_source.dart';
+import 'package:vsasr_app/src/video/remote_source.dart';
+
 typedef VideoOverlayBuilder = Widget Function(
   Future<void> Function() toggleFullscreen,
 );
@@ -50,9 +54,46 @@ abstract interface class EmbeddedSubtitleTrackBackend {
   Future<void> selectEmbeddedSubtitleTrack(String? id);
 }
 
+/// 可选实现：把播放器的错误消息吐出来。
+///
+/// 「过期续播」要靠它：media_kit 遇到 403 不会让 [VideoPlayerBackend.open]
+/// 抛异常，而是把错误塞进自己的错误流。做成独立接口而不是加进
+/// [VideoPlayerBackend]，测试替身就不必为了一个可选能力跟着改。
+abstract interface class PlaybackErrorSource {
+  Stream<String> get errorMessages;
+}
+
+/// 原生播放器可选实现：报告当前媒体的真实帧率，供逐帧步进用。
+///
+/// 问不到时返回 null，控制器退回 [kDefaultFrameRate]；不要抛异常。
+abstract interface class FrameRateBackend {
+  Future<double?> probeFrameRate();
+}
+
 /// 基于 media_kit 的 Android / macOS / Windows 播放器后端。
 class MediaKitVideoPlayerBackend
-    implements VideoPlayerBackend, EmbeddedSubtitleTrackBackend {
+    implements
+        VideoPlayerBackend,
+        EmbeddedSubtitleTrackBackend,
+        FrameRateBackend,
+        PlaybackErrorSource {
+
+  /// 读 libmpv 的 `container-fps`。文件刚打开时属性可能还没就绪，所以不在
+  /// open() 里问，而是控制器第一次逐帧时再问（见 [VideoPlaybackController.stepFrames]）。
+  @override
+  Future<double?> probeFrameRate() async {
+    final PlatformPlayer? platform = _player.platform;
+    // getProperty 只有 libmpv 后端有（PlatformPlayer 基类没声明）。
+    if (platform is! NativePlayer) return null;
+    try {
+      final String raw = await platform.getProperty('container-fps');
+      final double? fps = double.tryParse(raw.trim());
+      return fps != null && fps.isFinite && fps > 0 ? fps : null;
+    } on Object {
+      return null;
+    }
+  }
+
   MediaKitVideoPlayerBackend() {
     _videoController = media_kit_video.VideoController(_player);
   }
@@ -94,11 +135,15 @@ class MediaKitVideoPlayerBackend
             .toList(growable: false),
       );
 
+  /// 打开一个媒体来源：既可以是本地文件路径，也可以是 http(s) 网络地址。
   @override
   Future<void> open(String path) async {
-    await _player.open(Media(Uri.file(path).toString()), play: false);
+    await _player.open(Media(mediaSourceToUri(path)), play: false);
     await _player.setSubtitleTrack(SubtitleTrack.no());
   }
+
+  @override
+  Stream<String> get errorMessages => _player.stream.error;
 
   @override
   Future<void> selectEmbeddedSubtitleTrack(String? id) async {
@@ -141,17 +186,28 @@ class VideoPlaybackController extends ChangeNotifier {
         trackBackend.embeddedSubtitleTracks.listen(_onEmbeddedSubtitleTracks),
       );
     }
+    if (_backend is PlaybackErrorSource) {
+      final errorBackend = _backend as PlaybackErrorSource;
+      _subscriptions.add(errorBackend.errorMessages.listen(_onBackendError));
+    }
   }
 
   final VideoPlayerBackend _backend;
   late final List<StreamSubscription<dynamic>> _subscriptions;
+  final StreamController<String> _playbackErrors =
+      StreamController<String>.broadcast();
+
+  /// 播放器报出的错误消息。界面订阅它来判断是否需要「过期续播」。
+  Stream<String> get playbackErrors => _playbackErrors.stream;
 
   String? _filePath;
+  String? _pictureOverride;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   bool _playing = false;
   double _rate = 1.0;
   bool _busy = false;
+  double? _frameRate;
   String? _errorText;
   bool _disposed = false;
   List<VideoSubtitleTrackInfo> _embeddedSubtitleTracks = const [];
@@ -169,7 +225,24 @@ class VideoPlaybackController extends ChangeNotifier {
     milliseconds: 250,
   );
 
+  /// 当前来源。[open] 接受本地路径与网络地址两种，所以名字不叫 filePath。
   String? get filePath => _filePath;
+
+  /// 联机画面用的直链。本地只有声音时，画面来自它。
+  String? get pictureOverride => _pictureOverride;
+
+  bool get usingPictureOverride => _pictureOverride != null;
+
+  /// 本地文件是不是「只有声音」。此时播放器没有画面，界面应改画波形。
+  bool get isLocalAudioOnly =>
+      !isNetworkMediaSource(_filePath) && isAudioOnlyFile(_filePath);
+
+  /// 当前是不是网络串流。
+  ///
+  /// 抽帧、字幕缓存、离线识别都要读磁盘文件，网络流下必须让界面把这些入口收起来。
+  /// 这里只看 [filePath]：联机画面是叠在本地文件上的，本地文件还在，
+  /// 抽帧和导出照样可用。
+  bool get isRemote => isNetworkMediaSource(_filePath);
 
   Duration get position => _position;
 
@@ -183,6 +256,16 @@ class VideoPlaybackController extends ChangeNotifier {
   bool get playing => _playing;
 
   double get rate => _rate;
+
+  /// 已知的媒体帧率。未知时为 null，逐帧步进会退回到 [kDefaultFrameRate]。
+  double? get frameRate => _frameRate;
+
+  /// 媒体切换后由页面写入探测到的帧率；未探测到时传 null。
+  set frameRate(double? value) {
+    if (_frameRate == value) return;
+    _frameRate = value;
+    if (!_disposed) notifyListeners();
+  }
 
   bool get busy => _busy;
 
@@ -207,10 +290,13 @@ class VideoPlaybackController extends ChangeNotifier {
     _backendPosition = Duration.zero;
     _errorText = null;
     _filePath = path;
+    // 换一条媒体就丢掉上一条的联机画面，否则会拿旧直链去配新文件。
+    _pictureOverride = null;
     _position = Duration.zero;
     _lastPublishedPosition = Duration.zero;
     _duration = Duration.zero;
     _playing = false;
+    _frameRate = null;
     _embeddedSubtitleTracks = const [];
     _selectedEmbeddedSubtitleTrackId = null;
     notifyListeners();
@@ -271,6 +357,43 @@ class VideoPlaybackController extends ChangeNotifier {
     }
     notifyListeners();
     return operation;
+  }
+
+  /// 逐帧步进，[frames] 为正前进、为负后退。
+  ///
+  /// media_kit 没有 AVPlayer 的 `stepByCount:`，只能按帧长 seek。
+  /// 基于已发布的位置累加，连按时不会互相覆盖。
+  Future<void> stepFrames(int frames) async {
+    if (_disposed || _filePath == null) return;
+    final int generation = _mediaGeneration;
+    // 播放中逐帧没有意义：不先暂停，seek 刚落地就会被继续推进的播放位置冲掉。
+    if (_playing) await pause();
+    if (_frameRate == null) await _probeFrameRate(generation);
+    if (_disposed || generation != _mediaGeneration) return;
+    final FrameStepper stepper = FrameStepper(
+      frameRate: _frameRate ?? kDefaultFrameRate,
+    );
+    await seek(
+      stepper.step(current: _position, frames: frames, total: _duration),
+    );
+  }
+
+  /// 向后端问一次真实帧率；问不到就继续用 [kDefaultFrameRate]。
+  Future<void> _probeFrameRate(int generation) async {
+    final VideoPlayerBackend backend = _backend;
+    if (backend is! FrameRateBackend) return;
+    // 两个接口没有继承关系，is! 只做运行时判断、不提升静态类型，需要显式转换
+    // （同上面选内嵌字幕轨的写法）。
+    final FrameRateBackend frameRateBackend = backend as FrameRateBackend;
+    double? fps;
+    try {
+      fps = await frameRateBackend.probeFrameRate();
+    } on Object {
+      fps = null;
+    }
+    if (_disposed || generation != _mediaGeneration) return;
+    if (fps == null || !fps.isFinite || fps <= 0) return;
+    frameRate = fps;
   }
 
   Future<void> _drainSeeks(Completer<void> completion) async {
@@ -398,6 +521,81 @@ class VideoPlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 播放器自身的错误不直接写到 [errorText]：网络流失败往往能靠换直链救回来，
+  /// 先交给页面判断，页面不要救的时候再显示。
+  void _onBackendError(String message) {
+    if (_disposed || message.trim().isEmpty) return;
+    _playbackErrors.add(message);
+  }
+
+  /// 叠加或撤销「联机画面」。
+  ///
+  /// [uri] 为空表示切回本地文件。换源会重置播放器内部状态，所以这里记下位置
+  /// 与播放状态，重开后再跳回去——否则用户点一下「联网补画面」进度就归零了。
+  ///
+  /// 返回是否成功。失败时自动退回本地文件并写入 [errorText]。
+  Future<bool> usePictureOverride(String? uri) async {
+    if (_disposed || _busy) return false;
+    final String? local = _filePath;
+    if (local == null) return false;
+    final String? next = (uri ?? '').trim().isEmpty ? null : uri!.trim();
+    if (next == _pictureOverride) return true;
+
+    final Duration resumeAt = _position;
+    final bool wasPlaying = _playing;
+
+    _busy = true;
+    _mediaGeneration++;
+    _queuedSeek = null;
+    _seekTarget = null;
+    _seekSettlement?.cancel();
+    _backendPosition = Duration.zero;
+    _lastPublishedPosition = Duration.zero;
+    _errorText = null;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _playing = false;
+    _embeddedSubtitleTracks = const [];
+    _selectedEmbeddedSubtitleTrackId = null;
+    notifyListeners();
+
+    try {
+      await _backend.open(next ?? local);
+      await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
+      _pictureOverride = next;
+    } on Object catch (error) {
+      if (_disposed) return false;
+      // 新画面打不开就退回本地文件，至少还能继续听。
+      _pictureOverride = null;
+      _errorText = next == null
+          ? '切回本地文件失败：$error'
+          : '联网补画面失败：$error';
+      try {
+        await _backend.open(local);
+        await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
+      } on Object {
+        // 本地也打不开时保留上面的错误说明。
+      }
+    } finally {
+      _busy = false;
+      if (!_disposed) notifyListeners();
+    }
+    return _pictureOverride == next;
+  }
+
+  Future<void> _restorePositionAfterSourceChange(
+    Duration resumeAt,
+    bool wasPlaying,
+  ) async {
+    if (resumeAt > Duration.zero) {
+      await _backend.seek(resumeAt);
+    }
+    _position = resumeAt;
+    _backendPosition = resumeAt;
+    _lastPublishedPosition = resumeAt;
+    if (wasPlaying) await _backend.playOrPause();
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
@@ -407,6 +605,7 @@ class VideoPlaybackController extends ChangeNotifier {
     for (final StreamSubscription<dynamic> subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
+    unawaited(_playbackErrors.close());
     unawaited(_backend.dispose());
     super.dispose();
   }

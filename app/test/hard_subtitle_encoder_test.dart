@@ -34,7 +34,8 @@ void main() {
     );
 
     expect(ass, contains('Style: Default,Arial,24.0'));
-    expect(ass, contains(',8,40,40,20,1'));
+    // MarginV 现在跟着样式的「离底部」走，默认 92（原先写死 20）。
+    expect(ass, contains(',8,40,40,92,1'));
     expect(
       ass,
       contains(

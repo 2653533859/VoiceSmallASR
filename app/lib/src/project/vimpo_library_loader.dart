@@ -48,6 +48,7 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
           id: data['id'] as String? ?? entity.path,
           title: title,
           mediaPath: linkedVideo.isNotEmpty ? linkedVideo : entity.path,
+          itemDirectory: entity.path,
           coverPath: await coverFile.exists() ? coverFile.path : null,
           duration: Duration(seconds: duration.round()),
           resolution: resolution,

@@ -9,6 +9,13 @@ class MainFlutterWindow: NSWindow {
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
 
+    self.title = "VoiceSmallASR"
+    self.titleVisibility = .hidden
+    self.titlebarAppearsTransparent = true
+    self.styleMask.insert(.fullSizeContentView)
+    self.isOpaque = false
+    self.backgroundColor = NSColor(red: 20.0 / 255.0, green: 18.0 / 255.0, blue: 16.0 / 255.0, alpha: 1.0)
+
     RegisterGeneratedPlugins(registry: flutterViewController)
     AudioDecoderChannel.register(messenger: flutterViewController.engine.binaryMessenger)
 

@@ -958,11 +958,9 @@ class VideoPlaylistCoordinator extends ChangeNotifier
   ) async {
     final String? apiKey = await repository.translationSecrets.readApiKey();
     if (apiKey == null) return null;
-    return ApiTranslationProvider(
+    return ApiTranslationProvider.fromSettings(
       apiKey: apiKey,
-      endpoint: settings.endpoint,
-      model: settings.model,
-      glossary: settings.glossary,
+      settings: settings,
     );
   }
 

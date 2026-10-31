@@ -14,6 +14,8 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:vsasr_app/src/asr/asr_models.dart';
+
 /// SenseVoice-Small int8：中/英/粤/日/韩，开启 ITN 时带标点。
 ///
 /// 固定用 2024-07-17 版而非 2025-09-09：后者不支持标点，无法用于字幕。
@@ -56,30 +58,49 @@ const List<String> kModelBaseUrls = <String>[
 typedef ModelProgress = void Function(String stage, int done, int total);
 
 /// 已就绪的模型文件路径。
+///
+/// SenseVoice 只要 `asrModel` + `tokens`；whisper 还需要 `whisperDecoder`，
+/// 所以 [exists] 按家族分别判断。
 class ModelPaths {
   const ModelPaths({
     required this.root,
+    required this.option,
     required this.asrModel,
     required this.tokens,
     required this.vadModel,
+    this.whisperDecoder,
   });
 
   /// 模型根目录。
   final String root;
 
-  /// SenseVoice int8 onnx。
+  /// 这组路径属于哪个模型。
+  final AsrModelOption option;
+
+  /// SenseVoice 为 `model.int8.onnx`；whisper 为 `<prefix>-encoder.onnx`。
   final String asrModel;
 
   /// tokens.txt。
   final String tokens;
 
-  /// silero_vad.onnx。
+  /// whisper 的 decoder；SenseVoice 为 null。
+  final String? whisperDecoder;
+
+  /// silero_vad.onnx。VAD 是两个家族共用的。
   final String vadModel;
 
-  bool get exists =>
-      File(asrModel).existsSync() &&
-      File(tokens).existsSync() &&
-      File(vadModel).existsSync();
+  bool get exists {
+    if (!File(asrModel).existsSync() ||
+        !File(tokens).existsSync() ||
+        !File(vadModel).existsSync()) {
+      return false;
+    }
+    final String? decoder = whisperDecoder;
+    if (option.isWhisper && (decoder == null || !File(decoder).existsSync())) {
+      return false;
+    }
+    return true;
+  }
 }
 
 /// 模型管理器：解析路径、检查就绪、按需下载。
@@ -110,22 +131,46 @@ class ModelManager {
   }
 
   /// 推导模型文件应在的路径，不检查是否存在。
-  Future<ModelPaths> resolvePaths() async {
+  ///
+  /// [option] 为空时用 SenseVoice，保持既有调用方（与测试）不变。
+  Future<ModelPaths> resolvePaths({AsrModelOption? option}) async {
+    final AsrModelOption model = option ?? kAsrModelOptions.first;
     final String root = await resolveRoot();
-    final String asrDir = p.join(root, kAsrModelName);
+    final String asrDir = p.join(root, model.directoryName);
+    final String? prefix = model.whisperPrefix;
     return ModelPaths(
       root: root,
-      asrModel: p.join(asrDir, 'model.int8.onnx'),
-      tokens: p.join(asrDir, 'tokens.txt'),
+      option: model,
+      asrModel: model.isWhisper && prefix != null
+          ? p.join(asrDir, '$prefix-encoder.onnx')
+          : p.join(asrDir, 'model.int8.onnx'),
+      tokens: model.isWhisper && prefix != null
+          ? p.join(asrDir, '$prefix-tokens.txt')
+          : p.join(asrDir, 'tokens.txt'),
+      whisperDecoder: model.isWhisper && prefix != null
+          ? p.join(asrDir, '$prefix-decoder.onnx')
+          : null,
       vadModel: p.join(root, kVadModelName),
     );
   }
 
   /// 模型是否已完整存在于本地。
-  Future<bool> isReady() async => (await resolvePaths()).exists;
+  Future<bool> isReady({AsrModelOption? option}) async =>
+      (await resolvePaths(option: option)).exists;
 
   /// 校验模型文件内容，防止截断、损坏或代理源返回错误文件。
+  ///
+  /// SenseVoice 有官方 SHA-256 可比对；whisper 的发布物没给官方摘要，
+  /// 这里只做"文件在且大小合理"的检查，剩下的交给 sherpa-onnx 加载时报错。
   Future<void> verifyIntegrity(ModelPaths paths) async {
+    if (paths.option.isWhisper) {
+      await _verifyNonEmpty(paths.asrModel);
+      await _verifyNonEmpty(paths.tokens);
+      final String? decoder = paths.whisperDecoder;
+      if (decoder != null) await _verifyNonEmpty(decoder);
+      await _verifyFile(paths.vadModel, kVadModelSha256);
+      return;
+    }
     await _verifyFile(paths.asrModel, kAsrModelSha256);
     await _verifyFile(paths.tokens, kTokensSha256);
     await _verifyFile(paths.vadModel, kVadModelSha256);
@@ -151,12 +196,23 @@ class ModelManager {
     if (dir.existsSync()) await dir.delete(recursive: true);
   }
 
+  /// 只删掉某个模型的目录（VAD 保留，两个家族共用）。
+  Future<void> deleteModel(AsrModelOption option) async {
+    final String root = await resolveRoot();
+    final Directory dir = Directory(p.join(root, option.directoryName));
+    if (dir.existsSync()) await dir.delete(recursive: true);
+    final File archive = File(p.join(root, '_archives', option.archiveName));
+    if (archive.existsSync()) await archive.delete();
+  }
+
   Future<void> _removeInvalidFiles(ModelPaths paths) async {
     final Directory asrDir = Directory(p.dirname(paths.asrModel));
     if (asrDir.existsSync()) await asrDir.delete(recursive: true);
     final File vad = File(paths.vadModel);
     if (vad.existsSync()) await vad.delete();
-    final File archive = File(p.join(paths.root, '_archives', kAsrArchiveName));
+    final File archive = File(
+      p.join(paths.root, '_archives', paths.option.archiveName),
+    );
     if (archive.existsSync()) await archive.delete();
     final Directory archiveDir = archive.parent;
     if (archiveDir.existsSync() && archiveDir.listSync().isEmpty) {
@@ -254,11 +310,14 @@ class ModelManager {
   /// 确保模型就绪并返回路径；缺失时按需下载。
   ///
   /// [allowDownload] 为 false 时缺模型直接抛错，用于「离线部署」场景。
+  /// [option] 为空时用 SenseVoice，保持既有调用方不变。
   Future<ModelPaths> ensure({
     bool allowDownload = true,
     ModelProgress? progress,
+    AsrModelOption? option,
   }) async {
-    final ModelPaths paths = await resolvePaths();
+    final AsrModelOption model = option ?? kAsrModelOptions.first;
+    final ModelPaths paths = await resolvePaths(option: model);
     if (paths.exists) {
       try {
         await verifyIntegrity(paths);
@@ -278,22 +337,25 @@ class ModelManager {
     await root.create(recursive: true);
 
     // 识别模型：压缩包下载 + 解压
+    final bool needsDecoder =
+        paths.whisperDecoder != null && !File(paths.whisperDecoder!).existsSync();
     if (!File(paths.asrModel).existsSync() ||
-        !File(paths.tokens).existsSync()) {
+        !File(paths.tokens).existsSync() ||
+        needsDecoder) {
       final File archive = File(
-        p.join(paths.root, '_archives', kAsrArchiveName),
+        p.join(paths.root, '_archives', model.archiveName),
       );
       if (!archive.existsSync()) {
         await _downloadWithFallback(
-          kAsrArchiveName,
+          model.archiveName,
           archive,
           progress,
-          minBytes: kAsrArchiveMinBytes,
+          minBytes: model.minArchiveBytes,
         );
       }
       progress?.call('解压识别模型…', 0, 0);
       try {
-        // 240 MB 的模型解压必须放到 isolate 里做流式落盘，
+        // 上百 MB 的模型解压必须放到 isolate 里做流式落盘，
         // 否则会阻塞 UI 线程，且一次性读进内存在手机上容易 OOM。
         final String archivePath = archive.path;
         final String target = paths.root;
@@ -322,7 +384,7 @@ class ModelManager {
       );
     }
 
-    final ModelPaths result = await resolvePaths();
+    final ModelPaths result = await resolvePaths(option: model);
     if (!result.exists) {
       throw StateError('模型准备失败，请检查 ${result.root} 的内容与磁盘空间');
     }
@@ -337,8 +399,18 @@ class ModelManager {
   }
 }
 
-Future<void> _verifyFile(String path, String expected) async {
+/// whisper 没有官方摘要，只能确认文件存在且非空。
+Future<void> _verifyNonEmpty(String path) async {
   final File file = File(path);
+  if (!await file.exists()) {
+    throw StateError('缺少模型文件：$path');
+  }
+  if (await file.length() <= 0) {
+    throw StateError('模型文件为空：$path');
+  }
+}
+
+Future<void> _verifyFile(String path, String expected) async {  final File file = File(path);
   if (!await file.exists()) {
     throw StateError('缺少模型文件：$path');
   }

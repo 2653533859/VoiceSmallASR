@@ -1,0 +1,363 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:vsasr_app/src/library/cover_extractor.dart';
+import 'package:vsasr_app/src/library/library_controller.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/library/media_library_store.dart';
+import 'package:vsasr_app/src/library/trash.dart';
+
+Directory _tempRoot() => Directory.systemTemp.createTempSync('vsasr_libc_test');
+
+void main() {
+  late Directory root;
+
+  setUp(() {
+    root = _tempRoot();
+  });
+
+  tearDown(() {
+    if (root.existsSync()) root.deleteSync(recursive: true);
+  });
+
+  group('LibraryController', () {
+    test('并发写入不会丢掉后来的那次', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      await controller.create(p.join(root.path, '库.vlib'));
+
+      final List<LibraryItem?> added = await Future.wait(<Future<LibraryItem?>>[
+        controller.addVideo('/tmp/甲.mp4'),
+        controller.addVideo('/tmp/乙.mp4'),
+      ]);
+
+      // 修之前第二次调用会被「忙」直接丢掉，条目只剩一个。
+      expect(added.whereType<LibraryItem>(), hasLength(2));
+      expect(controller.items, hasLength(2));
+    });
+
+    test('初始为空闲态且没有条目', () {
+      final LibraryController controller = LibraryController();
+
+      expect(controller.status, LibraryStatus.idle);
+      expect(controller.items, isEmpty);
+      expect(controller.library, isNull);
+    });
+
+    test('新建资料库后进入就绪态', () async {
+      final LibraryController controller = LibraryController();
+      final String path = p.join(root.path, '库.vlib');
+
+      await controller.create(path, title: '库');
+
+      expect(controller.status, LibraryStatus.ready);
+      expect(controller.libraryTitle, '库');
+      expect(controller.items, isEmpty);
+    });
+
+    test('打开不存在的资料库进入错误态并给出中文原因', () async {
+      final LibraryController controller = LibraryController();
+
+      await controller.open(p.join(root.path, '不存在.vlib'));
+
+      expect(controller.status, LibraryStatus.error);
+      expect(controller.error, contains('不存在'));
+    });
+
+    test('加入视频会写条目并抽封面', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      await controller.create(p.join(root.path, '库.vlib'));
+
+      final LibraryItem? item = await controller.addVideo('/tmp/演示视频.mp4');
+
+      expect(item, isNotNull);
+      expect(item!.title, '演示视频');
+      expect(item.coverFile, 'cover.jpg');
+      expect(item.linkedVideo, '/tmp/演示视频.mp4');
+      expect(controller.items, hasLength(1));
+    });
+
+    test('抽封面失败时条目仍然建立', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(),
+      );
+      await controller.create(p.join(root.path, '库.vlib'));
+
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+
+      expect(item, isNotNull);
+      expect(item!.coverFile, isNull);
+    });
+
+    test('未打开资料库时加入视频返回 null 并报错', () async {
+      final LibraryController controller = LibraryController();
+
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+
+      expect(item, isNull);
+      expect(controller.error, isNotNull);
+    });
+
+    test('加入的视频会真正落盘并能被重新扫描出来', () async {
+      final LibraryController controller = LibraryController();
+      final String path = p.join(root.path, '库.vlib');
+      await controller.create(path);
+      await controller.addVideo('/tmp/持久化.mp4', title: '持久化');
+
+      final MediaLibrary reopened = await const MediaLibraryStore().open(path);
+
+      expect(reopened.items, hasLength(1));
+      expect(reopened.items.first.title, '持久化');
+    });
+
+    test('删除条目会同时移出内存与磁盘', () async {
+      // 注入临时 HOME，避免测试真的往用户废纸篓里丢目录。
+      final LibraryController controller = LibraryController(
+        store: MediaLibraryStore(
+          trash: TrashService(environment: <String, String>{'HOME': root.path}),
+        ),
+      );
+      final String path = p.join(root.path, '库.vlib');
+      await controller.create(path);
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+      final String id = item!.id;
+      final Directory onDisk = Directory(
+        p.join(path, item.resolvedFolderName),
+      );
+      expect(onDisk.existsSync(), isTrue);
+
+      final TrashResult? result = await controller.removeItem(id);
+
+      expect(result?.outcome, TrashOutcome.moved);
+      expect(controller.items, isEmpty);
+      expect(onDisk.existsSync(), isFalse);
+      // 进的是注入的临时废纸篓，不是真的删了。
+      expect(result?.trashPath, isNotNull);
+    });
+
+    test('更新字幕轨按文件名去重', () async {
+      final LibraryController controller = LibraryController();
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+      final String id = item!.id;
+
+      await controller.upsertSubtitleTrack(
+        id,
+        const LibrarySubtitleTrack(
+          fileName: 'video.ja.srt',
+          languageCode: 'ja',
+          isOriginal: true,
+          origin: LibrarySubtitleOrigin.recognized,
+          lineCount: 10,
+        ),
+      );
+      await controller.upsertSubtitleTrack(
+        id,
+        const LibrarySubtitleTrack(
+          fileName: 'video.zh-Hans.srt',
+          languageCode: 'zh-Hans',
+          isOriginal: false,
+          origin: LibrarySubtitleOrigin.translated,
+        ),
+      );
+      await controller.upsertSubtitleTrack(
+        id,
+        const LibrarySubtitleTrack(
+          fileName: 'video.ja.srt',
+          languageCode: 'ja',
+          isOriginal: true,
+          origin: LibrarySubtitleOrigin.recognized,
+          lineCount: 99,
+        ),
+      );
+
+      final LibraryItem? updated = controller.itemById(id);
+      expect(updated!.subtitles, hasLength(2));
+      expect(
+        updated.subtitles
+            .firstWhere((LibrarySubtitleTrack t) => t.fileName == 'video.ja.srt')
+            .lineCount,
+        99,
+      );
+    });
+
+    test('字幕轨更新会持久化到磁盘', () async {
+      final LibraryController controller = LibraryController();
+      final String path = p.join(root.path, '库.vlib');
+      await controller.create(path);
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+      await controller.upsertSubtitleTrack(
+        item!.id,
+        const LibrarySubtitleTrack(
+          fileName: 'video.ko.srt',
+          languageCode: 'ko',
+          isOriginal: true,
+          origin: LibrarySubtitleOrigin.recognized,
+          lineCount: 42,
+        ),
+      );
+
+      final MediaLibrary reopened = await const MediaLibraryStore().open(path);
+
+      expect(reopened.items.first.subtitles.single.languageCode, 'ko');
+      expect(reopened.items.first.subtitles.single.lineCount, 42);
+    });
+
+    test('重新定位媒体会更新引用，但保留用户改过的标题', () async {
+      final LibraryController controller = LibraryController();
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo('/tmp/旧路径.mp4');
+
+      await controller.relinkMedia(item!.id, '/tmp/新路径.mp4');
+
+      final LibraryItem? updated = controller.itemById(item.id);
+      expect(updated!.linkedVideo, '/tmp/新路径.mp4');
+      expect(updated.title, '旧路径');
+    });
+
+    test('重新定位缺失媒体时，默认标题会跟着新路径更新', () async {
+      final LibraryController controller = LibraryController();
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo(
+        '/tmp/old.mp4',
+        title: '未命名',
+      );
+
+      await controller.relinkMedia(item!.id, '/tmp/新发现.mp4');
+
+      expect(controller.itemById(item.id)!.title, '新发现');
+    });
+
+    test('播放位置按秒去重，秒内重复写入不落盘', () async {
+      final LibraryController controller = LibraryController();
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+
+      await controller.setPlaybackPosition(item!.id, const Duration(seconds: 5));
+      await controller.setPlaybackPosition(item.id,
+          const Duration(seconds: 5, milliseconds: 400));
+
+      expect(controller.itemById(item.id)!.playbackPosition.inSeconds, 5);
+    });
+
+    test('close 回到空闲态', () async {
+      final LibraryController controller = LibraryController();
+      await controller.create(p.join(root.path, '库.vlib'));
+      expect(controller.status, LibraryStatus.ready);
+
+      controller.close();
+
+      expect(controller.status, LibraryStatus.idle);
+      expect(controller.items, isEmpty);
+    });
+
+    test('refresh 能反映外部新增的条目', () async {
+      final LibraryController controller = LibraryController();
+      final String path = p.join(root.path, '库.vlib');
+      await controller.create(path);
+
+      // 模拟另一个进程（例如 Vimpo）往库里写入条目。
+      final Directory foreign = Directory(p.join(path, '外部 [AAAAAAAA]'));
+      await foreign.create(recursive: true);
+      await File(p.join(foreign.path, 'item.json')).writeAsString(
+        '{"id":"AAAAAAAA-0000-0000-0000-000000000000","title":"外部","duration":10}',
+      );
+
+      await controller.refresh();
+
+      expect(controller.items, hasLength(1));
+      expect(controller.items.first.title, '外部');
+    });
+
+    test('coverPathFor 在封面文件存在时返回绝对路径', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo('/tmp/a.mp4');
+
+      final String? cover = await controller.coverPathFor(item!);
+
+      expect(cover, isNotNull);
+      expect(File(cover!).existsSync(), isTrue);
+    });
+  });
+
+  group('backfillCovers', () {
+    test('给缺封面的条目补抽，已有封面的不动', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+
+      // 第一条：加入时就会抽到封面
+      final LibraryItem? withCover = await controller.addVideo(
+        '/tmp/有封面.mp4',
+        title: '有封面',
+      );
+      expect(withCover?.coverFile, 'cover.jpg');
+
+      // 第二条：模拟"导入进来的条目"，明确不带封面
+      final MediaLibrary library = controller.library!;
+      const MediaLibraryStore store = MediaLibraryStore();
+      final LibraryItem bare = LibraryItem(
+        id: LibraryItem.newId('bare'),
+        title: '缺封面',
+        linkedVideo: '/tmp/缺封面.mp4',
+      );
+      await store.saveItem(library, bare);
+      await controller.refresh();
+      expect(controller.itemById(bare.id)?.coverFile, isNull);
+
+      final int filled = await controller.backfillCovers();
+
+      expect(filled, 1);
+      expect(controller.itemById(bare.id)?.coverFile, 'cover.jpg');
+      expect(controller.itemById(withCover!.id)?.coverFile, 'cover.jpg');
+    });
+
+    test('没有媒体路径的条目跳过；未打开资料库返回 0', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      addTearDown(controller.dispose);
+
+      expect(await controller.backfillCovers(), 0);
+
+      await controller.create(p.join(root.path, '库.vlib'));
+      final MediaLibrary library = controller.library!;
+      const MediaLibraryStore store = MediaLibraryStore();
+      final LibraryItem orphan = LibraryItem(
+        id: LibraryItem.newId('orphan'),
+        title: '没有媒体',
+      );
+      await store.saveItem(library, orphan);
+      await controller.refresh();
+
+      expect(await controller.backfillCovers(), 0);
+      expect(controller.itemById(orphan.id)?.coverFile, isNull);
+    });
+
+    test('抽不出来时不计入数量也不写坏数据', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(),
+      );
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo(
+        '/tmp/抽不出.mp4',
+        title: '抽不出',
+      );
+
+      expect(item?.coverFile, isNull);
+      expect(await controller.backfillCovers(), 0);
+      expect(controller.itemById(item!.id)?.coverFile, isNull);
+    });
+  });
+}

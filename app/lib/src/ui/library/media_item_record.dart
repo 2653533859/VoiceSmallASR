@@ -38,11 +38,16 @@ class MediaItemRecord {
     this.targetLanguage,
     this.lineCount = 0,
     this.result,
+    this.itemDirectory,
   });
 
   final String id;
   final String title;
   final String mediaPath;
+
+  /// 条目在资料库里的目录（含 item.json）。只记录媒体路径的条目为 null。
+  /// 打开条目要靠它找回字幕与片段，不能拿 [id]（是 UUID，不是路径）当目录用。
+  final String? itemDirectory;
   final Duration duration;
   final String resolution;
   final SubtitleState subtitleState;
@@ -68,6 +73,7 @@ class MediaItemRecord {
     String? targetLanguage,
     int? lineCount,
     TranscriptionResult? result,
+    String? itemDirectory,
   }) {
     return MediaItemRecord(
       id: id ?? this.id,
@@ -83,6 +89,7 @@ class MediaItemRecord {
       targetLanguage: targetLanguage ?? this.targetLanguage,
       lineCount: lineCount ?? this.lineCount,
       result: result ?? this.result,
+      itemDirectory: itemDirectory ?? this.itemDirectory,
     );
   }
 

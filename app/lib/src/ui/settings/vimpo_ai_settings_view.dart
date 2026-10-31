@@ -69,6 +69,12 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
       model: _modelController.text.trim(),
       targetLanguage: current.targetLanguage,
       glossary: current.glossary,
+      contextWindowSize: current.contextWindowSize,
+      customPrompt: current.customPrompt,
+      reasoningEffort: current.reasoningEffort,
+      maxConcurrency: current.maxConcurrency,
+      customHeaders: current.customHeaders,
+      promptTemplate: current.promptTemplate,
     );
     await _repo.saveTranslationApiSettings(updated);
     if (mounted) {
@@ -100,11 +106,15 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
     final stopwatch = Stopwatch()..start();
     try {
       final uri = Uri.parse(endpoint.endsWith('/') ? '${endpoint}chat/completions' : '$endpoint/chat/completions');
+      // 连通性探测与真实翻译走同一份已保存配置，避免「测试成功但翻译失败」。
+      final String savedHeaders =
+          await _repo.translationSecrets.readCustomHeaders() ?? '';
       final res = await http.post(
         uri,
         headers: <String, String>{
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $key',
+          ...parseTranslationCustomHeaders(savedHeaders),
         },
         body: jsonEncode(<String, dynamic>{
           'model': model.isNotEmpty ? model : 'deepseek-chat',

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/asr/asr_models.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/streaming_transcriber.dart';
@@ -60,9 +61,11 @@ class AsrEngine implements Transcriber, SegmentDecoder {
     // "Please initialize sherpa-onnx first"。
     so.initBindings();
 
+    final AsrModelOption option = asrModelById(cfg.modelId);
     final ModelPaths paths = await models.ensure(
       allowDownload: allowDownload,
       progress: progress,
+      option: option,
     );
 
     final String effectiveProvider = _resolveProvider(cfg.provider);
@@ -70,11 +73,24 @@ class AsrEngine implements Transcriber, SegmentDecoder {
     final so.OfflineRecognizer recognizer = so.OfflineRecognizer(
       so.OfflineRecognizerConfig(
         model: so.OfflineModelConfig(
-          senseVoice: so.OfflineSenseVoiceModelConfig(
-            model: paths.asrModel,
-            language: cfg.senseVoiceLanguage,
-            useInverseTextNormalization: cfg.useItn,
-          ),
+          // 两个家族互斥：选了 whisper 就不要再塞 SenseVoice 的配置，
+          // 否则 sherpa-onnx 会按 SenseVoice 解析这些路径而失败。
+          senseVoice: option.isWhisper
+              ? const so.OfflineSenseVoiceModelConfig()
+              : so.OfflineSenseVoiceModelConfig(
+                  model: paths.asrModel,
+                  language: cfg.senseVoiceLanguage,
+                  useInverseTextNormalization: cfg.useItn,
+                ),
+          whisper: option.isWhisper
+              ? so.OfflineWhisperModelConfig(
+                  encoder: paths.asrModel,
+                  decoder: paths.whisperDecoder ?? '',
+                  language: whisperLanguageFor(cfg.language),
+                  task: 'transcribe',
+                  tailPaddings: -1,
+                )
+              : const so.OfflineWhisperModelConfig(),
           tokens: paths.tokens,
           numThreads: cfg.numThreads,
           provider: effectiveProvider,

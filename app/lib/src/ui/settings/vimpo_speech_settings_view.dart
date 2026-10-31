@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
+import 'package:vsasr_app/src/settings/asr_model_picker.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 class VimpoSpeechSettingsView extends StatefulWidget {
@@ -182,8 +183,6 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
-
           // 分组 2: 识别参数
           _buildGroupHeader('识别与分句参数'),
           _buildSettingsCard(
@@ -255,6 +254,15 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 20),
+          _buildGroupHeader('可选模型矩阵 (Whisper Large-v3 Turbo & SenseVoice)'),
+          AsrModelPicker(
+            controller: widget.controller,
+            onChanged: () {
+              _loadSettings();
+              setState(() {});
+            },
           ),
         ],
       ),
