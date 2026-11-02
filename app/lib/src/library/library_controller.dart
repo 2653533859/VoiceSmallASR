@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:vsasr_app/src/library/clip_exporter.dart';
 import 'package:vsasr_app/src/library/cover_extractor.dart';
 import 'package:vsasr_app/src/library/library_recents.dart';
+import 'package:vsasr_app/src/library/media_duration_probe.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
 import 'package:vsasr_app/src/library/trash.dart';
@@ -26,13 +27,16 @@ class LibraryController extends ChangeNotifier {
     MediaLibraryStore? store,
     CoverExtractor? coverExtractor,
     ClipExporter? clipExporter,
+    MediaDurationProbe? durationProbe,
     this.recentsStore,
   }) : _store = store ?? const MediaLibraryStore(),
        _covers = coverExtractor ?? const NoopCoverExtractor(),
-       _clips = clipExporter ?? const NoopClipExporter();
+       _clips = clipExporter ?? const NoopClipExporter(),
+       _durations = durationProbe ?? const NoopDurationProbe();
   final MediaLibraryStore _store;
   final CoverExtractor _covers;
   final ClipExporter _clips;
+  final MediaDurationProbe _durations;
 
   /// 最近库列表的持久化。为空时不做记录（移动端/测试可不注入）。
   final LibraryRecentsStore? recentsStore;
@@ -97,13 +101,61 @@ class LibraryController extends ChangeNotifier {
         seekTo: seekTo,
       );
       if (cover == null) continue;
-      final LibraryItem updated = item.copyWith(coverFile: cover);
-      await _store.saveItem(current, updated);
-      _replaceItem(updated);
+      final LibraryItem? updated = await _patchItem(
+        current,
+        item,
+        (LibraryItem latest) => latest.copyWith(coverFile: cover),
+      );
+      if (updated == null) continue;
       filled++;
     }
     if (filled > 0) notifyListeners();
     return filled;
+  }
+
+  /// 给时长还是 0 的条目补探一次片长，返回实际补上的数量。
+  ///
+  /// 早期导入的条目从没探测过时长，影视墙卡片一直显示 `00:00`；打开资料库
+  /// 后补跑一次即可自愈。探测不到（没有 ffmpeg、媒体不在）的条目保持原样。
+  Future<int> backfillDurations() async {
+    final MediaLibrary? current = _library;
+    if (current == null) return 0;
+    int filled = 0;
+    for (final LibraryItem item in current.items) {
+      if (item.duration > Duration.zero) continue;
+      final String? media = item.linkedVideo;
+      if (media == null || media.isEmpty) continue;
+      final Duration? duration = await _durations.probe(media);
+      if (duration == null || duration <= Duration.zero) continue;
+      final LibraryItem? updated = await _patchItem(
+        current,
+        item,
+        (LibraryItem latest) => latest.copyWith(duration: duration),
+      );
+      if (updated != null) filled++;
+    }
+    if (filled > 0) notifyListeners();
+    return filled;
+  }
+
+  /// 把一处元数据补进条目：先读回磁盘上的最新副本再合并写回。
+  ///
+  /// 后台识别会绕过控制器直接往 item.json 并字幕轨，用内存里的旧副本整份
+  /// 覆盖会把那些字幕轨抹掉，所以补封面、补时长都要走这里。
+  Future<LibraryItem?> _patchItem(
+    MediaLibrary library,
+    LibraryItem item,
+    LibraryItem Function(LibraryItem latest) patch,
+  ) async {
+    final Directory dir = _store.itemDirectory(library, item);
+    final LibraryItem latest = await _store.readItemAt(dir.path) ?? item;
+    try {
+      final LibraryItem saved = await _store.saveItemAt(dir.path, patch(latest));
+      _replaceItem(saved);
+      return saved;
+    } on Object {
+      return null;
+    }
   }
 
   /// 把某个片段导出成独立视频。
@@ -240,7 +292,7 @@ class LibraryController extends ChangeNotifier {
     }, keepLibraryOnError: true);
   }
 
-  /// 把一个本地视频加入资料库：建目录、抽封面、写 item.json。
+  /// 把一个本地视频加入资料库：建目录、探时长、抽封面、写 item.json。
   ///
   /// 返回写入后的条目；失败返回 null 并通过 [error] 暴露原因。
   Future<LibraryItem?> addVideo(
@@ -262,10 +314,12 @@ class LibraryController extends ChangeNotifier {
       final String id = LibraryItem.newId(
         '$videoPath@${DateTime.now().microsecondsSinceEpoch}',
       );
+      // 时长要写进 item.json，影视墙卡片才不是恒为 00:00；探测不到保持 0。
+      final Duration? probed = duration ?? await _durations.probe(videoPath);
       final LibraryItem draft = LibraryItem(
         id: id,
         title: title ?? LibraryItem.titleFromPath(videoPath),
-        duration: duration ?? Duration.zero,
+        duration: probed ?? Duration.zero,
         createdAt: DateTime.now().toUtc(),
         linkedVideo: videoPath,
         remoteSource: remoteSource,
@@ -275,7 +329,7 @@ class LibraryController extends ChangeNotifier {
       final String? cover = await _covers.extractCover(
         videoPath: videoPath,
         outputDirectory: itemDirectory.path,
-        seekTo: coverSeekTo ?? const Duration(seconds: 10),
+        seekTo: coverSeekTo ?? coverSeekFor(probed),
       );
       final LibraryItem finalItem = cover == null
           ? written

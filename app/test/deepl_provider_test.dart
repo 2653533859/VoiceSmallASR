@@ -107,6 +107,39 @@ void main() {
     );
   });
 
+  test('返回条数与请求不一致时抛出条数不一致错误', () async {
+    final _FakeClient client = _FakeClient(
+      http.Response.bytes(
+        utf8.encode(
+          jsonEncode(<String, Object>{
+            'translations': <Map<String, String>>[
+              <String, String>{'text': '只有一条'},
+            ],
+          }),
+        ),
+        200,
+        headers: <String, String>{
+          'content-type': 'application/json; charset=utf-8',
+        },
+      ),
+    );
+    final DeepLTranslationProvider provider = DeepLTranslationProvider(
+      apiKey: 'key',
+      client: client,
+    );
+
+    await expectLater(
+      provider.translate(<String>['hello', 'world'], to: 'zh'),
+      throwsA(
+        isA<TranslationAlignmentException>().having(
+          (TranslationAlignmentException error) => error.expected,
+          'expected',
+          2,
+        ),
+      ),
+    );
+  });
+
   test('单次请求超过 128 KiB 时按 UTF-8 请求体拆分，并保持结果顺序', () async {
     final _FakeClient client = _FakeClient(
       http.Response.bytes(

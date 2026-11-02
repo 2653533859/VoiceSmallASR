@@ -339,6 +339,32 @@ abstract interface class FrameExtractor {
   });
 }
 
+/// 常见安装位置。打包后的 macOS 应用由 Finder 启动时 PATH 只有
+/// `/usr/bin:/bin:/usr/sbin:/sbin`，Homebrew 的 `/opt/homebrew/bin` 不在里面，
+/// 不主动查这些位置，抽帧会一直「命令找不到」而静默失败。
+const List<String> kCommonFfmpegPaths = <String>[
+  '/opt/homebrew/bin/ffmpeg',
+  '/usr/local/bin/ffmpeg',
+  '/opt/local/bin/ffmpeg',
+  '/usr/bin/ffmpeg',
+];
+
+/// 解析 ffmpeg 可执行文件：显式路径 → 环境变量 → 常见安装位置 → PATH 里的 `ffmpeg`。
+///
+/// [exists] 判断候选路径是否真实存在；测试注入替身，不必真的装 ffmpeg。
+String resolveFfmpegExecutable({
+  String? explicit,
+  String? environment,
+  required bool Function(String path) exists,
+}) {
+  if (explicit != null && explicit.isNotEmpty) return explicit;
+  if (environment != null && environment.isNotEmpty) return environment;
+  for (final String candidate in kCommonFfmpegPaths) {
+    if (exists(candidate)) return candidate;
+  }
+  return 'ffmpeg';
+}
+
 /// 用本机 ffmpeg 抽帧。
 class FfmpegFrameExtractor implements FrameExtractor {
   const FfmpegFrameExtractor({
@@ -400,8 +426,11 @@ class FfmpegFrameExtractor implements FrameExtractor {
     return meta;
   }
 
-  String get _executable =>
-      ffmpegPath ?? Platform.environment['VSASR_FFMPEG_PATH'] ?? 'ffmpeg';
+  String get _executable => resolveFfmpegExecutable(
+        explicit: ffmpegPath,
+        environment: Platform.environment['VSASR_FFMPEG_PATH'],
+        exists: (String path) => File(path).existsSync(),
+      );
 
   /// ffmpeg 在片尾余量不足时可能少输出几帧，以实际存在的文件数为准。
   Future<int> _countExistingFrames(Directory dir, int requested) async {

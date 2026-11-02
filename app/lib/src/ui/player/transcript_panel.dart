@@ -108,7 +108,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
     }
 
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: StudioColors.surface,
         border: Border(
           left: BorderSide(color: StudioColors.border, width: 1),
@@ -121,7 +121,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
           Container(
             height: 42,
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: StudioColors.surfaceElevated,
               border: Border(
                 bottom: BorderSide(color: StudioColors.border, width: 0.8),
@@ -129,13 +129,13 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
             ),
             child: Row(
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.subtitles_outlined,
                   size: 16,
                   color: StudioColors.textSecondary,
                 ),
                 const SizedBox(width: 8),
-                const Text(
+                Text(
                   '字幕文稿',
                   style: TextStyle(
                     fontSize: 13,
@@ -146,7 +146,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
                 const Spacer(),
                 Text(
                   '${segments.length} 段',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     color: StudioColors.textMuted,
                     fontWeight: FontWeight.w500,
@@ -158,7 +158,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
           // 逐字稿内容列表
           Expanded(
             child: segments.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
                       '还没有字幕\n可在上方点击「识别字幕」生成',
                       textAlign: TextAlign.center,
@@ -262,7 +262,7 @@ class _TranscriptRowState extends State<_TranscriptRow> {
                     : Colors.transparent,
                 width: 3,
               ),
-              bottom: const BorderSide(
+              bottom: BorderSide(
                 color: StudioColors.borderSubtle,
                 width: 0.6,
               ),
@@ -277,7 +277,7 @@ class _TranscriptRowState extends State<_TranscriptRow> {
                   Text(
                     '${formatVideoDuration(Duration(milliseconds: (segment.start * 1000).round()))} → '
                     '${formatVideoDuration(Duration(milliseconds: (segment.end * 1000).round()))}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
                       fontFamily: 'monospace',
                       color: StudioColors.textMuted,
@@ -285,25 +285,30 @@ class _TranscriptRowState extends State<_TranscriptRow> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  // 说话人可改成任意长度，不包 Flexible 会把整行顶出 283～320 宽的面板。
                   if (segment.speaker != null &&
                       segment.speaker!.trim().isNotEmpty)
-                    GestureDetector(
-                      onTap: widget.onRenameSpeaker,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: StudioColors.primarySubtle,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          segment.speaker!.trim(),
-                          style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: StudioColors.primary,
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: widget.onRenameSpeaker,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: StudioColors.primarySubtle,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            segment.speaker!.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: StudioColors.primary,
+                            ),
                           ),
                         ),
                       ),
@@ -356,7 +361,7 @@ class _TranscriptRowState extends State<_TranscriptRow> {
                 const SizedBox(height: 3),
                 Text(
                   translation,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w500,
                     color: StudioColors.primary,
@@ -365,7 +370,7 @@ class _TranscriptRowState extends State<_TranscriptRow> {
                 ),
               ] else if (showTranslation && !showOriginal) ...<Widget>[
                 const SizedBox(height: 3),
-                const Text(
+                Text(
                   '暂无译文',
                   style: TextStyle(
                     fontSize: 12,

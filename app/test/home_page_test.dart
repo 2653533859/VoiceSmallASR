@@ -8,16 +8,31 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
+import 'package:vsasr_app/src/download/download_controller.dart';
+import 'package:vsasr_app/src/download/download_models.dart';
+import 'package:vsasr_app/src/download/external_tool_manager.dart';
+import 'package:vsasr_app/src/download/video_downloader.dart';
+import 'package:vsasr_app/src/ui/download/download_page.dart';
+import 'package:vsasr_app/src/ui/library/media_import_dialog.dart';
+import 'package:vsasr_app/src/ui/library/wall_view.dart';
 import 'package:vsasr_app/src/diagnostics/performance_log_store.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/batch_translation_cache.dart';
 import 'package:vsasr_app/src/ui/batch_queue_store.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/library/library_controller.dart';
+import 'package:vsasr_app/src/library/media_library_store.dart';
+import 'package:vsasr_app/src/library/trash.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
@@ -41,6 +56,7 @@ void main() {
     AudioDecoder? decoder,
     AudioDecodeException? decodeFailure,
     String text = '呢几个字都表达唔到',
+    List<Segment>? liveSegments,
   }) {
     if (modelReady) writeFakeModel(workspace.path);
     return TranscribeController(
@@ -53,7 +69,11 @@ void main() {
             required ModelProgress onModelProgress,
           }) async {
             onModelProgress('下载 model.tar.bz2（源 1/3）', 40, 100);
-            return FakeTranscriber(language: config.language, text: text);
+            return FakeTranscriber(
+              language: config.language,
+              text: text,
+              liveSegments: liveSegments ?? const <Segment>[],
+            );
           },
     );
   }
@@ -63,6 +83,7 @@ void main() {
     TranscribeController controller, {
     PickFile? pickFile,
     PickBatchFiles? pickBatchFiles,
+    PickBatchFiles? pickImportFiles,
     PickProjectFile? pickProjectFile,
     PickSubtitleFile? pickSubtitleFile,
     LoadProjectFile? loadProjectFile,
@@ -75,6 +96,8 @@ void main() {
     AppSettingsRepository? settings,
     TranslationProviderFactory? translationProviderFactory,
     VideoPlaybackController? video,
+    DownloadController? download,
+    LibraryController? library,
     bool legacyStudio = true,
   }) async {
     await tester.pumpWidget(
@@ -84,6 +107,7 @@ void main() {
           controller: controller,
           pickFile: pickFile,
           pickBatchFiles: pickBatchFiles,
+          pickImportFiles: pickImportFiles,
           pickProjectFile: pickProjectFile,
           pickSubtitleFile: pickSubtitleFile,
           loadProjectFile: loadProjectFile,
@@ -100,6 +124,8 @@ void main() {
           settings: settings,
           translationProviderFactory: translationProviderFactory,
           video: video,
+          download: download,
+          library: library,
           legacyStudio: legacyStudio,
         ),
       ),
@@ -572,7 +598,8 @@ void main() {
     for (int i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(find.text('恢复的字幕'), findsOneWidget);
+    // 字幕同时出现在监看层与文稿面板，这里只要求至少可见一处。
+    expect(find.text('恢复的字幕'), findsWidgets);
     expect(controller.filePath, restoredMediaPath);
     expect(controller.language, 'en');
     expect(find.text('已打开项目：demo.vsasr.json'), findsOneWidget);
@@ -675,7 +702,8 @@ void main() {
 
     expect(controller.filePath, recoveryMediaPath);
     expect(controller.language, 'en');
-    expect(find.text('恢复快照字幕'), findsOneWidget);
+    // 字幕同时出现在监看层与文稿面板，这里只要求至少可见一处。
+    expect(find.text('恢复快照字幕'), findsWidgets);
   });
 
   testWidgets('异常退出后可以恢复批量任务队列', (WidgetTester tester) async {
@@ -792,7 +820,8 @@ void main() {
       await tester.pump();
     }
 
-    expect(find.text('SAF 字节字幕'), findsOneWidget);
+    // 字幕同时出现在监看层与文稿面板，这里只要求至少可见一处。
+    expect(find.text('SAF 字节字幕'), findsWidgets);
     expect(controller.filePath, safMediaPath);
   });
 
@@ -1019,6 +1048,619 @@ void main() {
     expect(controller.result?.segments.single.language, 'yue');
     expect(find.text('粤语'), findsWidgets); // 下拉里选中的 + 分段行里的语言标签
   });
+
+  testWidgets('影视墙播放器手动识别：字幕轨写进资料库条目，下次打开不用重识别', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 预先造好一个没有字幕的条目（早期导入、或自动识别没跑完的情形）。
+    final Directory libraryDir = Directory(p.join(workspace.path, '影视库.vimpo'));
+    final String video = p.join(workspace.path, '手动识别.mp4');
+    File(video).writeAsBytesSync(List<int>.filled(32, 0));
+    final Directory itemDir =
+        Directory(p.join(libraryDir.path, '手动识别.mp4 [MANUAL01]'));
+    await tester.runAsync(() async {
+      await const MediaLibraryStore().create(libraryDir.path, title: '影视库');
+      await const MediaLibraryStore().saveItemAt(
+        itemDir.path,
+        LibraryItem(id: 'manual-item', title: '手动识别.mp4', linkedVideo: video),
+      );
+    });
+    final AppSettingsRepository settings = AppSettingsRepository(
+      preferences: _MemoryPreferenceStore(),
+      secrets: TranslationSecrets(store: _FakeSecretStore()),
+    );
+    await settings.saveLibraryPath(libraryDir.path);
+
+    final TranscribeController controller = build(
+      // 手动识别走后台流式转写：结果来自 live 会话段流（isFinal 段），
+      // 不是 transcribe() 的返回值。
+      liveSegments: <Segment>[
+        Segment(
+          text: '呢几个字都表达唔到',
+          start: 0.0,
+          end: 1.0,
+          language: 'auto',
+          index: 0,
+        ),
+      ],
+    );
+    addTearDown(controller.shutdown);
+    await show(tester, controller, legacyStudio: false, settings: settings);
+
+    Future<void> pumpUntil(bool Function() ready, {int rounds = 600}) async {
+      for (int i = 0; i < rounds && !ready(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+    }
+
+    // 影视墙扫描是真实 IO，等卡片出现；此时卡片标着「还没有字幕」。
+    await pumpUntil(() => find.text('手动识别.mp4').evaluate().isNotEmpty);
+    expect(find.text('手动识别.mp4'), findsWidgets);
+    expect(find.text('还没有字幕'), findsOneWidget);
+
+    // 点卡片进播放器，再点「开始识别字幕」。
+    await tester.tap(find.text('手动识别.mp4').first);
+    await pumpUntil(() => find.text('开始识别字幕').evaluate().isNotEmpty);
+    expect(find.text('开始识别字幕'), findsOneWidget);
+    await tester.tap(find.text('开始识别字幕'));
+    await tester.pump();
+    // 手动识别走后台通道：主控制器不进入忙碌态，播放与切换影片都不受影响；
+    // 播放器用自己的状态文案提示识别中。
+    expect(controller.busy, isFalse, reason: '播放器手动识别不该占用主控制器');
+    expect(find.textContaining('后台识别中'), findsWidgets);
+
+    // 识别与写库都是真实 IO：等 item.json 并进字幕轨、srt 落盘。
+    final File itemFile = File(p.join(itemDir.path, 'item.json'));
+    final File srtFile = File(p.join(itemDir.path, 'video.auto.srt'));
+    bool persisted() {
+      if (!itemFile.existsSync() || !srtFile.existsSync()) return false;
+      try {
+        return LibraryItem.fromJson(
+          jsonDecode(itemFile.readAsStringSync()),
+        ).subtitles.isNotEmpty;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    await pumpUntil(persisted);
+    expect(persisted(), isTrue, reason: '手动识别的字幕要写回资料库条目');
+    final LibraryItem item = LibraryItem.fromJson(
+      jsonDecode(itemFile.readAsStringSync()),
+    );
+    expect(item.subtitles.single.origin, LibrarySubtitleOrigin.recognized);
+    expect(item.subtitles.single.isOriginal, isTrue);
+    expect(item.linkedVideo, video, reason: '写回只并字幕轨，其余字段原样保留');
+    expect(srtFile.readAsStringSync(), contains('呢几个字都表达唔到'));
+
+    // 完成提示与影视墙刷新都在写库之后，再推几轮。
+    await pumpUntil(
+      () => find.textContaining('字幕已写入影视库').evaluate().isNotEmpty,
+      rounds: 100,
+    );
+    expect(find.textContaining('字幕已写入影视库'), findsOneWidget);
+    // 仍停在这个条目：识别结果直接上屏，不用重新打开。
+    await pumpUntil(
+      () => find.textContaining('识别完成：1 段').evaluate().isNotEmpty,
+      rounds: 100,
+    );
+    expect(find.textContaining('识别完成：1 段'), findsWidgets);
+    expect(find.text('呢几个字都表达唔到'), findsWidgets);
+    expect(controller.busy, isFalse);
+    await pumpUntil(
+      () => tester.widgetList(find.byType(LinearProgressIndicator)).isEmpty,
+      rounds: 100,
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('影视墙批量导入：后台自动识别并把字幕轨写进资料库条目', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final Directory libraryDir = Directory(p.join(workspace.path, '影视库.vimpo'));
+    // 建库走真实文件 IO，路径落在临时工作区，不碰用户机器上的默认影视库。
+    await tester.runAsync(
+      () => const MediaLibraryStore().create(libraryDir.path, title: '影视库'),
+    );
+    final AppSettingsRepository settings = AppSettingsRepository(
+      // _FakePreferenceStore 的写操作是 no-op，这里必须用能真正存取的内存存储，
+      // 否则 loadLibraryPath 会回落到用户真实的默认影视库路径。
+      preferences: _MemoryPreferenceStore(),
+      secrets: TranslationSecrets(store: _FakeSecretStore()),
+    );
+    await settings.saveLibraryPath(libraryDir.path);
+
+    final String first = p.join(workspace.path, '第一集.mp4');
+    final String second = p.join(workspace.path, '第二集.mp4');
+    File(first).writeAsBytesSync(List<int>.filled(32, 0));
+    File(second).writeAsBytesSync(List<int>.filled(32, 0));
+
+    final TranscribeController controller = build(
+      // 流式转写的结果来自 live 会话段流（isFinal 段），不是 transcribe() 的返回值。
+      liveSegments: <Segment>[
+        Segment(
+          text: '呢几个字都表达唔到',
+          start: 0.0,
+          end: 1.0,
+          language: 'auto',
+          index: 0,
+        ),
+      ],
+    );
+    addTearDown(controller.shutdown);
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: settings,
+      pickImportFiles: () async => <String>[first, second],
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('选择音频/视频'));
+    await tester.pump();
+
+    // 导入流水线含真实文件 IO 与后台识别，交给真实事件循环推进；
+    // 两个条目目录都出现「item.json + srt」即视为完成。
+    bool itemsReady() {
+      final List<Directory> items = libraryDir
+          .listSync()
+          .whereType<Directory>()
+          .toList();
+      if (items.length < 2) return false;
+      int ready = 0;
+      for (final Directory item in items) {
+        final File itemFile = File(p.join(item.path, 'item.json'));
+        if (!itemFile.existsSync()) continue;
+        // srt 文件先写、字幕轨后并进 item.json；只看到文件会踩在两者之间的窗口上。
+        bool hasTrack = false;
+        try {
+          final Map<String, dynamic> data =
+              jsonDecode(itemFile.readAsStringSync()) as Map<String, dynamic>;
+          hasTrack =
+              (data['subtitles'] as List<dynamic>? ?? const <dynamic>[]).isNotEmpty;
+        } catch (_) {}
+        final bool hasSrt = item
+            .listSync()
+            .whereType<File>()
+            .any((File file) => file.path.endsWith('.srt'));
+        if (hasTrack && hasSrt) ready++;
+      }
+      return ready >= 2;
+    }
+
+    // 流水线里的文件 IO 需要真实事件循环（runAsync），而挂在 fake async
+    // 队列上的后续续体要靠 pump 冲掉；两者交替推进。
+    for (int i = 0; i < 600 && !itemsReady(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    expect(itemsReady(), isTrue, reason: '批量导入应在后台完成识别并写出字幕');
+
+    // 字幕内容与资料库字幕轨都对得上（替身识别语言是 auto，只写原文轨）。
+    final Directory firstItem = libraryDir
+        .listSync()
+        .whereType<Directory>()
+        .firstWhere((Directory dir) => dir.path.contains('第一集'));
+    final LibraryItem item = LibraryItem.fromJson(
+      jsonDecode(File(p.join(firstItem.path, 'item.json')).readAsStringSync()),
+    );
+    expect(item.subtitles, hasLength(1));
+    expect(item.subtitles.single.origin, LibrarySubtitleOrigin.recognized);
+    expect(item.subtitles.single.languageCode, 'auto');
+    expect(
+      File(p.join(firstItem.path, 'video.auto.srt')).readAsStringSync(),
+      contains('呢几个字都表达唔到'),
+    );
+
+    // 最后一次 _scanLibrary 是真实 IO，卡片上的不定量进度条要等它刷完才消失；
+    // 不等到就 pumpAndSettle，不定量进度条会让它永远停不下来。
+    bool wallSettled() =>
+        tester.widgetList(find.byType(LinearProgressIndicator)).isEmpty;
+    for (int i = 0; i < 100 && !wallSettled(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    expect(wallSettled(), isTrue, reason: '识别完成后卡片不应残留进度条');
+
+    await tester.pumpAndSettle();
+    // 影视墙刷新后能看到两部新影片。
+    expect(find.textContaining('第一集'), findsWidgets);
+    expect(find.textContaining('第二集'), findsWidgets);
+
+    // 收尾：把完成提示的 SnackBar 队列走完（每条展示 4 秒），避免挂起 Timer。
+    for (int i = 0; i < 6; i++) {
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
+  });
+
+  group('影视墙删除条目', () {
+    late Directory libraryDir;
+    late Directory trashHome;
+    late MediaLibraryStore store;
+    late LibraryController library;
+    late AppSettingsRepository settings;
+
+    setUp(() async {
+      libraryDir = Directory(p.join(workspace.path, '影视库.vimpo'));
+      // 废纸篓指到临时 HOME 下：测试绝不能把目录丢进用户真正的废纸篓。
+      trashHome = Directory(p.join(workspace.path, 'home'))..createSync();
+      store = MediaLibraryStore(
+        trash: TrashService(environment: <String, String>{'HOME': trashHome.path}),
+      );
+      await store.create(libraryDir.path, title: '影视库');
+      final LibraryController seed = LibraryController(store: store);
+      await seed.open(libraryDir.path);
+      await seed.addVideo('/tmp/演示影片.mp4', title: '演示影片');
+      seed.dispose();
+      library = LibraryController(store: store);
+      // 主页面的 open 走真实文件 IO，在 widget 测试的 fake async 里推不动，删除守卫会一直
+      // 看到 loading。先在 set 阶段（真实事件循环）打开好；页面 _syncLibraryController
+      // 发现路径一致会跳过，不会重复打开。
+      await library.open(libraryDir.path);
+      settings = AppSettingsRepository(
+        preferences: _MemoryPreferenceStore(),
+        secrets: TranslationSecrets(store: _FakeSecretStore()),
+      );
+      await settings.saveLibraryPath(libraryDir.path);
+    });
+    tearDown(() => library.dispose());
+
+    /// 打开资料库、删除与重新扫描都是真实文件 IO，要在真实事件循环上多走几轮。
+    Future<void> settleIo(WidgetTester tester) async {
+      for (int i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+    }
+
+    List<Directory> itemDirs() => libraryDir
+        .listSync()
+        .whereType<Directory>()
+        .where((Directory dir) => File(p.join(dir.path, 'item.json')).existsSync())
+        .toList();
+
+    /// 临时废纸篓（macOS `.Trash`、Linux `Trash/files`）里收到的条目。
+    List<File> trashedItems() => trashHome
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((File file) => p.basename(file.path) == 'item.json')
+        .toList();
+
+    /// 右键卡片，点菜单里的「移到废纸篓」，停在确认框上。
+    Future<void> openDeleteDialog(WidgetTester tester) async {
+      await tester.tap(find.text('演示影片'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mediaCardDelete')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('右键「移到废纸篓」：取消不动，确认后条目进临时废纸篓并从墙上消失',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final TranscribeController controller = build();
+      addTearDown(controller.shutdown);
+      await show(
+        tester,
+        controller,
+        legacyStudio: false,
+        settings: settings,
+        library: library,
+      );
+      await settleIo(tester);
+      expect(find.text('演示影片'), findsOneWidget);
+      expect(itemDirs(), hasLength(1));
+
+      // 取消：什么都不删。链接入库的条目要说明原视频不受影响。
+      await openDeleteDialog(tester);
+      expect(find.textContaining('原视频文件不受影响'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cancelDeleteMedia')));
+      await tester.pumpAndSettle();
+      expect(itemDirs(), hasLength(1));
+      expect(find.text('演示影片'), findsOneWidget);
+
+      // 确认：条目目录进注入的临时废纸篓，影视墙刷新后卡片消失。
+      await openDeleteDialog(tester);
+      await tester.tap(find.byKey(const Key('confirmDeleteMedia')));
+      await settleIo(tester);
+      if (!store.trash.supported) {
+        // 没有废纸篓的平台会再问一次是否永久删除。
+        await tester.tap(find.byKey(const Key('confirmDeleteMedia')));
+        await settleIo(tester);
+      }
+      expect(itemDirs(), isEmpty);
+      expect(find.text('演示影片'), findsNothing);
+      if (store.trash.supported) {
+        expect(trashedItems(), hasLength(1));
+        expect(find.textContaining('已移到废纸篓'), findsOneWidget);
+      }
+      // 把 SnackBar 走完，避免测试结束时还挂着 Timer。
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    });
+  });
+
+  group('影视墙粘贴链接', () {
+    late Directory tools;
+    late AppSettingsRepository settings;
+
+    setUp(() async {
+      tools = Directory.systemTemp.createTempSync('vsasr_tools');
+      final Directory libraryDir =
+          Directory(p.join(workspace.path, '影视库.vimpo'));
+      await const MediaLibraryStore().create(libraryDir.path, title: '影视库');
+      settings = AppSettingsRepository(
+        preferences: _MemoryPreferenceStore(),
+        secrets: TranslationSecrets(store: _FakeSecretStore()),
+      );
+      await settings.saveLibraryPath(libraryDir.path);
+    });
+    tearDown(() => tools.deleteSync(recursive: true));
+
+    DownloadController newDownload({required bool hasYtDlp}) =>
+        DownloadController(
+          tools: ExternalToolManager(
+            runner: _PathToolRunner(hasYtDlp: hasYtDlp),
+            toolsDirectory: tools,
+          ),
+          downloaderBuilder: (String executable) => const _FailingDownloader(),
+          outputRoot: tools,
+        );
+
+    /// 在影视墙顶部的链接框里粘贴并回车；工具探测与下载页里都有真实文件 IO，
+    /// 要在真实事件循环上多走几轮。
+    Future<void> pasteLink(WidgetTester tester, String url) async {
+      final Finder field = find
+          .descendant(of: find.byType(WallView), matching: find.byType(TextField))
+          .first;
+      await tester.enterText(field, url);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      for (int i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
+    }
+
+    /// 把 SnackBar（每条 4 秒）走完，避免测试结束时还挂着 Timer。
+    Future<void> drainSnackBars(WidgetTester tester) async {
+      for (int i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    /// 从平台通道回灌 desktop_drop 的消息，模拟系统把文件拖到影视墙上。
+    Future<void> sendDrop(WidgetTester tester, String method, Object? args) {
+      return tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'desktop_drop',
+        const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
+        (_) {},
+      );
+    }
+
+    /// 影视库里已登记的条目目录（有 item.json 的那些）。
+    List<Directory> itemDirs() => Directory(p.join(workspace.path, '影视库.vimpo'))
+        .listSync()
+        .whereType<Directory>()
+        .where((Directory dir) => File(p.join(dir.path, 'item.json')).existsSync())
+        .toList();
+
+    testWidgets('没有 yt-dlp：切到下载页并说明原因，不入队', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final DownloadController download = newDownload(hasYtDlp: false);
+      addTearDown(download.dispose);
+      final TranscribeController controller = build();
+      addTearDown(controller.shutdown);
+      await show(
+        tester,
+        controller,
+        legacyStudio: false,
+        settings: settings,
+        download: download,
+      );
+      await tester.pumpAndSettle();
+
+      await pasteLink(tester, 'https://www.bilibili.com/video/BV1xx');
+
+      expect(find.byType(DownloadPage), findsOneWidget);
+      expect(find.textContaining('未找到 yt-dlp'), findsWidgets);
+      expect(download.tasks, isEmpty);
+      await drainSnackBars(tester);
+    });
+
+    testWidgets('有 yt-dlp：加入下载队列并切到下载页', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final DownloadController download = newDownload(hasYtDlp: true);
+      addTearDown(download.dispose);
+      final TranscribeController controller = build();
+      addTearDown(controller.shutdown);
+      await show(
+        tester,
+        controller,
+        legacyStudio: false,
+        settings: settings,
+        download: download,
+      );
+      await tester.pumpAndSettle();
+
+      await pasteLink(tester, 'https://www.bilibili.com/video/BV1xx');
+
+      expect(find.byType(DownloadPage), findsOneWidget);
+      expect(download.tasks.single.url, 'https://www.bilibili.com/video/BV1xx');
+      expect(find.textContaining('已加入下载队列'), findsOneWidget);
+      await drainSnackBars(tester);
+    });
+
+    testWidgets('拖放：全是不支持的文件时只提示忽略，影视库不新增条目', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final TranscribeController controller = build();
+      addTearDown(controller.shutdown);
+      await show(tester, controller, legacyStudio: false, settings: settings);
+      await tester.pumpAndSettle();
+
+      final Offset center = tester.getCenter(find.byType(DropTarget));
+      await sendDrop(tester, 'entered', <double>[center.dx, center.dy]);
+      await tester.pump();
+      await sendDrop(
+        tester,
+        'performOperation',
+        <String>['/tmp/notes.txt', '/tmp/readme.pdf'],
+      );
+      await tester.pump();
+
+      expect(find.text('已忽略 2 个不支持的文件，只导入音频和视频'), findsOneWidget);
+      expect(find.byType(MediaImportDialog), findsNothing);
+      expect(itemDirs(), isEmpty);
+      await drainSnackBars(tester);
+    });
+
+    testWidgets('拖放：音视频入库并后台识别，夹带的其他文件只计数提示', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final String first = p.join(workspace.path, '拖入一.mp4');
+      final String second = p.join(workspace.path, '拖入二.mp4');
+      File(first).writeAsBytesSync(List<int>.filled(32, 0));
+      File(second).writeAsBytesSync(List<int>.filled(32, 0));
+
+      final TranscribeController controller = build(
+        liveSegments: <Segment>[
+          Segment(
+            text: '拖进来嘅字幕',
+            start: 0.0,
+            end: 1.0,
+            language: 'auto',
+            index: 0,
+          ),
+        ],
+      );
+      addTearDown(controller.shutdown);
+      await show(
+        tester,
+        controller,
+        legacyStudio: false,
+        settings: settings,
+        // 注入了选文件回调就不弹导入方式对话框，按默认策略直接入库。
+        pickImportFiles: () async => const <String>[],
+      );
+      await tester.pumpAndSettle();
+
+      final Offset center = tester.getCenter(find.byType(DropTarget));
+      await sendDrop(tester, 'entered', <double>[center.dx, center.dy]);
+      await tester.pump();
+      await sendDrop(tester, 'performOperation', <String>[first, '/tmp/notes.txt', second]);
+      await tester.pump();
+      expect(find.text('已忽略 1 个不支持的文件，只导入音频和视频'), findsOneWidget);
+
+      // 两部影片走后台识别，等两个条目都有「item.json + 字幕轨 + srt」才算完成，
+      // 否则测试结束时后台任务还挂着。
+      bool itemsReady() {
+        int ready = 0;
+        for (final Directory item in itemDirs()) {
+          bool hasTrack = false;
+          try {
+            final Map<String, dynamic> data =
+                jsonDecode(File(p.join(item.path, 'item.json')).readAsStringSync())
+                    as Map<String, dynamic>;
+            hasTrack =
+                (data['subtitles'] as List<dynamic>? ?? const <dynamic>[]).isNotEmpty;
+          } catch (_) {}
+          final bool hasSrt = item
+              .listSync()
+              .whereType<File>()
+              .any((File file) => file.path.endsWith('.srt'));
+          if (hasTrack && hasSrt) ready++;
+        }
+        return ready >= 2;
+      }
+
+      for (int i = 0; i < 600 && !itemsReady(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(itemsReady(), isTrue, reason: '拖入的两部影片应在后台完成识别并写出字幕');
+      final List<String> names =
+          itemDirs().map((Directory dir) => p.basename(dir.path)).toList();
+      expect(names.where((String name) => name.contains('拖入一')), hasLength(1));
+      expect(names.where((String name) => name.contains('拖入二')), hasLength(1));
+      expect(names.any((String name) => name.contains('notes')), isFalse);
+
+      // 最后一次 _scanLibrary 是真实 IO，卡片上的不定量进度条要等它刷完才消失，
+      // 否则 pumpAndSettle 永远停不下来。
+      bool wallSettled() =>
+          tester.widgetList(find.byType(LinearProgressIndicator)).isEmpty;
+      for (int i = 0; i < 100 && !wallSettled(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(wallSettled(), isTrue, reason: '识别完成后卡片不应残留进度条');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('拖入一'), findsWidgets);
+      expect(find.textContaining('拖入二'), findsWidgets);
+
+      // 忽略提示、导入提示与完成提示排成 SnackBar 队列（每条 4 秒），全部走完再结束。
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+    });
+  });
+}
+
+/// 工具探测替身：只决定 PATH 里有没有 yt-dlp，其他一律找不到。
+class _PathToolRunner implements ToolProcessRunner {
+  const _PathToolRunner({required this.hasYtDlp});
+
+  final bool hasYtDlp;
+
+  @override
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async => hasYtDlp && path == 'yt-dlp' ? 'yt-dlp 2026.01.01' : null;
+}
+
+/// 不真的下载：队列拿到任务就报失败，用例只看入队与导航。
+class _FailingDownloader implements VideoDownloader {
+  const _FailingDownloader();
+
+  @override
+  Future<DownloadResult> download({
+    required String url,
+    required DownloadOptions options,
+    required String outputDirectory,
+    void Function(DownloadProgressState state)? onProgress,
+    bool Function()? isCancelled,
+  }) async => throw const DownloadException('测试环境不下载');
 }
 
 class _FakeTranslationProvider implements TranslationProvider {
@@ -1165,6 +1807,37 @@ class _FakeAutosaveStore implements ProjectAutosaveStore {
     project = null;
     clears++;
   }
+}
+
+/// 带真实读写的内存偏好存储：自动导入用例必须真正存住影视库路径。
+class _MemoryPreferenceStore implements PreferenceStore {
+  final Map<String, Object?> _values = <String, Object?>{};
+
+  @override
+  Future<String?> readString(String key) async => _values[key] as String?;
+
+  @override
+  Future<bool?> readBool(String key) async => _values[key] as bool?;
+
+  @override
+  Future<int?> readInt(String key) async => _values[key] as int?;
+
+  @override
+  Future<double?> readDouble(String key) async => _values[key] as double?;
+
+  @override
+  Future<void> writeString(String key, String value) async =>
+      _values[key] = value;
+
+  @override
+  Future<void> writeBool(String key, bool value) async => _values[key] = value;
+
+  @override
+  Future<void> writeInt(String key, int value) async => _values[key] = value;
+
+  @override
+  Future<void> writeDouble(String key, double value) async =>
+      _values[key] = value;
 }
 
 class _FakePreferenceStore implements PreferenceStore {

@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class VimpoTranslateSettingsView extends StatefulWidget {
   const VimpoTranslateSettingsView({
@@ -24,6 +25,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
   int _contextWindowSize = 15;
   TranslationReasoningEffort _reasoningEffort = TranslationReasoningEffort.off;
   int _maxConcurrency = kDefaultTranslationConcurrency;
+  bool _autoGlossary = true;
 
   static const String _defaultPrompt =
       '你是一位精通口语与影视文化的专业字幕翻译家。请将以下台词翻译为符合语境、地道自然的中文，保留情绪、口吻与角色性格，严禁直译生搬硬套。';
@@ -57,6 +59,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
 
   Future<void> _loadSettings() async {
     final settings = await _repo.loadTranslationApiSettings();
+    final bool autoGlossary = await _repo.loadAutoGlossary();
     if (!mounted) return;
     setState(() {
       _targetLanguage = settings.targetLanguage.isNotEmpty ? settings.targetLanguage : 'zh-Hans';
@@ -64,6 +67,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
       _enableContext = settings.contextWindowSize > 0;
       _reasoningEffort = settings.reasoningEffort;
       _maxConcurrency = settings.maxConcurrency;
+      _autoGlossary = autoGlossary;
       _headersController.text = settings.customHeaders;
       _templateController.text = settings.promptTemplate;
       if (settings.customPrompt.isNotEmpty) {
@@ -109,6 +113,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
       }
       return;
     }
+    await _repo.saveAutoGlossary(_autoGlossary);
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -138,23 +143,23 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: const Color(0xFF141210),
+      color: StudioColors.background,
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
         children: <Widget>[
-          const Text(
+          Text(
             '翻译',
             style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,
-              color: Color(0xFFEDEDED),
+              color: StudioColors.textPrimary,
               letterSpacing: -0.4,
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             '对齐 Vimpo 智能断句与全篇上下文机制，借助提示词让大模型理解剧情脉络，大幅消除口语翻译的代词混淆与错位。',
-            style: TextStyle(fontSize: 12.5, color: Color(0xFF8A827A)),
+            style: TextStyle(fontSize: 12.5, color: StudioColors.warmTextQuaternary),
           ),
           const SizedBox(height: 24),
 
@@ -164,13 +169,13 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('翻译目标语言', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('翻译目标语言', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   DropdownButton<String>(
                     value: _targetLanguage,
-                    dropdownColor: const Color(0xFF211D1A),
+                    dropdownColor: StudioColors.chromeCard,
                     underline: const SizedBox.shrink(),
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFD4CDC5)),
+                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: const <Map<String, String>>[
                       <String, String>{'code': 'zh-CN', 'label': '简体中文 (zh-CN)'},
                       <String, String>{'code': 'zh-Hans', 'label': '简体中文 (zh-Hans)'},
@@ -188,15 +193,15 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               Material(
                 color: Colors.transparent,
                 child: SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('联系上下全文翻译 (Full-Context)', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
-                  subtitle: const Text('翻译当前字幕批次时自动注入前后台词，大幅提升代词（你/他/她）与前后呼应的连贯性', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+                  title: Text('联系上下全文翻译 (Full-Context)', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
+                  subtitle: Text('翻译当前字幕批次时自动注入前后台词，大幅提升代词（你/他/她）与前后呼应的连贯性', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
                   value: _enableContext,
-                  activeTrackColor: const Color(0xFFD97706),
+                  activeTrackColor: StudioColors.primary,
                   onChanged: (bool val) {
                     setState(() => _enableContext = val);
                     _saveSettings();
@@ -207,9 +212,9 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 const SizedBox(height: 8),
                 Row(
                   children: <Widget>[
-                    const Text('上下文参考窗口', style: TextStyle(fontSize: 12, color: Color(0xFF9E968F))),
+                    Text('上下文参考窗口', style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary)),
                     const Spacer(),
-                    Text('前后各 $_contextWindowSize 句', style: const TextStyle(fontSize: 12, color: Color(0xFFD97706), fontWeight: FontWeight.w600)),
+                    Text('前后各 $_contextWindowSize 句', style: TextStyle(fontSize: 12, color: StudioColors.primary, fontWeight: FontWeight.w600)),
                   ],
                 ),
                 Slider(
@@ -217,23 +222,23 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   min: 5,
                   max: 30,
                   divisions: 5,
-                  activeColor: const Color(0xFFD97706),
+                  activeColor: StudioColors.primary,
                   onChanged: (double v) =>
                       setState(() => _contextWindowSize = v.toInt()),
                   // 拖动过程频繁写安全存储很慢，松手才落盘。
                   onChangeEnd: (_) => _saveSettings(),
                 ),
               ],
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               Row(
                 children: <Widget>[
-                  const Text('思考强度', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('思考强度', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   DropdownButton<TranslationReasoningEffort>(
                     value: _reasoningEffort,
-                    dropdownColor: const Color(0xFF211D1A),
+                    dropdownColor: StudioColors.chromeCard,
                     underline: const SizedBox.shrink(),
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFD4CDC5)),
+                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: TranslationReasoningEffort.values
                         .map((e) => DropdownMenuItem<TranslationReasoningEffort>(
                               value: e,
@@ -249,13 +254,13 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   ),
                 ],
               ),
-              const Text('仅对支持 reasoning_effort 的模型生效，默认关闭。', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+              Text('仅对支持 reasoning_effort 的模型生效，默认关闭。', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
               const SizedBox(height: 8),
               Row(
                 children: <Widget>[
-                  const Text('最高并发数', style: TextStyle(fontSize: 12, color: Color(0xFF9E968F))),
+                  Text('最高并发数', style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary)),
                   const Spacer(),
-                  Text('$_maxConcurrency 个并发请求', style: const TextStyle(fontSize: 12, color: Color(0xFFD97706), fontWeight: FontWeight.w600)),
+                  Text('$_maxConcurrency 个并发请求', style: TextStyle(fontSize: 12, color: StudioColors.primary, fontWeight: FontWeight.w600)),
                 ],
               ),
               Slider(
@@ -263,12 +268,12 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 min: 1,
                 max: 8,
                 divisions: 7,
-                activeColor: const Color(0xFFD97706),
+                activeColor: StudioColors.primary,
                 onChanged: (double v) => setState(() => _maxConcurrency = v.round()),
                 // 拖动过程频繁写安全存储很慢，松手才落盘。
                 onChangeEnd: (_) => _saveSettings(),
               ),
-              const Text('遇到「请求过于频繁」(429) 时调低最高并发数。', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+              Text('遇到「请求过于频繁」(429) 时调低最高并发数。', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
             ],
           ),
           const SizedBox(height: 20),
@@ -279,11 +284,11 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('系统提示词', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFFD4CDC5))),
+                  Text('系统提示词', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: StudioColors.warmTextSecondary)),
                   const Spacer(),
                   TextButton(
                     onPressed: () => setState(() => _promptController.text = _defaultPrompt),
-                    child: const Text('恢复默认 Prompt', style: TextStyle(fontSize: 11, color: Color(0xFFD97706))),
+                    child: Text('恢复默认 Prompt', style: TextStyle(fontSize: 11, color: StudioColors.primary)),
                   ),
                 ],
               ),
@@ -291,11 +296,11 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
               TextField(
                 controller: _promptController,
                 maxLines: 4,
-                style: const TextStyle(fontSize: 12.5, color: Color(0xFFEDEDED), height: 1.4),
+                style: TextStyle(fontSize: 12.5, color: StudioColors.textPrimary, height: 1.4),
                 decoration: InputDecoration(
                   filled: true,
-                  fillColor: const Color(0xFF26211E),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                  fillColor: StudioColors.chromeFill,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: StudioColors.inputBorder)),
                   contentPadding: const EdgeInsets.all(12),
                 ),
               ),
@@ -304,8 +309,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 alignment: Alignment.centerRight,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    foregroundColor: const Color(0xFF141210),
+                    backgroundColor: StudioColors.primary,
+                    foregroundColor: StudioColors.onPrimary,
                     visualDensity: VisualDensity.compact,
                   ),
                   onPressed: _saveSettings,
@@ -313,21 +318,21 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   label: const Text('保存提示词', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
                 ),
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
-              const Text('提示词模板（%@ 代表目标语言）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFFD4CDC5))),
+              Divider(color: StudioColors.chromeFill, height: 20),
+              Text('提示词模板（%@ 代表目标语言）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: StudioColors.warmTextSecondary)),
               const SizedBox(height: 4),
-              const Text('系统提示词留空时才会启用模板；两者都为空则用内置默认提示词。', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+              Text('系统提示词留空时才会启用模板；两者都为空则用内置默认提示词。', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
               const SizedBox(height: 8),
               TextField(
                 controller: _templateController,
                 maxLines: 3,
-                style: const TextStyle(fontSize: 12.5, color: Color(0xFFEDEDED), height: 1.4),
+                style: TextStyle(fontSize: 12.5, color: StudioColors.textPrimary, height: 1.4),
                 decoration: InputDecoration(
                   filled: true,
-                  fillColor: const Color(0xFF26211E),
+                  fillColor: StudioColors.chromeFill,
                   hintText: '例如：请把 %@ 台词翻译得口语自然。',
-                  hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                  hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: StudioColors.inputBorder)),
                   contentPadding: const EdgeInsets.all(12),
                 ),
               ),
@@ -336,8 +341,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 alignment: Alignment.centerRight,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    foregroundColor: const Color(0xFF141210),
+                    backgroundColor: StudioColors.primary,
+                    foregroundColor: StudioColors.onPrimary,
                     visualDensity: VisualDensity.compact,
                   ),
                   onPressed: _saveSettings,
@@ -353,9 +358,9 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
           _buildGroupHeader('固定专有名词术语表 (Glossary)'),
           _buildSettingsCard(
             children: <Widget>[
-              const Text(
+              Text(
                 '锁定人名、术语或特定俚语，强制翻译为指定内容：',
-                style: TextStyle(fontSize: 11.5, color: Color(0xFF7A7269)),
+                style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextFaint),
               ),
               const SizedBox(height: 12),
               Row(
@@ -363,41 +368,41 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   Expanded(
                     child: TextField(
                       controller: _glossaryFromController,
-                      style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+                      style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
                       decoration: InputDecoration(
                         filled: true,
-                        fillColor: const Color(0xFF26211E),
+                        fillColor: StudioColors.chromeFill,
                         hintText: '原词 (如 NTR)',
-                        hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
+                        hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: StudioColors.inputBorder)),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const Text('→', style: TextStyle(color: Color(0xFF7A7269))),
+                  Text('→', style: TextStyle(color: StudioColors.warmTextFaint)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _glossaryToController,
-                      style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+                      style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
                       decoration: InputDecoration(
                         filled: true,
-                        fillColor: const Color(0xFF26211E),
+                        fillColor: StudioColors.chromeFill,
                         hintText: '译词 (如 戴绿帽)',
-                        hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
+                        hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: StudioColors.inputBorder)),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF2E2824),
-                      foregroundColor: const Color(0xFFD97706),
+                      backgroundColor: StudioColors.chromeOutline,
+                      foregroundColor: StudioColors.primary,
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
@@ -413,15 +418,30 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                   runSpacing: 6,
                   children: _glossary.entries.map((entry) {
                     return Chip(
-                      backgroundColor: const Color(0xFF26211E),
-                      side: const BorderSide(color: Color(0xFF38312B), width: 0.8),
-                      label: Text('${entry.key} → ${entry.value}', style: const TextStyle(fontSize: 11, color: Color(0xFFD4CDC5))),
-                      deleteIcon: const Icon(Icons.close, size: 12, color: Color(0xFF8A827A)),
+                      backgroundColor: StudioColors.chromeFill,
+                      side: BorderSide(color: StudioColors.inputBorder, width: 0.8),
+                      label: Text('${entry.key} → ${entry.value}', style: TextStyle(fontSize: 11, color: StudioColors.warmTextSecondary)),
+                      deleteIcon: Icon(Icons.close, size: 12, color: StudioColors.warmTextQuaternary),
                       onDeleted: () => _removeGlossaryTerm(entry.key),
                     );
                   }).toList(),
                 ),
               ],
+              Divider(color: StudioColors.chromeFill, height: 20),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('自动学习新术语', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
+                  subtitle: Text('视频翻译完成后，用 AI 从字幕里抽取人名、术语与俚语译法，自动并入上面的术语表，后续视频直接沿用', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
+                  value: _autoGlossary,
+                  activeTrackColor: StudioColors.primary,
+                  onChanged: (bool val) {
+                    setState(() => _autoGlossary = val);
+                    _saveSettings();
+                  },
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 20),
@@ -430,20 +450,20 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
           _buildGroupHeader('高级请求选项'),
           _buildSettingsCard(
             children: <Widget>[
-              const Text('自定义请求头（可选）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFFD4CDC5))),
+              Text('自定义请求头（可选）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: StudioColors.warmTextSecondary)),
               const SizedBox(height: 4),
-              const Text('每行一条「名称: 值」，例如 X-Org: team。同名会覆盖默认认证头；内容随 API Key 一起存入安全存储。', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+              Text('每行一条「名称: 值」，例如 X-Org: team。同名会覆盖默认认证头；内容随 API Key 一起存入安全存储。', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
               const SizedBox(height: 8),
               TextField(
                 controller: _headersController,
                 maxLines: 3,
-                style: const TextStyle(fontSize: 12.5, color: Color(0xFFEDEDED), height: 1.4),
+                style: TextStyle(fontSize: 12.5, color: StudioColors.textPrimary, height: 1.4),
                 decoration: InputDecoration(
                   filled: true,
-                  fillColor: const Color(0xFF26211E),
+                  fillColor: StudioColors.chromeFill,
                   hintText: 'X-Org: team',
-                  hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF6B635B)),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF38312B))),
+                  hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: StudioColors.inputBorder)),
                   contentPadding: const EdgeInsets.all(12),
                 ),
               ),
@@ -452,8 +472,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 alignment: Alignment.centerRight,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    foregroundColor: const Color(0xFF141210),
+                    backgroundColor: StudioColors.primary,
+                    foregroundColor: StudioColors.onPrimary,
                     visualDensity: VisualDensity.compact,
                   ),
                   onPressed: _saveSettings,
@@ -469,8 +489,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFD97706),
-                foregroundColor: const Color(0xFF141210),
+                backgroundColor: StudioColors.primary,
+                foregroundColor: StudioColors.onPrimary,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
               ),
               icon: const Icon(Icons.check_rounded, size: 16),
@@ -488,7 +508,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
       padding: const EdgeInsets.only(bottom: 8, left: 4),
       child: Text(
         title,
-        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF8A827A), letterSpacing: 0.3),
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StudioColors.warmTextQuaternary, letterSpacing: 0.3),
       ),
     );
   }
@@ -496,9 +516,9 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
   Widget _buildSettingsCard({required List<Widget> children}) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1C1917),
+        color: StudioColors.surface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFF26211E), width: 0.8),
+        border: Border.all(color: StudioColors.chromeFill, width: 0.8),
       ),
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),

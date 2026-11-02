@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
@@ -41,6 +42,11 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onTap,
+        // 桌面右键、触屏长按都弹同一份菜单（移到废纸篓等）。
+        onSecondaryTapDown: (TapDownDetails details) =>
+            _showContextMenu(context, details.globalPosition),
+        onLongPressStart: (LongPressStartDetails details) =>
+            _showContextMenu(context, details.globalPosition),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -77,7 +83,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                           value: item.progress > 0 ? item.progress : null,
                           minHeight: 3.5,
                           backgroundColor: Colors.black38,
-                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFFD97706)),
+                          valueColor: AlwaysStoppedAnimation<Color>(StudioColors.primary),
                         ),
                       ),
                     ],
@@ -88,37 +94,34 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
               ),
             ),
             const SizedBox(height: 7),
-            // 元数据行：左侧 🔗 [日] [中] 标牌，右侧时长 (对齐 Vimpo 卡片行)
+            // 元数据行：左侧 🔗 语言标牌（原声 / 译文），右侧行数与时长 (对齐 Vimpo 卡片行)
             Row(
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.link_rounded,
                   size: 13,
-                  color: Color(0xFF7A7269),
+                  color: StudioColors.warmTextFaint,
                 ),
                 _buildSubtitlePill(item),
-                const SizedBox(width: 4),
-                _buildLangBadge('日'),
-                const SizedBox(width: 3),
-                _buildLangBadge('中'),
+                ..._buildLangBadges(item),
                 const Spacer(),
                 if (item.lineCount > 0) ...<Widget>[
                   Text(
                     '${item.lineCount} 行',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
-                      color: Color(0xFF7A7269),
+                      color: StudioColors.warmTextFaint,
                     ),
                   ),
                   const SizedBox(width: 6),
                 ],
                 Text(
                   item.formattedDuration,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11.5,
                     fontFamily: 'monospace',
                     fontWeight: FontWeight.w500,
-                    color: Color(0xFF9E968F),
+                    color: StudioColors.warmTextTertiary,
                   ),
                 ),
               ],
@@ -129,10 +132,10 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
               item.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFFEDEDED),
+                color: StudioColors.textPrimary,
                 letterSpacing: -0.1,
               ),
             ),
@@ -140,6 +143,36 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
         ),
       ),
     );
+  }
+
+  /// 卡片的右键 / 长按菜单：只列出外层接了回调的操作（当前只有「移到废纸篓」），
+  /// 一个都没接时不弹空菜单。确认与真正的删除都在外层做，卡片只转发点击。
+  Future<void> _showContextMenu(BuildContext context, Offset position) async {
+    final List<PopupMenuEntry<VoidCallback>> entries = <PopupMenuEntry<VoidCallback>>[
+      if (widget.onDelete != null)
+        PopupMenuItem<VoidCallback>(
+          key: const Key('mediaCardDelete'),
+          value: widget.onDelete,
+          height: 36,
+          child: Text(
+            '移到废纸篓',
+            style: TextStyle(fontSize: 12.5, color: StudioColors.error),
+          ),
+        ),
+    ];
+    if (entries.isEmpty) return;
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final VoidCallback? action = await showMenu<VoidCallback>(
+      context: context,
+      color: StudioColors.chromeCard,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(position.dx, position.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: entries,
+    );
+    action?.call();
   }
 
   Widget _buildBadge(String text) {
@@ -192,14 +225,14 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
       decoration: BoxDecoration(
-        color: const Color(0xFF26211E),
+        color: StudioColors.chromeFill,
         borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: const Color(0xFF38312B), width: 0.8),
+        border: Border.all(color: StudioColors.inputBorder, width: 0.8),
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: Color(0xFFD97706),
+        style: TextStyle(
+          color: StudioColors.primary,
           fontSize: 9.5,
           fontWeight: FontWeight.w600,
         ),
@@ -211,19 +244,50 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1B18),
+        color: StudioColors.surfaceSubtle,
         borderRadius: BorderRadius.circular(2),
-        border: Border.all(color: const Color(0xFF4A423A), width: 0.8),
+        border: Border.all(color: StudioColors.chromeHairline, width: 0.8),
       ),
       child: Text(
         text,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 9.5,
           fontWeight: FontWeight.w600,
-          color: Color(0xFFB5ACA2),
+          color: StudioColors.warmTextTertiary,
         ),
       ),
     );
+  }
+
+  /// 语言标牌按条目真实数据显示：原声在前、译文在后（之前写死成「日」「中」）。
+  /// 原声仍是「自动检测」或还没有译文时，对应标牌不出现；间距沿用 4 / 3。
+  List<Widget> _buildLangBadges(MediaItemRecord item) {
+    final List<String> labels = <String>[];
+    final String? spoken = _shortLanguageLabel(item.spokenLanguage);
+    if (spoken != null) labels.add(spoken);
+    final String? target = _shortLanguageLabel(item.targetLanguage);
+    if (target != null && target != spoken) labels.add(target);
+    return <Widget>[
+      for (int i = 0; i < labels.length; i++) ...<Widget>[
+        SizedBox(width: i == 0 ? 4 : 3),
+        _buildLangBadge(labels[i]),
+      ],
+    ];
+  }
+
+  /// 语言代码 → 单字标牌：取 [kLanguageLabels] 里「日文」「中文」的首字。
+  /// 'auto'、空与不认识的代码返回 null；译文语言来自翻译设置，可能写成
+  /// 'zh-CN' 或「简体中文」，按主语言前缀与关键字兜底。
+  static String? _shortLanguageLabel(String? code) {
+    final String value = code?.trim().toLowerCase() ?? '';
+    if (value.isEmpty || value == 'auto') return null;
+    final String base = value.replaceAll('_', '-').split('-').first;
+    final String? label = kLanguageLabels[base == 'cmn' ? 'zh' : base];
+    if (label != null) return label.substring(0, 1);
+    for (final String ch in const <String>['中', '日', '英', '粤', '韩']) {
+      if (value.contains(ch)) return ch;
+    }
+    return null;
   }
 
   Widget _buildCover(MediaItemRecord item) {
@@ -235,12 +299,12 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     }
     // 默认深黑灰色占位色块 (对齐 Vimpo SONE-614 无封面样式)
     return Container(
-      color: const Color(0xFF26221E),
-      child: const Center(
+      color: StudioColors.chromeFill,
+      child: Center(
         child: Icon(
           Icons.play_circle_outline_rounded,
           size: 32,
-          color: Color(0xFF4A423A),
+          color: StudioColors.chromeHairline,
         ),
       ),
     );

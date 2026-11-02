@@ -336,7 +336,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                             _searchQuery.isNotEmpty
                                 ? '未找到包含 "$_searchQuery" 的字幕'
                                 : '暂无字幕数据，请先转写或导入字幕',
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: StudioColors.textSecondary,
                               fontSize: 13,
                             ),
@@ -367,6 +367,22 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                     ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 说话人下拉的选项文字：限宽 80 并省略。工具栏里下拉、跟随开关与「共 N 句」
+  /// 都是固定宽，280 宽面板下 120 依然放不下（实测溢出 15）；80 能完整显示
+  /// 「说话人 1」「旁白」这类常见名字，又给搜索框留下 40px 以上。
+  Widget _buildSpeakerOption(String text) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 80),
+      child: Text(
+        text,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 11),
       ),
     );
   }
@@ -402,21 +418,22 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
             ),
           ),
           const SizedBox(width: 8),
-          // 说话人筛选
+          // 说话人筛选。下拉的布局宽度按最宽的选项算，说话人名又可以改成任意长度，
+          // 不限宽会先把左侧搜索框挤成 0 再整行右溢（面板最窄 280），所以选项限宽省略。
           if (speakers.isNotEmpty) ...<Widget>[
             DropdownButton<String?>(
               value: _selectedSpeakerFilter,
-              hint: const Text('全部说话人', style: TextStyle(fontSize: 11)),
+              hint: _buildSpeakerOption('全部说话人'),
               underline: const SizedBox.shrink(),
               items: <DropdownMenuItem<String?>>[
-                const DropdownMenuItem<String?>(
+                DropdownMenuItem<String?>(
                   value: null,
-                  child: Text('全部说话人', style: TextStyle(fontSize: 11)),
+                  child: _buildSpeakerOption('全部说话人'),
                 ),
                 for (final String spk in speakers)
                   DropdownMenuItem<String?>(
                     value: spk,
-                    child: Text(spk, style: const TextStyle(fontSize: 11)),
+                    child: _buildSpeakerOption(spk),
                   ),
               ],
               onChanged: (String? val) {
@@ -466,7 +483,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
           // 统计
           Text(
             '共 $totalCount 句',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               color: StudioColors.textSecondary,
             ),
@@ -568,7 +585,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                       alignment: Alignment.centerLeft,
                       child: Text(
                         timeSpan,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
                           fontFamily: 'monospace',
                           color: StudioColors.textSecondary,
@@ -591,7 +608,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                         ),
                         child: Text(
                           segment.speaker!.trim(),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w500,
                             color: StudioColors.primary,
@@ -652,7 +669,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                       if (widget.segments.length > 1)
                         IconButton(
                           tooltip: '删除此句',
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.delete_outline,
                             size: 16,
                             color: StudioColors.error,
@@ -684,7 +701,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                       padding: const EdgeInsets.symmetric(vertical: 2),
                       child: Text(
                         segment.text,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
                           color: StudioColors.textPrimary,
@@ -734,7 +751,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
                                           strokeWidth: 2,
                                         ),
                                       )
-                                      : const Icon(
+                                      : Icon(
                                         Icons.refresh,
                                         size: 14,
                                         color: StudioColors.primary,
@@ -788,7 +805,7 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
               fillColor: StudioColors.surfaceSubtle,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(4),
-                borderSide: const BorderSide(color: StudioColors.primary),
+                borderSide: BorderSide(color: StudioColors.primary),
               ),
             ),
             onSubmitted: (String val) {
@@ -799,14 +816,14 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
         const SizedBox(width: 4),
         IconButton(
           tooltip: '保存',
-          icon: const Icon(Icons.check, size: 16, color: StudioColors.success),
+          icon: Icon(Icons.check, size: 16, color: StudioColors.success),
           onPressed: () {
             _finishInlineEdit(segment, save: true);
           },
         ),
         IconButton(
           tooltip: '取消',
-          icon: const Icon(Icons.close, size: 16, color: StudioColors.textMuted),
+          icon: Icon(Icons.close, size: 16, color: StudioColors.textMuted),
           onPressed: () => _finishInlineEdit(segment, save: false),
         ),
       ],

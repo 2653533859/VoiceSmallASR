@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
 
@@ -44,6 +47,9 @@ class _FakeLlm implements HighlightLlmClient {
     lastPrompt = prompt;
     return reply;
   }
+
+  @override
+  void close() {}
 }
 
 class _ThrowingLlm implements HighlightLlmClient {
@@ -51,6 +57,9 @@ class _ThrowingLlm implements HighlightLlmClient {
   Future<String> complete(String prompt) async {
     throw StateError('网络不可用');
   }
+
+  @override
+  void close() {}
 }
 
 void main() {
@@ -214,4 +223,126 @@ void main() {
     expect(clip.end, const Duration(seconds: 75));
     expect(clip.label, '开场');
   });
+
+  test('LLM 客户端对接 Base URL：补全 /chat/completions 并带上自定义请求头', () async {
+    final _CaptureClient client = _CaptureClient(
+      '{"choices":[{"message":{"content":"[\\"片段一\\"]"}}]}',
+    );
+    final OpenAiCompatibleHighlightLlm llm = OpenAiCompatibleHighlightLlm(
+      apiKey: 'sk-test',
+      endpoint: 'https://relay.example/v1',
+      model: 'gpt-4o-mini',
+      customHeaders: const <String, String>{'X-Relay': 'on'},
+      client: client,
+    );
+
+    expect(await llm.complete('片段提示词'), '["片段一"]');
+    expect(client.uri, Uri.parse('https://relay.example/v1/chat/completions'));
+    expect(client.headers['X-Relay'], 'on');
+    final Map<String, dynamic> sent =
+        jsonDecode(client.sentBody) as Map<String, dynamic>;
+    expect(sent['model'], 'gpt-4o-mini');
+    expect(sent.containsKey('messages'), isTrue);
+    expect(sent.containsKey('instructions'), isFalse);
+    final List<dynamic> messages = sent['messages'] as List<dynamic>;
+    expect((messages.first as Map<String, dynamic>)['role'], 'system');
+  });
+
+  test('LLM 客户端遇 /responses 端点改发 instructions + input，并解析 output 数组', () async {
+    final _CaptureClient client = _CaptureClient(
+      '{"output":[{"type":"message","content":[{"type":"output_text",'
+      '"text":"[{\\"start\\":1,\\"end\\":20}]"}]}]}',
+    );
+    final OpenAiCompatibleHighlightLlm llm = OpenAiCompatibleHighlightLlm(
+      apiKey: 'sk-test',
+      endpoint: 'https://relay.example/v1/responses',
+      model: 'gpt-5',
+      client: client,
+    );
+
+    expect(await llm.complete('片段提示词'), '[{"start":1,"end":20}]');
+    expect(client.uri, Uri.parse('https://relay.example/v1/responses'));
+    final Map<String, dynamic> sent =
+        jsonDecode(client.sentBody) as Map<String, dynamic>;
+    expect(sent.containsKey('messages'), isFalse);
+    expect(sent['instructions'], contains('JSON 数组'));
+    expect(sent['input'], '片段提示词');
+  });
+
+  test('模型给的时间会吸附到最近的字幕边界', () async {
+    // 10.0 与 60.5 是目标段真正的边界；模型把起止各差了一秒左右。
+    const List<Segment> segments = <Segment>[
+      Segment(text: '开场铺垫', start: 0, end: 5),
+      Segment(text: '这里是最关键的方法', start: 10.0, end: 60.5),
+      Segment(text: '收尾', start: 100, end: 150),
+    ];
+    final _FakeLlm llm = _FakeLlm('[{"start":9.0,"end":61.2,"title":"方法"}]');
+    final HighlightSuggestions suggestions = await HighlightSuggester(
+      llm: LlmHighlightSuggester(client: llm),
+    ).suggest(
+      HighlightRequest(
+        result: _result(segments, 200),
+        duration: const Duration(seconds: 200),
+      ),
+    );
+
+    expect(suggestions.source, 'llm');
+    final HighlightSuggestion item = suggestions.items.single;
+    expect(item.start, const Duration(seconds: 10));
+    expect(item.end, const Duration(milliseconds: 60500));
+  });
+
+  test('超长稿子按字符预算截断并附上说明', () async {
+    final List<Segment> segments = <Segment>[
+      for (int i = 0; i < 400; i++)
+        Segment(
+          text: '第$i段${List<String>.filled(60, '内容').join()}',
+          start: i * 5.0,
+          end: i * 5.0 + 4.0,
+        ),
+    ];
+    final _FakeLlm llm = _FakeLlm('[]');
+    await expectLater(
+      LlmHighlightSuggester(client: llm).suggest(
+        HighlightRequest(
+          result: _result(segments, 2000),
+          duration: const Duration(seconds: 2000),
+        ),
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    expect(llm.calls, 1);
+    expect(llm.lastPrompt, contains('第0段'));
+    expect(llm.lastPrompt, contains('稿子太长'));
+    expect(llm.lastPrompt, isNot(contains('第399段')));
+    expect(
+      llm.lastPrompt!.length,
+      lessThanOrEqualTo(24000 + 600),
+    );
+  });
+}
+
+/// 捕获请求内容的假 http 客户端：返回指定的响应体。
+class _CaptureClient extends http.BaseClient {
+  _CaptureClient(this.body);
+
+  final String body;
+  Uri? uri;
+  Map<String, String> headers = <String, String>{};
+  String sentBody = '';
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    uri = request.url;
+    headers = request.headers;
+    sentBody = await request.finalize().bytesToString();
+    return http.StreamedResponse(
+      Stream<List<int>>.value(utf8.encode(body)),
+      200,
+      // 与真实服务一致声明 charset，否则 http 包按 latin1 解码响应体。
+      headers: <String, String>{
+        'content-type': 'application/json; charset=utf-8',
+      },
+    );
+  }
 }

@@ -126,6 +126,49 @@ void main() {
     });
   });
 
+  group('resolveFfmpegExecutable', () {
+    test('显式路径与环境变量最优先', () {
+      expect(
+        resolveFfmpegExecutable(
+          explicit: '/custom/ffmpeg',
+          environment: '/env/ffmpeg',
+          exists: (String path) => false,
+        ),
+        '/custom/ffmpeg',
+      );
+      expect(
+        resolveFfmpegExecutable(
+          explicit: '',
+          environment: '/env/ffmpeg',
+          exists: (String path) => false,
+        ),
+        '/env/ffmpeg',
+      );
+    });
+
+    test('没有显式配置时按常见安装位置依次查找', () {
+      expect(
+        resolveFfmpegExecutable(
+          exists: (String path) => path == '/opt/homebrew/bin/ffmpeg',
+        ),
+        '/opt/homebrew/bin/ffmpeg',
+      );
+      expect(
+        resolveFfmpegExecutable(
+          exists: (String path) => path == '/usr/local/bin/ffmpeg',
+        ),
+        '/usr/local/bin/ffmpeg',
+      );
+    });
+
+    test('都找不到就退回 PATH 里的 ffmpeg', () {
+      expect(
+        resolveFfmpegExecutable(exists: (String path) => false),
+        'ffmpeg',
+      );
+    });
+  });
+
   group('FrameSetMeta', () {
     final FrameSetMeta meta = FrameSetMeta(
       frameCount: 3,
@@ -559,11 +602,7 @@ void main() {
 String? _findFfmpeg() {
   final String? configured = Platform.environment['VSASR_FFMPEG_PATH'];
   if (configured != null && configured.isNotEmpty) return configured;
-  for (final String candidate in <String>[
-    '/opt/homebrew/bin/ffmpeg',
-    '/usr/local/bin/ffmpeg',
-    '/usr/bin/ffmpeg',
-  ]) {
+  for (final String candidate in kCommonFfmpegPaths) {
     if (File(candidate).existsSync()) return candidate;
   }
   try {

@@ -137,9 +137,9 @@ class _DownloadPageState extends State<DownloadPage> {
     return Column(
       children: <Widget>[
         _buildToolBar(strings),
-        const Divider(height: 1, color: StudioColors.border),
+        Divider(height: 1, color: StudioColors.border),
         _buildComposer(strings),
-        const Divider(height: 1, color: StudioColors.border),
+        Divider(height: 1, color: StudioColors.border),
         Expanded(child: _buildTaskList(strings)),
       ],
     );
@@ -180,7 +180,7 @@ class _DownloadPageState extends State<DownloadPage> {
                       : (_controller.toolsMessage ?? strings.downloadChecking),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     color: StudioColors.textMuted,
                   ),
@@ -397,7 +397,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 ) ??
                 strings.downloadDetectingCookies(selected.label),
             key: const Key('downloadCookiesBrowserHint'),
-            style: const TextStyle(fontSize: 11, color: StudioColors.textMuted),
+            style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
           ),
           if (Platform.isMacOS &&
               statuses[selected]?.access ==
@@ -418,7 +418,7 @@ class _DownloadPageState extends State<DownloadPage> {
           const SizedBox(height: 2),
           Text(
             strings.downloadLoginReminder,
-            style: const TextStyle(fontSize: 11, color: StudioColors.textMuted),
+            style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
           ),
         ],
       ],
@@ -461,7 +461,7 @@ class _DownloadPageState extends State<DownloadPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Icon(
+              Icon(
                 Icons.download_for_offline_outlined,
                 size: 40,
                 color: StudioColors.textPlaceholder,
@@ -479,7 +479,7 @@ class _DownloadPageState extends State<DownloadPage> {
               Text(
                 strings.downloadEmptyBody,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
                   color: StudioColors.textSecondary,
                 ),
@@ -505,7 +505,7 @@ class _DownloadPageState extends State<DownloadPage> {
       color: StudioColors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: StudioColors.border),
+        side: BorderSide(color: StudioColors.border),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -555,14 +555,14 @@ class _DownloadPageState extends State<DownloadPage> {
               const SizedBox(height: 8),
               Text(
                 task.error!,
-                style: const TextStyle(fontSize: 12, color: StudioColors.error),
+                style: TextStyle(fontSize: 12, color: StudioColors.error),
               ),
             ],
             if (task.note != null) ...<Widget>[
               const SizedBox(height: 4),
               Text(
                 task.note!,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
                   color: StudioColors.textMuted,
                 ),
@@ -573,7 +573,7 @@ class _DownloadPageState extends State<DownloadPage> {
               children: <Widget>[
                 Text(
                   _detailOf(task, strings),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     color: StudioColors.textMuted,
                   ),

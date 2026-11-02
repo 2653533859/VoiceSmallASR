@@ -168,6 +168,44 @@ void main() {
     await controller.selectEmbeddedSubtitleTrack(null);
     expect(backend.selectedId, isNull);
   });
+
+  test('音量：夹取范围、静音与恢复回到静音前的音量', () async {
+    final _VolumeVideoBackend backend = _VolumeVideoBackend();
+    final VideoPlaybackController controller = VideoPlaybackController(
+      backend: backend,
+    );
+    addTearDown(controller.dispose);
+    await controller.open('/tmp/movie.mp4');
+
+    expect(controller.volume, 100);
+    expect(controller.muted, isFalse);
+
+    await controller.setVolume(60);
+    expect(controller.volume, 60);
+    expect(backend.lastVolume, 60);
+
+    await controller.toggleMute();
+    expect(controller.volume, 0);
+    expect(controller.muted, isTrue);
+    expect(backend.lastVolume, 0);
+
+    await controller.toggleMute();
+    expect(controller.volume, 60);
+    expect(backend.lastVolume, 60);
+
+    // 超过上限被夹到 100；低于下限被夹到 0。
+    await controller.setVolume(120);
+    expect(controller.volume, 100);
+    await controller.adjustVolume(-5);
+    expect(controller.volume, 95);
+    await controller.setVolume(-3);
+    expect(controller.volume, 0);
+
+    // 静音状态下直接调大：从 0 往上走，不受「静音前音量」影响。
+    await controller.adjustVolume(1);
+    expect(controller.volume, 1);
+    expect(backend.lastVolume, 1);
+  });
 }
 
 class _TrackVideoBackend extends _FakeVideoBackend
@@ -266,4 +304,11 @@ class _FakeVideoBackend implements VideoPlayerBackend {
   void emitDuration(Duration value) => _durations.add(value);
 
   void emitPlaying(bool value) => _playing.add(value);
+}
+
+class _VolumeVideoBackend extends _FakeVideoBackend implements VolumeBackend {
+  double? lastVolume;
+
+  @override
+  Future<void> setVolume(double volume) async => lastVolume = volume;
 }

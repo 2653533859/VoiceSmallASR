@@ -11,7 +11,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 
-export 'translation_provider.dart' show TranslationException;
+export 'translation_provider.dart' show TranslationAlignmentException, TranslationException;
 
 /// DeepL 免费套餐的 API 地址；付费套餐可传 `https://api.deepl.com`。
 const String kDeepLFreeApiBaseUrl = 'https://api-free.deepl.com';
@@ -111,8 +111,10 @@ class DeepLTranslationProvider implements ClosableTranslationProvider {
       translations.add((item['text'] as String).trim());
     }
     if (translations.length != texts.length) {
-      throw StateError(
-        'DeepL 返回 ${translations.length} 条结果，需要 ${texts.length} 条，无法安全对应字幕',
+      throw TranslationAlignmentException(
+        translations.length,
+        texts.length,
+        prefix: 'DeepL',
       );
     }
     return translations;

@@ -84,6 +84,29 @@ void main() {
     expect(mediaSourceLabel('https://cdn.test/'), 'cdn.test');
   });
 
+  test('直链判定：常见媒体扩展名与清单算直链，网页地址与本地路径不算', () {
+    expect(looksLikeDirectMediaUrl('https://cdn.test/a/b.mp4?sig=1#t=2'), isTrue);
+    expect(looksLikeDirectMediaUrl('https://cdn.test/live.M3U8'), isTrue);
+    expect(looksLikeDirectMediaUrl('https://cdn.test/manifest.mpd'), isTrue);
+    expect(
+      looksLikeDirectMediaUrl('https://www.youtube.com/watch?v=abc.mp4'),
+      isFalse,
+      reason: '扩展名出现在查询串里不算',
+    );
+    expect(looksLikeDirectMediaUrl('https://www.bilibili.com/video/BV1xx'), isFalse);
+    expect(
+      looksLikeDirectMediaUrl('https://cdn.test/path.v2/stream'),
+      isFalse,
+      reason: '点在目录名里、文件名没有扩展名',
+    );
+    expect(
+      looksLikeDirectMediaUrl('/Users/parado/a.mp4'),
+      isFalse,
+      reason: '本地路径不是网络直链',
+    );
+    expect(looksLikeDirectMediaUrl(''), isFalse);
+  });
+
   testWidgets('控制器能区分网络串流与本地文件', (tester) async {
     final _RecordingBackend backend = _RecordingBackend();
     final VideoPlaybackController controller = VideoPlaybackController(

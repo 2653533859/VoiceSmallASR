@@ -49,6 +49,78 @@ void main() {
     });
   });
 
+  test('返回条数与请求不一致时抛出条数不一致错误', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '["只回一条"]'},
+          },
+        ],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1/chat/completions',
+      model: 'translate-model',
+      client: client,
+    );
+
+    await expectLater(
+      provider.translate(<String>['a', 'b', 'c'], to: 'zh'),
+      throwsA(
+        isA<TranslationAlignmentException>()
+            .having(
+              (TranslationAlignmentException error) => error.actual,
+              'actual',
+              1,
+            )
+            .having(
+              (TranslationAlignmentException error) => error.expected,
+              'expected',
+              3,
+            )
+            .having(
+              (TranslationAlignmentException error) => error.message,
+              'message',
+              '翻译 API 返回 1 条结果，需要 3 条，无法安全对应字幕',
+            ),
+      ),
+    );
+  });
+
+  test('译文条目不是文本时直接失败，不按条数错误拆批重发', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '[1, "乙"]'},
+          },
+        ],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1/chat/completions',
+      model: 'translate-model',
+      client: client,
+    );
+
+    await expectLater(
+      provider.translate(<String>['甲', '乙'], to: 'zh'),
+      throwsA(
+        allOf(
+          isA<TranslationException>().having(
+            (TranslationException error) => error.message,
+            'message',
+            contains('不是文本'),
+          ),
+          isNot(isA<TranslationAlignmentException>()),
+        ),
+      ),
+    );
+  });
+
   test('从 OpenAI-compatible models 接口获取并去重模型名称', () async {
     final _FakeClient client = _FakeClient(
       _jsonResponse(<String, Object>{
@@ -603,6 +675,160 @@ void main() {
           },
         });
     expect(legacyHeaders.settings.customHeaders, isEmpty);
+  });
+
+  test('Base URL 自动补 /chat/completions，尾斜杠与裸域名都处理', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'choices': <Map<String, Object>>[
+          <String, Object>{
+            'message': <String, String>{'content': '["你好"]'},
+          },
+        ],
+      }),
+    );
+
+    final ApiTranslationProvider trailing = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1/',
+      client: client,
+    );
+    await trailing.translate(<String>['hello'], to: 'zh-CN');
+    expect(
+      client.uri,
+      Uri.parse('https://provider.example/v1/chat/completions'),
+    );
+
+    final ApiTranslationProvider bare = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example',
+      client: client,
+    );
+    await bare.translate(<String>['hello'], to: 'zh-CN');
+    expect(
+      client.uri,
+      Uri.parse('https://provider.example/v1/chat/completions'),
+    );
+
+    // 完整路径原样使用，不加多余前缀。
+    final ApiTranslationProvider full = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/api/paas/v4/chat/completions',
+      client: client,
+    );
+    await full.translate(<String>['hello'], to: 'zh-CN');
+    expect(
+      client.uri,
+      Uri.parse('https://provider.example/api/paas/v4/chat/completions'),
+    );
+  });
+
+  test('测试连接与真实翻译使用同一套端点归一化', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'translations': <String>['连接测试完成'],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1',
+      client: client,
+    );
+    await provider.testConnection(targetLanguage: 'ja');
+    expect(
+      client.uri,
+      Uri.parse('https://provider.example/v1/chat/completions'),
+    );
+    final Map<String, dynamic> body =
+        jsonDecode(client.body) as Map<String, dynamic>;
+    expect(body.containsKey('messages'), isTrue);
+  });
+
+  test('/responses 端点走 Responses 协议：instructions + input，解析 output 数组', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'output': <Object>[
+          <String, Object>{
+            'type': 'message',
+            'content': <Object>[
+              <String, Object>{
+                'type': 'output_text',
+                'text': '["你好", "世界"]',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1/responses/',
+      model: 'gpt-5',
+      client: client,
+    );
+
+    final List<String> result = await provider.translate(
+      <String>['hello', 'world'],
+      from: 'en',
+      to: 'zh-CN',
+    );
+
+    expect(result, <String>['你好', '世界']);
+    // 尾斜杠被去掉，路径原样使用。
+    expect(client.uri, Uri.parse('https://provider.example/v1/responses'));
+    final Map<String, dynamic> body =
+        jsonDecode(client.body) as Map<String, dynamic>;
+    expect(body.containsKey('messages'), isFalse);
+    expect(body['model'], 'gpt-5');
+    expect(body['temperature'], 0);
+    expect(body['instructions'], contains('只返回 JSON 字符串数组'));
+    final Map<String, dynamic> request =
+        jsonDecode(body['input'] as String) as Map<String, dynamic>;
+    expect(request['source_language'], 'en');
+    expect(request['target_language'], 'zh-CN');
+    expect(request['texts'], <String>['hello', 'world']);
+  });
+
+  test('Responses 协议兼容 output_text 便捷字段，坏响应给出明确报错', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{'output_text': '["你好"]'}),
+    );
+    final ApiTranslationProvider provider = ApiTranslationProvider(
+      apiKey: 'key',
+      endpoint: 'https://provider.example/v1/responses',
+      client: client,
+    );
+    expect(
+      await provider.translate(<String>['hello'], to: 'zh'),
+      <String>['你好'],
+    );
+
+    client.response = _jsonResponse(<String, Object>{
+      'output': <Object>[
+        <String, Object>{'type': 'message'},
+      ],
+    });
+    await expectLater(
+      provider.translate(<String>['hello'], to: 'zh'),
+      throwsA(isA<TranslationException>()),
+    );
+  });
+
+  test('模型列表地址识别 /responses 端点', () async {
+    final _FakeClient client = _FakeClient(
+      _jsonResponse(<String, Object>{
+        'data': <Object>[<String, Object>{'id': 'model-a'}],
+      }),
+    );
+    expect(
+      await fetchTranslationModels(
+        apiKey: 'key',
+        endpoint: 'https://provider.example/v1/responses',
+        client: client,
+      ),
+      <String>['model-a'],
+    );
+    expect(client.uri, Uri.parse('https://provider.example/v1/models'));
   });
 }
 

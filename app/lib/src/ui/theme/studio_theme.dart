@@ -25,52 +25,27 @@ enum AppThemeAccent {
   }
 }
 
+/// 语义颜色表。
+///
+/// 字段分两类：
+/// - `_dark*` / `_light*` 常量：两种明暗各自的基准值。暗色基准保持历史像素不变，
+///   不要在重构时"顺手统一"；
+/// - 公开字段：当前生效值。默认等于暗色基准，随后由 [applyTheme] 在根组件 build
+///   前按明暗与强调色整体刷新。需要随主题变化的界面一律引用公开字段，不要写死字面量。
 abstract final class StudioColors {
-  // 背景与表面 (Vimpo 经典黑曜暗色体系)
-  static const Color background = Color(0xFF141210); // 深色黑曜底色
-  static const Color surface = Color(0xFF1C1917); // 基础表面
-  static const Color surfaceElevated = Color(0xFF262320); // 浮层/卡片表面
-  static const Color surfaceSubtle = Color(0xFF1F1C1A); // 次级微弱表面
+  // ── 固定色：不随明暗主题变化 ──
 
-  // 边界与分割线
-  static const Color border = Color(0xFF2E2A27); // 深色微弱边框
-  static const Color borderSubtle = Color(0xFF24201D);
-  static const Color borderActive = Color(0xFFD97706); // 金琥珀激活边框
-
-  // 文字与排版
-  static const Color textPrimary = Color(0xFFEDEDED); // 白色高对比文本
-  static const Color textSecondary = Color(0xFFA1A1AA); // 次级灰色文本
-  static const Color textMuted = Color(0xFF71717A); // 静音灰文本
-  static const Color textPlaceholder = Color(0xFF52525B); // 占位符灰
-
-  // 品牌强调色 (Vimpo 暖琥珀金)
-  static const Color primary = Color(0xFFD97706); // Amber 600
-  static const Color primaryHover = Color(0xFFB45309); // Amber 700
-  static const Color primarySubtle = Color(0xFF2D2318); // Amber 深色背景
-  static const Color primaryFocus = Color(0xFF382A1C);
-
-  // 播放器指示与高亮
-  static const Color activeSegmentBg = Color(0xFF2D2318); // 激活字幕暖琥珀微光
-  static const Color activeSegmentBorder = Color(0xFFD97706); // 激活字幕边框
-  static const Color timelineTrack = Color(0xFF26211E);
-  static const Color timelineBuffer = Color(0xFF38312B);
-
-  // 播放器视口专用色（深色舞台与控制条，播放器组件共用）
+  /// 播放器视口专用色：播放舞台与控制条恒为深色，切到浅色主题也不变。
   static const Color playerStage = Color(0xFF0D0D0F);
   static const Color playerControlBar = Color(0xFF18181B);
   static const Color playerDivider = Color(0xFF2A2A30);
   static const Color playerText = Color(0xFFE4E4E7);
   static const Color playerTextMuted = Color(0xFF9A9AA2);
 
-  // 状态语义色 (低饱和度)
-  static const Color success = Color(0xFF10B981); // Emerald 500
-  static const Color successSubtle = Color(0xFF132B20);
-  static const Color warning = Color(0xFFF59E0B); // Amber 500
-  static const Color warningSubtle = Color(0xFF2D2318);
-  static const Color error = Color(0xFFEF4444); // Red 500
-  static const Color errorSubtle = Color(0xFF2D1818);
+  /// 强调色填充上的文字/图标前景（如琥珀按钮上的深色文字），两种主题下都不变。
+  static const Color onPrimary = Color(0xFF141210);
 
-  // 说话人标签色谱 (柔和低饱和度)
+  /// 说话人标签色谱（柔和低饱和度，两种主题共用）。
   static const List<Color> speakerPills = <Color>[
     Color(0xFFF59E0B), // 琥珀金
     Color(0xFF3B82F6), // 蓝
@@ -79,6 +54,202 @@ abstract final class StudioColors {
     Color(0xFF06B6D4), // 青
     Color(0xFFEC4899), // 粉
   ];
+
+  // ── 暗色基准（历史像素值，保持不变）──
+  static const Color _darkBackground = Color(0xFF141210); // 深色黑曜底色
+  static const Color _darkSurface = Color(0xFF1C1917); // 基础表面
+  static const Color _darkSurfaceElevated = Color(0xFF262320); // 浮层/卡片表面
+  static const Color _darkSurfaceSubtle = Color(0xFF1F1C1A); // 次级微弱表面
+  static const Color _darkBorder = Color(0xFF2E2A27); // 深色微弱边框
+  static const Color _darkBorderSubtle = Color(0xFF24201D);
+  static const Color _darkTextPrimary = Color(0xFFEDEDED); // 白色高对比文本
+  static const Color _darkTextSecondary = Color(0xFFA1A1AA); // 次级灰色文本
+  static const Color _darkTextMuted = Color(0xFF71717A); // 静音灰文本
+  static const Color _darkTextPlaceholder = Color(0xFF52525B); // 占位符灰
+  static const Color _darkTimelineTrack = Color(0xFF26211E);
+  static const Color _darkTimelineBuffer = Color(0xFF38312B);
+  static const Color _darkSuccessSubtle = Color(0xFF132B20);
+  static const Color _darkWarningSubtle = Color(0xFF2D2318);
+  static const Color _darkErrorSubtle = Color(0xFF2D1818);
+
+  // 温暖灰阶层（Vimpo 设置页、侧栏与播放器侧栏大量使用）
+  static const Color _darkChromePanel = Color(0xFF191614); // 侧栏/面板底色
+  static const Color _darkChromeCard = Color(0xFF211D1A); // 对话框/卡片底色
+  static const Color _darkChromeFill = Color(0xFF26211E); // 填充块与分割线
+  static const Color _darkChromeOutline = Color(0xFF2E2824); // 常规轮廓
+  static const Color _darkChromeOutlineStrong = Color(0xFF332D29); // 图标底板轮廓
+  static const Color _darkChromeHairline = Color(0xFF4A423A); // 轻描边
+  static const Color _darkInputBorder = Color(0xFF38322D); // 输入框/按钮描边
+  static const Color _darkWarmTextSecondary = Color(0xFFD4CDC5);
+  static const Color _darkWarmTextTertiary = Color(0xFF9E968F);
+  static const Color _darkWarmTextQuaternary = Color(0xFF8A827A);
+  static const Color _darkWarmTextFaint = Color(0xFF7A7269);
+  static const Color _darkWarmTextPlaceholder = Color(0xFF6B635B);
+  static const Color _darkSuccessText = Color(0xFF34D399);
+  static const Color _darkErrorText = Color(0xFFF87171);
+  static const Color _darkInfo = Color(0xFF3B82F6);
+  static const Color _darkOnPrimarySubtle = Color(0xFFFFFBEB); // 强调色淡底上的文字
+
+  // ── 亮色基准 ──
+  static const Color _lightBackground = Color(0xFFF7F6F4);
+  static const Color _lightSurface = Color(0xFFFFFFFF);
+  static const Color _lightSurfaceElevated = Color(0xFFFCFBFA);
+  static const Color _lightSurfaceSubtle = Color(0xFFF0EEE9);
+  static const Color _lightBorder = Color(0xFFE4E1DC);
+  static const Color _lightBorderSubtle = Color(0xFFEBE8E3);
+  static const Color _lightTextPrimary = Color(0xFF181512);
+  static const Color _lightTextSecondary = Color(0xFF71717A);
+  static const Color _lightTextMuted = Color(0xFF8A8480);
+  static const Color _lightTextPlaceholder = Color(0xFFB0A9A1);
+  static const Color _lightTimelineTrack = Color(0xFFE9E5DF);
+  static const Color _lightTimelineBuffer = Color(0xFFDBD5CD);
+  static const Color _lightSuccessSubtle = Color(0xFFDFF3EA);
+  static const Color _lightWarningSubtle = Color(0xFFFCEFD8);
+  static const Color _lightErrorSubtle = Color(0xFFFBE4E4);
+  static const Color _lightChromePanel = Color(0xFFEFEBE5);
+  static const Color _lightChromeCard = Color(0xFFFFFFFF);
+  static const Color _lightChromeFill = Color(0xFFEAE6E0);
+  static const Color _lightChromeOutline = Color(0xFFE3DED7);
+  static const Color _lightChromeOutlineStrong = Color(0xFFDCD5CD);
+  static const Color _lightChromeHairline = Color(0xFFCCC4BB);
+  static const Color _lightInputBorder = Color(0xFFD6CFC7);
+  static const Color _lightWarmTextSecondary = Color(0xFF3F3933);
+  static const Color _lightWarmTextTertiary = Color(0xFF6F675F);
+  static const Color _lightWarmTextQuaternary = Color(0xFF857D74);
+  static const Color _lightWarmTextFaint = Color(0xFF958C83);
+  static const Color _lightWarmTextPlaceholder = Color(0xFFA69D93);
+  static const Color _lightSuccessText = Color(0xFF047857);
+  static const Color _lightErrorText = Color(0xFFDC2626);
+  static const Color _lightInfo = Color(0xFF1D4ED8);
+
+  // ── 当前生效值（默认暗色，由 applyTheme 刷新）──
+  static Color background = _darkBackground;
+  static Color surface = _darkSurface;
+  static Color surfaceElevated = _darkSurfaceElevated;
+  static Color surfaceSubtle = _darkSurfaceSubtle;
+  static Color border = _darkBorder;
+  static Color borderSubtle = _darkBorderSubtle;
+  static Color borderActive = Color(0xFFD97706); // 激活边框（跟随强调色）
+  static Color textPrimary = _darkTextPrimary;
+  static Color textSecondary = _darkTextSecondary;
+  static Color textMuted = _darkTextMuted;
+  static Color textPlaceholder = _darkTextPlaceholder;
+
+  // 强调色家族（跟随强调色方案）
+  static Color primary = Color(0xFFD97706);
+  static Color primaryHover = Color(0xFFB45309);
+  static Color primarySubtle = Color(0xFF2D2318); // 深色背景上的强调色微光底
+  static Color primaryFocus = Color(0xFF382A1C); // 强调色激活胶囊底
+  static Color primaryBright = Color(0xFFF59E0B); // 强调色高亮前景
+  static Color primaryWash = Color(0x60D97706); // 半透明强调色描边
+  static Color onPrimarySubtle = _darkOnPrimarySubtle;
+  static Color activeSegmentBg = Color(0xFF2D2318); // 激活字幕微光底
+  static Color activeSegmentBorder = Color(0xFFD97706); // 激活字幕边框
+  static Color selectionWash = Color(0x30F59E0B); // 时间轴选区半透明底
+  static Color timelineTrack = _darkTimelineTrack;
+  static Color timelineBuffer = _darkTimelineBuffer;
+
+  // 状态语义色
+  static Color success = Color(0xFF10B981);
+  static Color successSubtle = _darkSuccessSubtle;
+  static Color successText = _darkSuccessText;
+  static Color warning = Color(0xFFF59E0B);
+  static Color warningSubtle = _darkWarningSubtle;
+  static Color error = Color(0xFFEF4444);
+  static Color errorSubtle = _darkErrorSubtle;
+  static Color errorText = _darkErrorText;
+  static Color info = _darkInfo;
+
+  // 温暖灰阶层
+  static Color chromePanel = _darkChromePanel;
+  static Color chromeCard = _darkChromeCard;
+  static Color chromeFill = _darkChromeFill;
+  static Color chromeOutline = _darkChromeOutline;
+  static Color chromeOutlineStrong = _darkChromeOutlineStrong;
+  static Color chromeHairline = _darkChromeHairline;
+  static Color inputBorder = _darkInputBorder;
+  static Color warmTextSecondary = _darkWarmTextSecondary;
+  static Color warmTextTertiary = _darkWarmTextTertiary;
+  static Color warmTextQuaternary = _darkWarmTextQuaternary;
+  static Color warmTextFaint = _darkWarmTextFaint;
+  static Color warmTextPlaceholder = _darkWarmTextPlaceholder;
+
+  /// 按当前明暗与强调色整体刷新语义色。必须在构造 MaterialApp 之前调用，
+  /// 否则命令式取值（[StudioColors] 的公开字段）会落后于 Material 主题一帧。
+  ///
+  /// 强调色为琥珀时，暗色下全部像素与历史版本一致；其余强调色在琥珀常量基础上
+  /// 按色相派生（悬停色、微光底、聚焦底等），明暗两套底色都能保证可读性。
+  static void applyTheme({
+    required Brightness brightness,
+    required AppThemeAccent accent,
+  }) {
+    final bool isDark = brightness == Brightness.dark;
+    final bool amber = accent == AppThemeAccent.amber;
+
+    background = isDark ? _darkBackground : _lightBackground;
+    surface = isDark ? _darkSurface : _lightSurface;
+    surfaceElevated = isDark ? _darkSurfaceElevated : _lightSurfaceElevated;
+    surfaceSubtle = isDark ? _darkSurfaceSubtle : _lightSurfaceSubtle;
+    border = isDark ? _darkBorder : _lightBorder;
+    borderSubtle = isDark ? _darkBorderSubtle : _lightBorderSubtle;
+    textPrimary = isDark ? _darkTextPrimary : _lightTextPrimary;
+    textSecondary = isDark ? _darkTextSecondary : _lightTextSecondary;
+    textMuted = isDark ? _darkTextMuted : _lightTextMuted;
+    textPlaceholder = isDark ? _darkTextPlaceholder : _lightTextPlaceholder;
+
+    primary = accent.primary;
+    primaryHover = amber
+        ? const Color(0xFFB45309)
+        : Color.lerp(accent.primary, Colors.black, 0.25)!;
+    primarySubtle = amber
+        ? (isDark ? const Color(0xFF2D2318) : const Color(0xFFFBEFDD))
+        : (isDark
+            ? Color.lerp(accent.primary, Colors.black, 0.84)!
+            : Color.lerp(accent.primary, Colors.white, 0.88)!);
+    primaryFocus = amber
+        ? (isDark ? const Color(0xFF382A1C) : const Color(0xFFF7E3C2))
+        : (isDark
+            ? Color.lerp(accent.primary, Colors.black, 0.78)!
+            : Color.lerp(accent.primary, Colors.white, 0.82)!);
+    primaryBright = isDark ? accent.highlight : accent.primary;
+    // 琥珀 0x60 与 0x30 的透明度按 /255 精确还原，保证暗色像素不变。
+    primaryWash = accent.primary.withValues(alpha: isDark ? 96 / 255 : 0.5);
+    onPrimarySubtle = isDark ? _darkOnPrimarySubtle : accent.primary;
+    borderActive = accent.primary;
+    activeSegmentBg = primarySubtle;
+    activeSegmentBorder = accent.primary;
+    selectionWash = accent.highlight.withValues(alpha: 48 / 255);
+
+    timelineTrack = isDark ? _darkTimelineTrack : _lightTimelineTrack;
+    timelineBuffer = isDark ? _darkTimelineBuffer : _lightTimelineBuffer;
+
+    success = const Color(0xFF10B981);
+    successSubtle = isDark ? _darkSuccessSubtle : _lightSuccessSubtle;
+    successText = isDark ? _darkSuccessText : _lightSuccessText;
+    warning = const Color(0xFFF59E0B);
+    warningSubtle = isDark ? _darkWarningSubtle : _lightWarningSubtle;
+    error = const Color(0xFFEF4444);
+    errorSubtle = isDark ? _darkErrorSubtle : _lightErrorSubtle;
+    errorText = isDark ? _darkErrorText : _lightErrorText;
+    info = isDark ? _darkInfo : _lightInfo;
+
+    chromePanel = isDark ? _darkChromePanel : _lightChromePanel;
+    chromeCard = isDark ? _darkChromeCard : _lightChromeCard;
+    chromeFill = isDark ? _darkChromeFill : _lightChromeFill;
+    chromeOutline = isDark ? _darkChromeOutline : _lightChromeOutline;
+    chromeOutlineStrong =
+        isDark ? _darkChromeOutlineStrong : _lightChromeOutlineStrong;
+    chromeHairline = isDark ? _darkChromeHairline : _lightChromeHairline;
+    inputBorder = isDark ? _darkInputBorder : _lightInputBorder;
+    warmTextSecondary =
+        isDark ? _darkWarmTextSecondary : _lightWarmTextSecondary;
+    warmTextTertiary = isDark ? _darkWarmTextTertiary : _lightWarmTextTertiary;
+    warmTextQuaternary =
+        isDark ? _darkWarmTextQuaternary : _lightWarmTextQuaternary;
+    warmTextFaint = isDark ? _darkWarmTextFaint : _lightWarmTextFaint;
+    warmTextPlaceholder =
+        isDark ? _darkWarmTextPlaceholder : _lightWarmTextPlaceholder;
+  }
 }
 
 class StudioTheme {
@@ -97,12 +268,12 @@ class StudioTheme {
     final bool isDark = brightness == Brightness.dark;
     final Color primary = accent.primary;
     final Color highlight = accent.highlight;
-    final Color background = isDark ? StudioColors.background : const Color(0xFFF7F6F4);
-    final Color surface = isDark ? StudioColors.surface : const Color(0xFFFFFFFF);
-    final Color surfaceElevated = isDark ? StudioColors.surfaceElevated : const Color(0xFFFCFBFA);
-    final Color border = isDark ? StudioColors.border : const Color(0xFFE4E1DC);
-    final Color textPrimary = isDark ? StudioColors.textPrimary : const Color(0xFF181512);
-    final Color textSecondary = isDark ? StudioColors.textSecondary : const Color(0xFF71717A);
+    final Color background = isDark ? StudioColors._darkBackground : StudioColors._lightBackground;
+    final Color surface = isDark ? StudioColors._darkSurface : StudioColors._lightSurface;
+    final Color surfaceElevated = isDark ? StudioColors._darkSurfaceElevated : StudioColors._lightSurfaceElevated;
+    final Color border = isDark ? StudioColors._darkBorder : StudioColors._lightBorder;
+    final Color textPrimary = isDark ? StudioColors._darkTextPrimary : StudioColors._lightTextPrimary;
+    final Color textSecondary = isDark ? StudioColors._darkTextSecondary : StudioColors._lightTextSecondary;
 
     final ColorScheme colorScheme = ColorScheme.fromSeed(
       seedColor: primary,
@@ -110,23 +281,23 @@ class StudioTheme {
     ).copyWith(
       surface: surface,
       surfaceContainerLowest: background,
-      surfaceContainerLow: isDark ? StudioColors.surfaceSubtle : const Color(0xFFF0EEE9),
+      surfaceContainerLow: isDark ? StudioColors._darkSurfaceSubtle : StudioColors._lightSurfaceSubtle,
       surfaceContainer: surfaceElevated,
       surfaceContainerHigh: border,
       surfaceContainerHighest: highlight,
       onSurface: textPrimary,
       onSurfaceVariant: textSecondary,
       outline: border,
-      outlineVariant: isDark ? StudioColors.borderSubtle : const Color(0xFFEBE8E3),
+      outlineVariant: isDark ? StudioColors._darkBorderSubtle : StudioColors._lightBorderSubtle,
       primary: primary,
       onPrimary: Colors.white,
       primaryContainer: isDark
           ? Color.lerp(primary, Colors.black, 0.75)!
           : Color.lerp(primary, Colors.white, 0.85)!,
       onPrimaryContainer: isDark ? Colors.white : primary,
-      error: StudioColors.error,
-      errorContainer: StudioColors.errorSubtle,
-      onErrorContainer: StudioColors.error,
+      error: const Color(0xFFEF4444),
+      errorContainer: isDark ? StudioColors._darkErrorSubtle : StudioColors._lightErrorSubtle,
+      onErrorContainer: const Color(0xFFEF4444),
     );
 
     return ThemeData(
@@ -192,7 +363,7 @@ class StudioTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isDark ? StudioColors.surface : const Color(0xFFF5F3EF),
+        fillColor: isDark ? StudioColors._darkSurface : const Color(0xFFF5F3EF),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: border),

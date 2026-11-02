@@ -210,6 +210,18 @@ class TranscriptionResult {
   };
 }
 
+/// 判断语种码是否属于中文（含粤语）：`zh`、`zh-CN`/`zh-TW` 等 `zh-` 变体、
+/// `cmn`（普通话 ISO 639-3）与 `yue`（粤语）都算中文。空串是未知语言，返回 false。
+///
+/// 「非中文才翻译」这类判定统一复用本函数（导入自动翻译、播放列表后台补译）。
+bool isChineseLanguageCode(String code) {
+  final String language = code.trim().toLowerCase();
+  return language == 'zh' ||
+      language == 'cmn' ||
+      language == 'yue' ||
+      language.startsWith('zh-');
+}
+
 /// 保留三位小数（毫秒级），避免 JSON 里出现 float 长尾数。
 double _round3(double value) => (value * 1000).round() / 1000;
 

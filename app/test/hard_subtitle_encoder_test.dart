@@ -44,6 +44,40 @@ void main() {
     );
   });
 
+  test('译文单独样式：生成 Secondary 样式并逐行切换', () {
+    const TranscriptionResult result = TranscriptionResult(
+      duration: 3,
+      segments: <Segment>[
+        Segment(text: '原文', translation: '译文', start: 0.0, end: 1.0, index: 0),
+      ],
+    );
+    final String ass = buildAssSubtitle(
+      result,
+      const SubtitleStyle(
+        secondaryFontSize: 22,
+        secondaryTextColor: 0xFFFFF176,
+      ),
+    );
+
+    expect(ass, contains('Style: Secondary,Arial,22.0'));
+    // 译文行切到 Secondary，原文行显式重置回 Default。
+    expect(ass, contains(r'{\r}原文\N{\rSecondary}译文'));
+  });
+
+  test('未设置译文样式时不输出 Secondary，Dialogue 与旧格式一致', () {
+    const TranscriptionResult result = TranscriptionResult(
+      duration: 3,
+      segments: <Segment>[
+        Segment(text: '原文', translation: '译文', start: 0.0, end: 1.0, index: 0),
+      ],
+    );
+    final String ass = buildAssSubtitle(result, const SubtitleStyle());
+
+    expect(ass, isNot(contains('Style: Secondary')));
+    expect(ass, isNot(contains(r'\rSecondary')));
+    expect(ass, contains(r'原文\N译文'));
+  });
+
   test('编码器拒绝不存在输入、覆盖输入和非 mp4 输出', () async {
     final Directory workspace = Directory.systemTemp.createTempSync(
       'vsasr-hard-subtitle-test',

@@ -34,6 +34,19 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
 
         final List<dynamic> subs = data['subtitles'] as List<dynamic>? ?? <dynamic>[];
         final bool hasTranslation = subs.any((s) => s is Map && s['isOriginal'] == false);
+        // 影视墙卡片的语言标牌取自字幕轨：原文轨的语言是原声，译文轨的语言是目标语言。
+        String spokenLanguage = 'auto';
+        String? targetLanguage;
+        for (final Object? s in subs) {
+          if (s is! Map) continue;
+          final String code = (s['languageCode'] as String?)?.trim() ?? '';
+          if (code.isEmpty) continue;
+          if (s['isOriginal'] == true) {
+            if (spokenLanguage == 'auto') spokenLanguage = code;
+          } else {
+            targetLanguage ??= code;
+          }
+        }
 
         String resolution = 'HD';
         if (title.contains('1080p') || title.contains('FHD')) {
@@ -52,6 +65,8 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
           coverPath: await coverFile.exists() ? coverFile.path : null,
           duration: Duration(seconds: duration.round()),
           resolution: resolution,
+          spokenLanguage: spokenLanguage,
+          targetLanguage: targetLanguage,
           subtitleState: hasTranslation
               ? SubtitleState.bilingual
               : (subs.isNotEmpty ? SubtitleState.recognizedOnly : SubtitleState.none),

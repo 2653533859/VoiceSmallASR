@@ -13,10 +13,9 @@ library;
 
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
-
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/translation/openai_text_completion.dart';
 
 /// 一个候选高光片段。
 class HighlightSuggestion {
@@ -309,61 +308,28 @@ class _WindowStats {
   }
 }
 
-/// 模型侧的最小契约：给一段提示词，回一段文本。测试可注入替身。
-abstract interface class HighlightLlmClient {
-  Future<String> complete(String prompt);
-}
+/// 模型侧的最小契约，与术语表学习共用同一份文本补全接口。测试可注入替身。
+typedef HighlightLlmClient = TextCompletionClient;
 
-/// OpenAI 兼容的 chat completions 客户端。
+/// OpenAI 兼容的高光挑选客户端（Chat Completions / Responses 双协议）。
 ///
 /// 与翻译共用同一类端点，但用的是自己的 system 提示词 —— 翻译的提示词要求
-/// "只返回等长数组"，拿来做挑选会把输出带偏。
-class OpenAiCompatibleHighlightLlm implements HighlightLlmClient {
+/// "只返回等长数组"，拿来做挑选会把输出带偏。协议与端点归一化都在
+/// [OpenAiCompatibleTextCompletion] 里。
+class OpenAiCompatibleHighlightLlm extends OpenAiCompatibleTextCompletion {
   OpenAiCompatibleHighlightLlm({
-    required this.apiKey,
-    required this.endpoint,
-    required this.model,
-    http.Client? client,
-    this.timeout = const Duration(seconds: 45),
-  }) : _client = client ?? http.Client();
+    required super.apiKey,
+    required super.endpoint,
+    required super.model,
+    super.customHeaders,
+    super.client,
+    super.timeout,
+  }) : super(systemPrompt: _systemPrompt);
 
-  final String apiKey;
-  final String endpoint;
-  final String model;
-  final http.Client _client;
-  final Duration timeout;
-
-  @override
-  Future<String> complete(String prompt) async {
-    final http.Response response = await _client
-        .post(
-          Uri.parse(endpoint),
-          headers: <String, String>{
-            'Authorization': 'Bearer $apiKey',
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode(<String, Object>{
-            'model': model,
-            'temperature': 0.2,
-            'messages': <Map<String, String>>[
-              <String, String>{
-                'role': 'system',
-                'content':
-                    '你是视频剪辑助手。从带时间轴的稿子里挑出最有信息量、最适合单独成段的片段。'
-                    '只返回 JSON 数组，每项形如 {"start":秒数,"end":秒数,"title":"短标题","reason":"一句话理由"}，'
-                    '不要解释、不要 Markdown、不要代码围栏。时间必须落在给定范围内，且 end 大于 start。',
-              },
-              <String, String>{'role': 'user', 'content': prompt},
-            ],
-          }),
-        )
-        .timeout(timeout);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('高光请求失败（HTTP ${response.statusCode}）');
-    }
-    return response.body;
-  }
+  static const String _systemPrompt =
+      '你是视频剪辑助手。从带时间轴的稿子里挑出最有信息量、最适合单独成段的片段。'
+      '只返回 JSON 数组，每项形如 {"start":秒数,"end":秒数,"title":"短标题","reason":"一句话理由"}，'
+      '不要解释、不要 Markdown、不要代码围栏。时间必须落在给定范围内，且 end 大于 start。';
 }
 
 /// 让模型挑片段。
@@ -372,13 +338,16 @@ class LlmHighlightSuggester {
 
   final HighlightLlmClient client;
 
-  static const int _maxPromptSegments = 200;
+  /// 提示词里最多带这么多字符的稿子。按字符而不是段数封顶：
+  /// 一小时的视频约上千段，只带前 200 段会让模型看不到后半程。
+  static const int _maxPromptChars = 24000;
 
   Future<HighlightSuggestions> suggest(HighlightRequest request) async {
     final String prompt = _buildPrompt(request);
     final String raw = await client.complete(prompt);
     final List<HighlightSuggestion> items = _parse(
       raw,
+      segments: request.result.segments,
       total: request.duration,
       minDuration: request.minDuration,
       max: request.maxSuggestions,
@@ -390,26 +359,54 @@ class LlmHighlightSuggester {
   }
 
   String _buildPrompt(HighlightRequest request) {
-    final List<Segment> segments = request.result.segments
-        .take(_maxPromptSegments)
-        .toList(growable: false);
     final StringBuffer buffer = StringBuffer();
     buffer.writeln(
       '视频总时长 ${request.duration.inSeconds} 秒，请挑 ${request.maxSuggestions} 个片段，'
-      '每个 15~60 秒，互不重叠，按时间顺序排列。',
+      '每个 15~60 秒，互不重叠，按时间顺序排列。'
+      '优先选信息密度高、观点明确、脱离上下文也能看懂的段落；'
+      '起止尽量贴句子边界，别从半句话中间开始。',
     );
     buffer.writeln('字幕：');
-    for (final Segment segment in segments) {
-      buffer.writeln(
-        '[${segment.start.toStringAsFixed(1)}-${segment.end.toStringAsFixed(1)}] '
-        '${segment.text.trim()}',
-      );
+    int budget = _maxPromptChars;
+    bool truncated = false;
+    for (final Segment segment in request.result.segments) {
+      final String line =
+          '[${segment.start.toStringAsFixed(1)}-${segment.end.toStringAsFixed(1)}] '
+          '${segment.text.trim()}';
+      if (line.length > budget) {
+        truncated = true;
+        break;
+      }
+      budget -= line.length + 1;
+      buffer.writeln(line);
+    }
+    if (truncated) {
+      buffer.writeln('（稿子太长，以上只节选了前段，请在这部分里挑。）');
     }
     return buffer.toString();
   }
 
+  /// 模型把时间四舍五入到整秒时，最多允许往回吸这么多秒到字幕边界。
+  static const double _snapToleranceSeconds = 2.0;
+
+  /// 把时间点吸附到最近的字幕边界：模型常把 10.2 秒说成 10 秒，
+  /// 不吸附剪出来就从半句话中间开始。
+  double _snap(double seconds, List<double> boundaries) {
+    double best = seconds;
+    double bestDistance = _snapToleranceSeconds;
+    for (final double boundary in boundaries) {
+      final double distance = (boundary - seconds).abs();
+      if (distance < bestDistance) {
+        best = boundary;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
   List<HighlightSuggestion> _parse(
     String raw, {
+    required List<Segment> segments,
     required Duration total,
     required Duration minDuration,
     required int max,
@@ -420,17 +417,30 @@ class LlmHighlightSuggester {
     final Object? decoded = jsonDecode(raw.substring(start, end + 1));
     if (decoded is! List) return const <HighlightSuggestion>[];
 
+    final double totalSeconds = total.inMicroseconds / 1000000;
+    final List<double> starts = segments
+        .map((Segment segment) => segment.start)
+        .toList(growable: false)..sort();
+    final List<double> ends = segments
+        .map((Segment segment) => segment.end)
+        .toList(growable: false)..sort();
+
     final List<HighlightSuggestion> items = <HighlightSuggestion>[];
     for (final Object? entry in decoded) {
       if (entry is! Map<String, dynamic>) continue;
-      final double? startSeconds = _asDouble(entry['start']);
-      final double? endSeconds = _asDouble(entry['end']);
-      if (startSeconds == null || endSeconds == null) continue;
-      Duration from = Duration(milliseconds: (startSeconds * 1000).round());
-      Duration to = Duration(milliseconds: (endSeconds * 1000).round());
+      final double? rawStart = _asDouble(entry['start']);
+      final double? rawEnd = _asDouble(entry['end']);
+      if (rawStart == null || rawEnd == null) continue;
       // 模型给错范围时直接夹回来，而不是丢掉整条结果。
-      if (from.isNegative) from = Duration.zero;
-      if (to > total) to = total;
+      double startValue = rawStart < 0 ? 0 : rawStart;
+      double endValue = rawEnd > totalSeconds ? totalSeconds : rawEnd;
+      // 吸附到最近的字幕边界，剪出来才是完整句子。
+      startValue = _snap(startValue, starts);
+      endValue = _snap(endValue, ends);
+      final Duration from = Duration(
+        milliseconds: (startValue * 1000).round(),
+      );
+      final Duration to = Duration(milliseconds: (endValue * 1000).round());
       if (to <= from || to - from < minDuration) continue;
       if (items.any(
         (HighlightSuggestion item) => from < item.end && to > item.start,

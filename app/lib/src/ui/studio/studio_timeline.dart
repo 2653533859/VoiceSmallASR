@@ -173,7 +173,7 @@ class _StudioTimelineState extends State<StudioTimeline> {
 
     return Container(
       height: 140,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: StudioColors.surface,
         border: Border(
           top: BorderSide(color: StudioColors.border, width: 1),
@@ -186,7 +186,7 @@ class _StudioTimelineState extends State<StudioTimeline> {
           Container(
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: StudioColors.surfaceElevated,
               border: Border(
                 bottom: BorderSide(color: StudioColors.border, width: 0.8),
@@ -194,105 +194,132 @@ class _StudioTimelineState extends State<StudioTimeline> {
             ),
             child: Row(
               children: <Widget>[
-                // 播放 / 暂停
-                IconButton(
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
-                  icon: Icon(
-                    widget.controller.playing
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
-                    size: 18,
-                    color: StudioColors.textPrimary,
+                // 左半：播放、时间码、入出点。抽屉 340 常开时窄窗主区只有 360～460 宽，
+                // 固定子项约 300px，之前整行右溢；现在左半 Expanded、时间码可省略，
+                // 右侧缩放按钮始终可见。
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      // 播放 / 暂停
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: Icon(
+                          widget.controller.playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 18,
+                          color: StudioColors.textPrimary,
+                        ),
+                        onPressed: () => widget.controller.playOrPause(),
+                      ),
+                      const SizedBox(width: 8),
+                      // 时间码：窄窗放不下时先省略它，而不是整行右溢
+                      Flexible(
+                        child: Text(
+                          '${_formatTimecode(currentSec)} / ${_formatTimecode(totalSec)}',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: StudioColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      // 入点与出点
+                      TextButton(
+                        key: const Key('timelineMarkIn'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () {
+                          final double newIn = currentSec;
+                          widget.onInPointChanged?.call(newIn);
+                          setState(() => _internalInPoint = newIn);
+                        },
+                        child: Text(
+                          _effectiveInPoint == null
+                              ? '[ I 入点'
+                              : '[ I ${_effectiveInPoint!.toStringAsFixed(1)}s',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: _effectiveInPoint != null
+                                ? StudioColors.primary
+                                : StudioColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        key: const Key('timelineMarkOut'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () {
+                          final double newOut = currentSec;
+                          widget.onOutPointChanged?.call(newOut);
+                          setState(() => _internalOutPoint = newOut);
+                        },
+                        child: Text(
+                          _effectiveOutPoint == null
+                              ? 'O 出点 ]'
+                              : '${_effectiveOutPoint!.toStringAsFixed(1)}s ]',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: _effectiveOutPoint != null
+                                ? StudioColors.primary
+                                : StudioColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                      if (_effectiveInPoint != null || _effectiveOutPoint != null)
+                        IconButton(
+                          tooltip: '清除选区',
+                          constraints: const BoxConstraints(maxWidth: 24, maxHeight: 24),
+                          // M3 的 48px 点击区会把布局撑到 48 宽；按 24 的本意收紧，
+                          // 抽屉常开的 700 宽窗口设了入出点后才放得下。
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: const Icon(Icons.clear_rounded, size: 14),
+                          onPressed: () {
+                            widget.onInPointChanged?.call(null);
+                            widget.onOutPointChanged?.call(null);
+                            setState(() {
+                              _internalInPoint = null;
+                              _internalOutPoint = null;
+                            });
+                          },
+                        ),
+                    ],
                   ),
-                  onPressed: () => widget.controller.playOrPause(),
                 ),
-                const SizedBox(width: 8),
-                // 时间码
-                Text(
-                  '${_formatTimecode(currentSec)} / ${_formatTimecode(totalSec)}',
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: StudioColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                // 入点与出点
-                TextButton(
-                  key: const Key('timelineMarkIn'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  onPressed: () {
-                    final double newIn = currentSec;
-                    widget.onInPointChanged?.call(newIn);
-                    setState(() => _internalInPoint = newIn);
-                  },
-                  child: Text(
-                    _effectiveInPoint == null
-                        ? '[ I 入点'
-                        : '[ I ${_effectiveInPoint!.toStringAsFixed(1)}s',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: _effectiveInPoint != null
-                          ? const Color(0xFFD97706)
-                          : StudioColors.textSecondary,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  key: const Key('timelineMarkOut'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  onPressed: () {
-                    final double newOut = currentSec;
-                    widget.onOutPointChanged?.call(newOut);
-                    setState(() => _internalOutPoint = newOut);
-                  },
-                  child: Text(
-                    _effectiveOutPoint == null
-                        ? 'O 出点 ]'
-                        : '${_effectiveOutPoint!.toStringAsFixed(1)}s ]',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: _effectiveOutPoint != null
-                          ? const Color(0xFFD97706)
-                          : StudioColors.textSecondary,
-                    ),
-                  ),
-                ),
-                if (_effectiveInPoint != null || _effectiveOutPoint != null)
-                  IconButton(
-                    tooltip: '清除选区',
-                    constraints: const BoxConstraints(maxWidth: 24, maxHeight: 24),
-                    icon: const Icon(Icons.clear_rounded, size: 14),
-                    onPressed: () {
-                      widget.onInPointChanged?.call(null);
-                      widget.onOutPointChanged?.call(null);
-                      setState(() {
-                        _internalInPoint = null;
-                        _internalOutPoint = null;
-                      });
-                    },
-                  ),
-                const Spacer(),
                 // 缩放按钮
                 IconButton(
                   tooltip: '缩小时间轴 (-)',
                   constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   icon: const Icon(Icons.remove_rounded, size: 16),
                   onPressed: () => _zoom(1.4),
                 ),
                 IconButton(
                   tooltip: '放大时间轴 (+)',
                   constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   icon: const Icon(Icons.add_rounded, size: 16),
                   onPressed: () => _zoom(0.7),
                 ),
@@ -301,6 +328,9 @@ class _StudioTimelineState extends State<StudioTimeline> {
                   IconButton(
                     tooltip: '收起时间轴',
                     constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                     icon: const Icon(Icons.close_rounded, size: 16),
                     onPressed: widget.onClose,
                   ),
@@ -398,7 +428,7 @@ class _StudioTimelinePainter extends CustomPainter {
       final TextPainter tp = TextPainter(
         text: TextSpan(
           text: _formatTick(sec),
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 9,
             color: StudioColors.textMuted,
             fontFamily: 'monospace',
@@ -512,11 +542,11 @@ class _StudioTimelinePainter extends CustomPainter {
       final double selEnd = (outPoint ?? totalSeconds) * pixelsPerSecond;
       final double selWidth = math.max(2.0, selEnd - selStart);
 
-      final Paint selBg = Paint()..color = const Color(0x30F59E0B);
+      final Paint selBg = Paint()..color = StudioColors.selectionWash;
       canvas.drawRect(Rect.fromLTWH(selStart, 0, selWidth, size.height), selBg);
 
       final Paint bracketPaint = Paint()
-        ..color = const Color(0xFFD97706)
+        ..color = StudioColors.primary
         ..strokeWidth = 2.0;
       if (inPoint != null) {
         canvas.drawLine(Offset(selStart, 0), Offset(selStart, size.height), bracketPaint);

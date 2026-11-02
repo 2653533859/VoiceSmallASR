@@ -659,7 +659,6 @@ const Map<String, String> kEnglishUiStrings = <String, String>{
   '隐藏工具栏、时间轴和字幕列表，只保留画面；播放页右上角可随时切换': 'Hide the toolbar, timeline and subtitle list, keeping only the picture; switch back any time from the top-right of the player',
   '预设名称': 'Preset name',
   '默认关闭。开启后只发送脱敏后的错误类型、消息、版本号与事件名；路径和密钥会被替换成占位符，不含任何媒体、字幕或识别文本。': 'Off by default. When on it sends only redacted error types, messages, version and event names; paths and keys become placeholders, and no media, subtitles or transcribed text is included.',
-  '默认进入影院模式': 'Start in cinema mode',
   '（未配置，请先在设置里填写）': '(not configured — fill it in under Settings first)',
   // ---- 识别控制器与任务调度器（transcribe_controller / transcription_task_scheduler） ----
   '模型就绪': 'Model ready',
@@ -1061,6 +1060,21 @@ const Map<String, String> kEnglishUiStrings = <String, String>{
   '已保存：%1': 'Saved: %1',
   '语言提示：指定 %1，检测到 %2，建议检查原文':
       'Language hint: asked for %1 but detected %2 — check the source text',
+  // 侧栏导航（Vimpo 风格）：分组标题、条目、状态徽标与反馈卡片。
+  '影片': 'Videos',
+  '全部影片': 'All videos',
+  '当前播放': 'Now playing',
+  '来源': 'Sources',
+  '本地导入': 'Local import',
+  '通用': 'General',
+  'AI 服务': 'AI services',
+  '播放中': 'Playing',
+  '就绪': 'Ready',
+  '%1 部影片': '%1 videos',
+  '反馈问题与建议': 'Feedback & suggestions',
+  '直接写给开发者': 'Write to the developer directly',
+  '展开边栏': 'Expand sidebar',
+  '收起边栏': 'Collapse sidebar',
 };
 
 /// 查表翻译。中文语境原样返回，英文语境查不到就退回中文。

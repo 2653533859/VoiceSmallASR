@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 /// 可选识别模型列表。
@@ -156,10 +157,10 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
       children: <Widget>[
         Card(
           margin: EdgeInsets.zero,
-          color: const Color(0xFF211D1A),
+          color: StudioColors.chromeCard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
-            side: const BorderSide(color: Color(0xFF332D29), width: 0.8),
+            side: BorderSide(color: StudioColors.chromeOutlineStrong, width: 0.8),
           ),
           clipBehavior: Clip.antiAlias,
           child: RadioGroup<String>(
@@ -254,19 +255,19 @@ class _AsrModelTile extends StatelessWidget {
       leading: Radio<String>(
         key: Key('asrModelRadio-${option.id}'),
         value: option.id,
-        activeColor: const Color(0xFFD97706),
+        activeColor: StudioColors.primary,
         enabled: enabled && !pending,
       ),
       title: Text(
         option.label,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFEDEDED)),
+        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
       ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
             option.note,
-            style: const TextStyle(fontSize: 11, color: Color(0xFF8A827A)),
+            style: TextStyle(fontSize: 11, color: StudioColors.warmTextQuaternary),
           ),
           const SizedBox(height: 2),
           Text(
@@ -274,32 +275,32 @@ class _AsrModelTile extends StatelessWidget {
             key: Key('asrModelState-${option.id}'),
             style: TextStyle(
               fontSize: 10.5,
-              color: ready ? const Color(0xFF10B981) : const Color(0xFFD97706),
+              color: ready ? StudioColors.success : StudioColors.primary,
               fontWeight: FontWeight.w500,
             ),
           ),
           if (pending) ...<Widget>[
             const SizedBox(height: 6),
-            const LinearProgressIndicator(minHeight: 2, color: Color(0xFFD97706)),
+            LinearProgressIndicator(minHeight: 2, color: StudioColors.primary),
           ],
         ],
       ),
       trailing: pending
-          ? const SizedBox.square(
+          ? SizedBox.square(
               dimension: 20,
-              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFD97706)),
+              child: CircularProgressIndicator(strokeWidth: 2, color: StudioColors.primary),
             )
           : ready
           ? IconButton(
               key: Key('asrModelDelete-${option.id}'),
-              icon: const Icon(Icons.delete_outline, size: 18, color: Color(0xFFEF4444)),
+              icon: Icon(Icons.delete_outline, size: 18, color: StudioColors.error),
               tooltip: '删除此模型',
               onPressed: enabled ? onDelete : null,
             )
           : TextButton(
               key: Key('asrModelDownload-${option.id}'),
               onPressed: enabled ? onDownload : null,
-              child: const Text('下载', style: TextStyle(color: Color(0xFFD97706))),
+              child: Text('下载', style: TextStyle(color: StudioColors.primary)),
             ),
       onTap: enabled ? onSelect : null,
     );

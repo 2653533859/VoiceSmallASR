@@ -70,7 +70,7 @@ class ModeSwitchBar extends StatelessWidget {
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: StudioColors.surface,
         border: Border(
           bottom: BorderSide(color: StudioColors.border, width: 1),
@@ -114,7 +114,7 @@ class ModeSwitchBar extends StatelessWidget {
             unselectedLabelColor: StudioColors.textSecondary,
             tabs: <Widget>[
               // 工作室 / 文件转写
-              const Tab(
+              Tab(
                 height: 30,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -160,7 +160,7 @@ class ModeSwitchBar extends StatelessWidget {
                   ),
                 ),
               if (hasVideo)
-                const Tab(
+                Tab(
                   height: 30,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,

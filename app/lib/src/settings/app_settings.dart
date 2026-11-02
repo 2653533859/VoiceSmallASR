@@ -32,6 +32,9 @@ const String _translationModelKey = 'settings.translation.model';
 const String _translationTargetLanguageKey =
     'settings.translation.target_language';
 const String _translationGlossaryKey = 'settings.translation.glossary';
+const String _autoGlossaryKey = 'settings.translation.auto_glossary';
+const String _glossaryLearnedVideosKey =
+    'settings.translation.glossary_learned_videos';
 const String _translationReasoningEffortKey =
     'settings.translation.reasoning_effort';
 const String _translationMaxConcurrencyKey =
@@ -81,7 +84,6 @@ const String _cookiesFileKey = 'settings.download.cookies_file';
 const String _onboardingDoneKey = 'settings.onboarding.done';
 
 /// 播放器观看偏好。
-const String _videoCinemaModeKey = 'settings.video.cinema_mode';
 const String _videoFullscreenOnOpenKey = 'settings.video.fullscreen_on_open';
 
 /// 外部组件（yt-dlp / ffmpeg / ffprobe）的用户自定义路径。
@@ -124,6 +126,9 @@ enum ExportQuality {
   );
 }
 
+/// 术语表累计学习过的视频上限（LRU，超出后忘掉最早的）。
+const int kGlossaryLearnedVideosMax = 300;
+
 /// 「AI 建议」一次挑几条的可选档位，对应 Vimpo 的数量档位。
 const List<int> kHighlightCountChoices = <int>[3, 5, 8];
 
@@ -161,21 +166,16 @@ class HighlightSettings {
 
 /// 播放器观看偏好。
 ///
-/// 「影院模式」隐藏工具栏、时间线与字幕列表，只留画面和控制条——对应 Vimpo 的
-/// 放映室（`PlayerMode` + `cinemaAutoFullScreen`）；「打开视频时全屏」是它设置里
-/// 的「打开影片时全屏」。两项都默认关，不替用户改观看习惯。
+/// 「打开视频时全屏」对应 Vimpo 设置里的「打开影片时全屏」：本地视频、链接或
+/// 转写完成的视频一打开就进全屏，由播放器在媒体路径变化时执行。默认关，
+/// 不替用户改观看习惯。影院模式只在播放页内即时切换，不作为偏好持久化。
 class VideoViewingSettings {
-  const VideoViewingSettings({
-    this.cinemaMode = false,
-    this.fullscreenOnOpen = false,
-  });
+  const VideoViewingSettings({this.fullscreenOnOpen = false});
 
-  final bool cinemaMode;
   final bool fullscreenOnOpen;
 
-  VideoViewingSettings copyWith({bool? cinemaMode, bool? fullscreenOnOpen}) =>
+  VideoViewingSettings copyWith({bool? fullscreenOnOpen}) =>
       VideoViewingSettings(
-        cinemaMode: cinemaMode ?? this.cinemaMode,
         fullscreenOnOpen: fullscreenOnOpen ?? this.fullscreenOnOpen,
       );
 }
@@ -366,11 +366,19 @@ class AppSettingsRepository {
 
   /// 保存视频页字幕样式，不写入 API Key 或媒体内容。
   Future<void> saveSubtitleStyle(SubtitleStyle style) async {
+    final double? secondaryFontSize = style.secondaryFontSize;
+    final int? secondaryTextColor = style.secondaryTextColor;
     if (style.fontSize < 12.0 ||
         !style.fontSize.isFinite ||
         style.fontSize > 48.0 ||
+        (secondaryFontSize != null &&
+            (!secondaryFontSize.isFinite ||
+                secondaryFontSize < 12.0 ||
+                secondaryFontSize > 48.0)) ||
         style.textColor < 0 ||
         style.textColor > 0xFFFFFFFF ||
+        (secondaryTextColor != null &&
+            (secondaryTextColor < 0 || secondaryTextColor > 0xFFFFFFFF)) ||
         style.backgroundColor < 0 ||
         style.backgroundColor > 0xFFFFFFFF) {
       throw ArgumentError.value(style, 'style', '字幕样式包含无效值');
@@ -552,18 +560,15 @@ class AppSettingsRepository {
   Future<void> saveToolPath(String commandName, String path) =>
       _preferences.writeString(_toolPathKey(commandName), path.trim());
 
-  /// 读取播放器观看偏好（影院模式、打开视频时全屏）。
+  /// 读取播放器观看偏好（打开视频时全屏）。
   Future<VideoViewingSettings> loadVideoViewingSettings() async =>
       VideoViewingSettings(
-        cinemaMode:
-            await _preferences.readBool(_videoCinemaModeKey) ?? false,
         fullscreenOnOpen:
             await _preferences.readBool(_videoFullscreenOnOpenKey) ?? false,
       );
 
   /// 保存播放器观看偏好。
   Future<void> saveVideoViewingSettings(VideoViewingSettings settings) async {
-    await _preferences.writeBool(_videoCinemaModeKey, settings.cinemaMode);
     await _preferences.writeBool(
       _videoFullscreenOnOpenKey,
       settings.fullscreenOnOpen,
@@ -613,6 +618,36 @@ class AppSettingsRepository {
       HighlightSettings.clampCount(settings.count),
     );
     await _preferences.writeString(_highlightModelKey, settings.model.trim());
+  }
+
+  /// 术语表自动学习开关。没写过 = 开启（默认让术语表越用越厚）。
+  Future<bool> loadAutoGlossary() async =>
+      await _preferences.readBool(_autoGlossaryKey) ?? true;
+
+  Future<void> saveAutoGlossary(bool enabled) async {
+    await _preferences.writeBool(_autoGlossaryKey, enabled);
+  }
+
+  /// 已经学习过术语的视频路径（最新的在末尾）。同一视频只学一次，
+  /// 避免每次翻译都烧一遍 token。
+  Future<List<String>> loadGlossaryLearnedVideos() async {
+    final String? raw = await _preferences.readString(
+      _glossaryLearnedVideosKey,
+    );
+    if (raw == null || raw.isEmpty) return <String>[];
+    return raw
+        .split('\n')
+        .map((String line) => line.trim())
+        .where((String line) => line.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// 保存学习过的视频列表；超出 [kGlossaryLearnedVideosMax] 时丢掉最早的。
+  Future<void> saveGlossaryLearnedVideos(List<String> paths) async {
+    final List<String> tail = paths.length > kGlossaryLearnedVideosMax
+        ? paths.sublist(paths.length - kGlossaryLearnedVideosMax)
+        : paths;
+    await _preferences.writeString(_glossaryLearnedVideosKey, tail.join('\n'));
   }
 
   /// 首次引导是否已完成。没写过标记 = 未完成（首次启动）。

@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:vsasr_app/src/translation/openai_endpoint.dart';
 import 'package:vsasr_app/src/translation/provider_request_limiter.dart';
 import 'package:vsasr_app/src/translation/translation_cache.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
@@ -239,7 +240,7 @@ class ApiTranslationProvider
     http.Client? client,
     Duration timeout = const Duration(seconds: 30),
   }) : _apiKey = _requireApiKey(apiKey),
-       _endpoint = _buildEndpoint(endpoint),
+       _endpoint = resolveOpenAiEndpoint(endpoint),
        _model = _requireModel(model),
        _glossary = parseTranslationGlossary(glossary),
        _maxConcurrency = clampTranslationConcurrency(maxConcurrency),
@@ -250,7 +251,7 @@ class ApiTranslationProvider
        _ownsClient = client == null;
 
   final String _apiKey;
-  final Uri _endpoint;
+  final ResolvedOpenAiEndpoint _endpoint;
   final String _model;
   final Map<String, String> _glossary;
   final http.Client _client;
@@ -266,7 +267,7 @@ class ApiTranslationProvider
 
   /// 同一个 endpoint 的请求共用一个限流槽：不同服务商的额度互相独立。
   @override
-  String get limiterKey => '${_endpoint.host}${_endpoint.path}';
+  String get limiterKey => '${_endpoint.uri.host}${_endpoint.uri.path}';
 
   /// 该服务商建议的并发上限；限流器用它替代全局默认值。
   @override
@@ -338,7 +339,7 @@ class ApiTranslationProvider
       contextAfter: contextAfter,
     );
     final http.Response response = await _client
-        .post(_endpoint, headers: _headers(), body: jsonEncode(payload))
+        .post(_endpoint.uri, headers: _headers(), body: jsonEncode(payload))
         .timeout(_timeout);
 
     final Object? decoded = _decodeJson(response.body);
@@ -349,7 +350,11 @@ class ApiTranslationProvider
         retryAfter: _parseRetryAfter(response.headers['retry-after']),
       );
     }
-    return _parseTranslations(decoded, expected: texts.length);
+    return _parseTranslations(
+      decoded,
+      expected: texts.length,
+      responses: _endpoint.responses,
+    );
   }
   @override
   void close() {
@@ -390,32 +395,38 @@ class ApiTranslationProvider
         : _promptTemplate.contains('%@')
         ? _promptTemplate.replaceAll('%@', target)
         : '$_promptTemplate目标语言：$target。';
-    final Map<String, Object> payload = <String, Object>{
-      'model': _model,
-      'temperature': 0,
-      'messages': <Map<String, String>>[
-        <String, String>{
-          'role': 'system',
-          'content': <String>[
-            styleInstruction,
-            _kIoContract,
-            if (glossaryInstruction.isNotEmpty) glossaryInstruction,
-          ].join('\n'),
-        },
-        <String, String>{
-          'role': 'user',
-          'content': jsonEncode(<String, Object>{
-            'source_language': source.isEmpty || source == 'auto'
-                ? 'auto'
-                : source,
-            'target_language': target,
-            if (contextBefore.isNotEmpty) 'context_before': contextBefore,
-            'texts': texts,
-            if (contextAfter.isNotEmpty) 'context_after': contextAfter,
-          }),
-        },
-      ],
-    };
+    final String systemContent = <String>[
+      styleInstruction,
+      _kIoContract,
+      if (glossaryInstruction.isNotEmpty) glossaryInstruction,
+    ].join('\n');
+    final String userContent = jsonEncode(<String, Object>{
+      'source_language': source.isEmpty || source == 'auto' ? 'auto' : source,
+      'target_language': target,
+      if (contextBefore.isNotEmpty) 'context_before': contextBefore,
+      'texts': texts,
+      if (contextAfter.isNotEmpty) 'context_after': contextAfter,
+    });
+    final Map<String, Object> payload;
+    if (_endpoint.responses) {
+      // Responses 协议：系统提示走 instructions，用户内容走 input；
+      // 输出在 output[].content[] 里，取文本由 [_responseContentText] 负责。
+      payload = <String, Object>{
+        'model': _model,
+        'temperature': 0,
+        'instructions': systemContent,
+        'input': userContent,
+      };
+    } else {
+      payload = <String, Object>{
+        'model': _model,
+        'temperature': 0,
+        'messages': <Map<String, String>>[
+          <String, String>{'role': 'system', 'content': systemContent},
+          <String, String>{'role': 'user', 'content': userContent},
+        ],
+      };
+    }
     if (reasoningEffort != TranslationReasoningEffort.off) {
       payload['reasoning_effort'] = reasoningEffort.name;
     }
@@ -438,7 +449,9 @@ Future<List<String>> fetchTranslationModels({
   final Map<String, String> extraHeaders = parseTranslationCustomHeaders(
     customHeaders,
   );
-  final Uri modelsEndpoint = _buildModelsEndpoint(_buildEndpoint(endpoint));
+  final Uri modelsEndpoint = _buildModelsEndpoint(
+    resolveOpenAiEndpoint(endpoint).uri,
+  );
   final Duration requestTimeout = _requireTimeout(timeout);
   final http.Client requestClient = client ?? http.Client();
   final bool ownsClient = client == null;
@@ -527,7 +540,11 @@ Object? _decodeJson(String body) {
   }
 }
 
-List<String> _parseTranslations(Object? decoded, {required int expected}) {
+List<String> _parseTranslations(
+  Object? decoded, {
+  required int expected,
+  bool responses = false,
+}) {
   if (decoded is! Map<String, dynamic>) {
     throw const TranslationException('翻译 API 返回的 JSON 格式无效');
   }
@@ -536,17 +553,7 @@ List<String> _parseTranslations(Object? decoded, {required int expected}) {
     return _readStringList(direct, expected: expected);
   }
 
-  final dynamic choices = decoded['choices'];
-  if (choices is! List<dynamic> ||
-      choices.isEmpty ||
-      choices.first is! Map<String, dynamic>) {
-    throw const TranslationException('翻译 API 返回缺少 choices 或 translations');
-  }
-  final dynamic message = (choices.first as Map<String, dynamic>)['message'];
-  if (message is! Map<String, dynamic>) {
-    throw const TranslationException('翻译 API 返回缺少 choices[0].message');
-  }
-  final String content = _contentText(message['content']);
+  final String content = _responseContentText(decoded, responses: responses);
   final Object? parsed = _decodeJson(_stripCodeFence(content));
   if (parsed is List<dynamic>) {
     return _readStringList(parsed, expected: expected);
@@ -564,12 +571,56 @@ List<String> _parseTranslations(Object? decoded, {required int expected}) {
   throw const TranslationException('翻译 API 返回的 content 不是 JSON 字符串数组');
 }
 
+/// 从两种协议的响应里取出正文文本：Chat 在 choices[0].message.content，
+/// Responses 在 output_text 便捷字段或 output[].content[].text 里。
+String _responseContentText(
+  Map<String, dynamic> decoded, {
+  required bool responses,
+}) {
+  if (responses) {
+    final dynamic outputText = decoded['output_text'];
+    if (outputText is String && outputText.trim().isNotEmpty) {
+      return outputText;
+    }
+    final dynamic output = decoded['output'];
+    if (output is List<dynamic>) {
+      final StringBuffer buffer = StringBuffer();
+      for (final dynamic item in output) {
+        if (item is! Map<String, dynamic>) continue;
+        final dynamic content = item['content'];
+        if (content is! List<dynamic>) continue;
+        for (final dynamic part in content) {
+          if (part is Map<String, dynamic> && part['text'] is String) {
+            buffer.write(part['text'] as String);
+          }
+        }
+      }
+      if (buffer.isNotEmpty) return buffer.toString();
+    }
+    throw const TranslationException('翻译 API 返回缺少 output_text 或 output[].content');
+  }
+
+  final dynamic choices = decoded['choices'];
+  if (choices is! List<dynamic> ||
+      choices.isEmpty ||
+      choices.first is! Map<String, dynamic>) {
+    throw const TranslationException('翻译 API 返回缺少 choices 或 translations');
+  }
+  final dynamic message = (choices.first as Map<String, dynamic>)['message'];
+  if (message is! Map<String, dynamic>) {
+    throw const TranslationException('翻译 API 返回缺少 choices[0].message');
+  }
+  return _contentText(message['content']);
+}
+
 List<String> _readStringList(List<dynamic> values, {required int expected}) {
-  if (values.length != expected ||
-      values.any((dynamic value) => value is! String)) {
-    throw TranslationException(
-      '翻译 API 返回 ${values.length} 条结果，需要 $expected 条，无法安全对应字幕',
-    );
+  if (values.length != expected) {
+    throw TranslationAlignmentException(values.length, expected);
+  }
+  // 条目不是文本属于响应格式错误、不是「条数对不上」：抛普通
+  // TranslationException 让调用方直接失败，拆批重发只会白烧请求。
+  if (values.any((dynamic value) => value is! String)) {
+    throw const TranslationException('翻译 API 返回的译文条目不是文本，请检查接口配置');
   }
   return values.map((dynamic value) => (value as String).trim()).toList();
 }
@@ -629,20 +680,6 @@ Duration _requireTimeout(Duration value) {
   return value;
 }
 
-Uri _buildEndpoint(String value) {
-  final Uri endpoint;
-  try {
-    endpoint = Uri.parse(value.trim());
-  } on FormatException {
-    throw ArgumentError.value(value, 'endpoint', '不是有效的 URL');
-  }
-  if (endpoint.host.isEmpty ||
-      (endpoint.scheme != 'http' && endpoint.scheme != 'https')) {
-    throw ArgumentError.value(value, 'endpoint', '必须是 http 或 https URL');
-  }
-  return endpoint;
-}
-
 Uri _buildModelsEndpoint(Uri endpoint) {
   final List<String> segments = endpoint.pathSegments
       .where((String segment) => segment.isNotEmpty)
@@ -652,7 +689,8 @@ Uri _buildModelsEndpoint(Uri endpoint) {
       segments.last == 'completions') {
     segments.removeLast();
     segments.removeLast();
-  } else if (segments.isNotEmpty && segments.last == 'completions') {
+  } else if (segments.isNotEmpty &&
+      (segments.last == 'completions' || segments.last == 'responses')) {
     segments.removeLast();
   }
   if (segments.isEmpty || segments.last != 'models') {

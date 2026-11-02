@@ -15,6 +15,7 @@ import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/streaming_transcriber.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/diagnostics/video_transcription_report.dart';
+import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
@@ -648,6 +649,51 @@ void main() {
     expect(live.chunks, hasLength(3));
     expect(result.duration, 30);
     await c.shutdown();
+  });
+
+  test('识别进行中载入项目：先取消在跑任务再打开，不把用户挡在门外', () async {
+    final _BackpressureDecoder decoder = _BackpressureDecoder();
+    final Completer<void> firstChunkConsumed = Completer<void>();
+    final FakeLiveSession live = FakeLiveSession(
+      onAccept: (_, _) async {
+        if (!firstChunkConsumed.isCompleted) await firstChunkConsumed.future;
+      },
+    );
+    final TranscribeController c = TranscribeController(
+      decoder: decoder,
+      models: models(),
+      launch: ({
+        required AsrConfig config,
+        required bool allowDownload,
+        required ModelProgress onModelProgress,
+      }) async => _ProvidedLiveTranscriber(live),
+    );
+    addTearDown(c.shutdown);
+
+    final Future<Object?> running = c.transcribeFile('/tmp/long.wav');
+    await pumpEventQueue();
+    expect(c.busy, isTrue);
+
+    await c.loadProject(
+      VsasrProject(
+        mediaPath: '/tmp/opened.mp4',
+        config: AsrConfig(),
+        result: const TranscriptionResult(
+          segments: <Segment>[
+            Segment(text: '项目字幕', start: 0, end: 1, index: 0),
+          ],
+        ),
+      ),
+    );
+
+    expect(c.busy, isFalse);
+    expect(c.stage, JobStage.idle);
+    expect(c.filePath, '/tmp/opened.mp4');
+    expect(c.result?.segments.single.text, '项目字幕');
+    expect(c.errorText, isNull);
+    // 被抢占的任务静默退场，不把取消当成失败。
+    expect(await running, isNull);
+    firstChunkConsumed.complete();
   });
 
   test('播放列表切换后视频流式转写在当前块完成时立即取消并释放会话', () async {

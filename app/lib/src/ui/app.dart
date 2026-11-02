@@ -74,7 +74,7 @@ class VsasrApp extends StatefulWidget {
   State<VsasrApp> createState() => _VsasrAppState();
 }
 
-class _VsasrAppState extends State<VsasrApp> {
+class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
   ThemeMode _themeMode = ThemeMode.dark;
   AppThemeAccent _themeAccent = AppThemeAccent.amber;
 
@@ -84,6 +84,8 @@ class _VsasrAppState extends State<VsasrApp> {
   @override
   void initState() {
     super.initState();
+    // 跟随系统明暗时需要感知平台亮度变化。
+    WidgetsBinding.instance.addObserver(this);
     _loadTheme();
     unawaited(_restoreUiLanguage());
     unawaited(_loadOnboardingDone());
@@ -110,6 +112,20 @@ class _VsasrAppState extends State<VsasrApp> {
         widget.settings ?? AppSettingsRepository();
     unawaited(repository.saveThemeMode(mode));
     unawaited(repository.saveThemeAccent(accent));
+  }
+
+  /// 当前实际生效的明暗：跟随系统时取平台亮度。
+  Brightness get _effectiveBrightness => switch (_themeMode) {
+        ThemeMode.dark => Brightness.dark,
+        ThemeMode.light => Brightness.light,
+        ThemeMode.system =>
+          WidgetsBinding.instance.platformDispatcher.platformBrightness,
+      };
+
+  @override
+  void didChangePlatformBrightness() {
+    // 跟随系统时，系统明暗变化要重刷 StudioColors。
+    if (_themeMode == ThemeMode.system) setState(() {});
   }
 
   /// 启动时读一次界面语言。读不到就保持「跟随系统」，不阻塞首帧。
@@ -195,6 +211,7 @@ class _VsasrAppState extends State<VsasrApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // 先收实时会话再关 worker：会话活在 worker 的 isolate 里。
     if (_ownsLive) _live.dispose();
     if (_ownsController) _controller.dispose();
@@ -204,6 +221,12 @@ class _VsasrAppState extends State<VsasrApp> {
 
   @override
   Widget build(BuildContext context) {
+    // StudioColors 是命令式取色表：必须在构造 MaterialApp 之前按当前主题刷新，
+    // 子树取色才会与 Material 主题一致（此前切主题无效就是因为这里缺失）。
+    StudioColors.applyTheme(
+      brightness: _effectiveBrightness,
+      accent: _themeAccent,
+    );
     final Locale platformLocale =
         WidgetsBinding.instance.platformDispatcher.locale;
     final UiLanguage resolved = resolveUiLanguage(_uiLanguage, platformLocale);
@@ -238,9 +261,9 @@ class _VsasrAppState extends State<VsasrApp> {
         home: switch (_onboardingDone) {
           // 完成标记没读到前先垫一块中性底色：直接构造主界面会让更新检查、
           // 恢复队列这些首帧工作先跑一遍，引导结束后再跑一遍。
-          null => const ColoredBox(
+          null => ColoredBox(
             color: StudioColors.background,
-            child: SizedBox.expand(),
+            child: const SizedBox.expand(),
           ),
           true => HomePage(
             controller: _controller,

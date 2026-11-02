@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/asr_model_picker.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 class VimpoSpeechSettingsView extends StatefulWidget {
@@ -87,23 +88,23 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: const Color(0xFF141210),
+      color: StudioColors.background,
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
         children: <Widget>[
-          const Text(
+          Text(
             '语音识别',
             style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,
-              color: Color(0xFFEDEDED),
+              color: StudioColors.textPrimary,
               letterSpacing: -0.4,
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             '基于 sherpa-onnx + SenseVoice-Small，纯本地 CPU 推理，支持中/英/粤/日/韩多语种自动检测与标点生成。',
-            style: TextStyle(fontSize: 12.5, color: Color(0xFF8A827A)),
+            style: TextStyle(fontSize: 12.5, color: StudioColors.warmTextQuaternary),
           ),
           const SizedBox(height: 24),
 
@@ -117,27 +118,27 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                     width: 36,
                     height: 36,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF26211E),
+                      color: StudioColors.chromeFill,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFF38312B), width: 0.8),
+                      border: Border.all(color: StudioColors.inputBorder, width: 0.8),
                     ),
-                    child: const Icon(Icons.psychology_outlined, size: 20, color: Color(0xFFD97706)),
+                    child: Icon(Icons.psychology_outlined, size: 20, color: StudioColors.primary),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Text(
+                        Text(
                           'SenseVoice-Small (int8 ONNX)',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFEDEDED)),
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           widget.controller.modelReady ? '状态：已就绪 · 本地离线约 240 MB' : '状态：未就绪（需下载模型）',
                           style: TextStyle(
                             fontSize: 11,
-                            color: widget.controller.modelReady ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                            color: widget.controller.modelReady ? StudioColors.success : StudioColors.error,
                           ),
                         ),
                       ],
@@ -145,41 +146,48 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                   ),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: Color(0xFF38312B)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                       visualDensity: VisualDensity.compact,
                     ),
                     icon: _isDownloading
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 12,
                             height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.5, color: Color(0xFFD97706)),
+                            child: CircularProgressIndicator(strokeWidth: 1.5, color: StudioColors.primary),
                           )
-                        : const Icon(Icons.download_rounded, size: 14, color: Color(0xFFD97706)),
+                        : Icon(Icons.download_rounded, size: 14, color: StudioColors.primary),
                     label: Text(_isDownloading ? '正在下载…' : (widget.controller.modelReady ? '重新下载' : '下载模型')),
                     onPressed: _isDownloading ? null : _handleDownloadModel,
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
-              Row(
-                children: <Widget>[
-                  const Text('下载镜像源', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
-                  const Spacer(),
-                  DropdownButton<String>(
-                    value: _selectedSource,
-                    dropdownColor: const Color(0xFF211D1A),
-                    underline: const SizedBox.shrink(),
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFD4CDC5)),
-                    items: const <String>[
-                      'GitHub 官方源',
-                      '国内镜像 (ghfast.top)',
-                      '备用镜像 (gh-proxy.com)',
-                    ].map((s) => DropdownMenuItem<String>(value: s, child: Text(s))).toList(),
-                    onChanged: (String? val) {
-                      if (val != null) setState(() => _selectedSource = val);
-                    },
-                  ),
-                ],
+              Divider(color: StudioColors.chromeFill, height: 20),
+              // 手机宽下「标题 + 下拉」一行放不下（下拉按最长选项定宽），
+              // 用 Wrap 让下拉换到下一行；宽度够时与原来的 Row + Spacer 观感一致。
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    Text('下载镜像源', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
+                    DropdownButton<String>(
+                      value: _selectedSource,
+                      dropdownColor: StudioColors.chromeCard,
+                      underline: const SizedBox.shrink(),
+                      style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
+                      items: const <String>[
+                        'GitHub 官方源',
+                        '国内镜像 (ghfast.top)',
+                        '备用镜像 (gh-proxy.com)',
+                      ].map((s) => DropdownMenuItem<String>(value: s, child: Text(s))).toList(),
+                      onChanged: (String? val) {
+                        if (val != null) setState(() => _selectedSource = val);
+                      },
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
@@ -189,13 +197,13 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('默认语音语言', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('默认语音语言', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   DropdownButton<String>(
                     value: _language,
-                    dropdownColor: const Color(0xFF211D1A),
+                    dropdownColor: StudioColors.chromeCard,
                     underline: const SizedBox.shrink(),
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFD4CDC5)),
+                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: const <Map<String, String>>[
                       <String, String>{'code': 'auto', 'label': '自动识别'},
                       <String, String>{'code': 'zh', 'label': '中文（普通话）'},
@@ -213,18 +221,18 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               Row(
                 children: <Widget>[
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      const Text('推理线程数', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
-                      Text('推荐 2~4 线程以平衡 CPU 占用', style: const TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+                      Text('推理线程数', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
+                      Text('推荐 2~4 线程以平衡 CPU 占用', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
                     ],
                   ),
                   const Spacer(),
-                  Text('$_threads 线程', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFD97706))),
+                  Text('$_threads 线程', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.primary)),
                 ],
               ),
               Slider(
@@ -232,21 +240,21 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                 min: 1,
                 max: 8,
                 divisions: 7,
-                activeColor: const Color(0xFFD97706),
+                activeColor: StudioColors.primary,
                 onChanged: (double v) {
                   setState(() => _threads = v.toInt());
                   _saveSetting();
                 },
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               Material(
                 color: Colors.transparent,
                 child: SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('微弱声音优化预设 (+6 dB)', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
-                  subtitle: const Text('为原声音频施加增益并降低 VAD 分句阈值，专攻微弱对话', style: TextStyle(fontSize: 11, color: Color(0xFF7A7269))),
+                  title: Text('微弱声音优化预设 (+6 dB)', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
+                  subtitle: Text('为原声音频施加增益并降低 VAD 分句阈值，专攻微弱对话', style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint)),
                   value: _lowVolumePreset,
-                  activeTrackColor: const Color(0xFFD97706),
+                  activeTrackColor: StudioColors.primary,
                   onChanged: (bool val) {
                     setState(() => _lowVolumePreset = val);
                     _saveSetting();
@@ -274,7 +282,7 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
       padding: const EdgeInsets.only(bottom: 8, left: 4),
       child: Text(
         title,
-        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF8A827A), letterSpacing: 0.3),
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StudioColors.warmTextQuaternary, letterSpacing: 0.3),
       ),
     );
   }
@@ -282,9 +290,9 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
   Widget _buildSettingsCard({required List<Widget> children}) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1C1917),
+        color: StudioColors.surface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFF26211E), width: 0.8),
+        border: Border.all(color: StudioColors.chromeFill, width: 0.8),
       ),
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),

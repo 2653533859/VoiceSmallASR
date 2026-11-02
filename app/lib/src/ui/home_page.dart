@@ -14,16 +14,17 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/download/download_controller.dart';
+import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
 import 'package:vsasr_app/src/diagnostics/performance_log_store.dart';
 import 'package:vsasr_app/src/diagnostics/performance_report.dart';
 import 'package:vsasr_app/src/diagnostics/telemetry.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/batch_translation_cache.dart';
+import 'package:vsasr_app/src/player/highlight_suggester.dart';
 import 'package:vsasr_app/src/ui/batch_queue_store.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
-import 'package:vsasr_app/src/audio/yt_dlp_downloader.dart';
 import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
@@ -35,9 +36,12 @@ import 'package:vsasr_app/src/editor/timeline_exporter.dart';
 import 'package:vsasr_app/src/video/media_source.dart';
 import 'package:vsasr_app/src/video/watermark.dart';
 import 'package:vsasr_app/src/library/library_controller.dart';
+import 'package:vsasr_app/src/library/library_auto_transcribe_controller.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
 import 'package:vsasr_app/src/library/cover_extractor.dart';
+import 'package:vsasr_app/src/library/media_duration_probe.dart';
+import 'package:vsasr_app/src/library/trash.dart';
 import 'package:vsasr_app/src/ui/download/download_page.dart';
 import 'package:vsasr_app/src/ui/library/media_import_dialog.dart';
 import 'package:vsasr_app/src/ui/library/create_library_dialog.dart';
@@ -61,11 +65,13 @@ import 'package:vsasr_app/src/ui/batch_transcription_controller.dart';
 import 'package:vsasr_app/src/ui/home_export_coordinator.dart';
 import 'package:vsasr_app/src/ui/home_workflow_coordinator.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
+import 'package:vsasr_app/src/ui/transcription_task_scheduler.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/translation/translation_disclosure.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/ui/studio/studio_workspace.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
+import 'package:vsasr_app/src/video/remote_refill.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 import 'package:vsasr_app/src/ui/navigation/mode_switch_bar.dart';
@@ -107,6 +113,7 @@ class HomePage extends StatefulWidget {
     this.video,
     this.pickFile,
     this.pickBatchFiles,
+    this.pickImportFiles,
     this.pickProjectFile,
     this.pickSubtitleFile,
     this.loadProjectFile,
@@ -140,6 +147,10 @@ class HomePage extends StatefulWidget {
   /// 文件选择与保存。测试注入替身，默认走 `file_picker`。
   final PickFile? pickFile;
   final PickBatchFiles? pickBatchFiles;
+
+  /// 媒体导入的多选通道（影视墙「导入」按钮用）；测试可注入替身，
+  /// 默认走 `file_picker` 多选。
+  final PickBatchFiles? pickImportFiles;
   final PickProjectFile? pickProjectFile;
   final PickSubtitleFile? pickSubtitleFile;
   final LoadProjectFile? loadProjectFile;
@@ -191,6 +202,25 @@ class _HomePageState extends State<HomePage> {
   final BackgroundTaskRegistry _backgroundTasks = BackgroundTaskRegistry();
   TranscribeController? _folderWorker;
   FolderBatchController? _folderBatch;
+  TranscribeController? _libraryWorker;
+
+  /// 播放器手动识别用的独立 worker：不占主控制器的忙碌状态，也不用等导入队列。
+  TranscribeController? _playerWorker;
+
+  /// 正在后台手动识别的条目 id → 播放器状态文案；只对当前停留的条目显示。
+  final Map<String, String> _playerTranscribing = <String, String>{};
+
+  /// 导入后的自动识别 / 翻译流水线；识别 worker 懒建，随页面一起销毁。
+  late final LibraryAutoTranscribeController _autoTranscribe =
+      LibraryAutoTranscribeController(
+        transcribe: _transcribeForLibrary,
+        manualTranscribe: _transcribeForPlayer,
+        prepareTranslation: _prepareAutoTranslation,
+        cache: _batchTranslationCache,
+      );
+
+  /// 已经触发过影视墙刷新的自动任务条目 id（按条目去重，避免重复扫描）。
+  final Set<String> _handledAutoTaskIds = <String>{};
   final Set<String> _recordedFolderFailures = <String>{};
   bool _translationDisclosureAccepted = false;
   bool _liveTranslationDisclosureAccepted = false;
@@ -198,7 +228,21 @@ class _HomePageState extends State<HomePage> {
       widget.video ??
       VideoPlaybackController(backend: const _StubVideoPlayerBackend());
   late final bool _ownsVideo = widget.video == null;
-  late final LibraryController _library = widget.library ?? LibraryController();
+  /// 封面与时长都靠本机 ffmpeg；移动端没有可用的 ffmpeg，退化成空实现
+  /// （占位封面、时长 0）。资料库控制器与导入入库共用同一对实例。
+  static bool get _hasLocalFfmpeg => !(Platform.isAndroid || Platform.isIOS);
+  final CoverExtractor _coverExtractor = _hasLocalFfmpeg
+      ? const FfmpegCoverExtractor()
+      : const NoopCoverExtractor();
+  final MediaDurationProbe _durationProbe = _hasLocalFfmpeg
+      ? const FfmpegDurationProbe()
+      : const NoopDurationProbe();
+  late final LibraryController _library =
+      widget.library ??
+      LibraryController(
+        coverExtractor: _coverExtractor,
+        durationProbe: _durationProbe,
+      );
   late final bool _ownsLibrary = widget.library == null;
 
   /// 在线下载复用同一个资料库控制器，下载完成直接入库。
@@ -208,12 +252,26 @@ class _HomePageState extends State<HomePage> {
   late final bool _ownsDownload = widget.download == null;
   VimpoNavSection _navSection = VimpoNavSection.allVideos;
   bool _showSidebar = true;
+
+  /// 侧栏响应式收起：记录最近一次布局的宽窄与是否已校准。
+  bool _lastSidebarWide = true;
+  bool _sidebarSynced = false;
+
+  /// 当前收起是不是自动发生的（窄窗口）。手动收起后置假，
+  /// 回到宽窗口只恢复「非手动收起」的侧栏。
+  bool _sidebarAutoCollapsed = false;
   String? _activeMediaPath;
   String? _activeMovieTitle;
   String? _activeItemDirectory;
 
   /// 当前媒体的影视库条目 id（联网补画面要写回来源）。直接打开的文件为 null。
   String? _activeItemId;
+
+  /// 当前网络串流的来源记录：key 是喂给播放器的地址，切到别的媒体后自然失效。
+  ({String mediaPath, RemoteSourceRef ref})? _streamSource;
+
+  /// 已经为「联网补画面」触发过一次 yt-dlp 探测。
+  bool _ytDlpProbeStarted = false;
 
   /// 多轨剪辑工程。桌面端用本机 ffmpeg 导出，移动端没有 ffmpeg 就退化成空实现。
   late final TimelineEditorController _editor = TimelineEditorController(
@@ -235,6 +293,40 @@ class _HomePageState extends State<HomePage> {
   String _currentLibraryPath = '';
   bool _encodingHardSubtitles = false;
   double? _hardSubtitleProgress;
+
+  /// 窄窗口（<700）自动把侧栏收成图标导轨：条目（含设置入口）依然可达，
+  /// 只是不再占 220 宽；回到宽窗口自动恢复。手动收起/展开后置
+  /// [_sidebarAutoCollapsed] 为假，之后不再被自动逻辑覆盖。
+  void _syncSidebarForWidth(double width) {
+    final bool isWide = width >= 700;
+    if (_sidebarSynced && isWide == _lastSidebarWide) return;
+    _sidebarSynced = true;
+    _lastSidebarWide = isWide;
+    bool changed = false;
+    if (!isWide && _showSidebar) {
+      _showSidebar = false;
+      _sidebarAutoCollapsed = true;
+      changed = true;
+    } else if (isWide && !_showSidebar && _sidebarAutoCollapsed) {
+      _showSidebar = true;
+      _sidebarAutoCollapsed = false;
+      changed = true;
+    }
+    if (changed) {
+      // 侧栏开关在本次布局前已构建，状态下一帧刷新。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// 手动收起 / 展开侧栏（图标导轨 <-> 完整）。
+  void _toggleSidebar() {
+    setState(() {
+      _showSidebar = !_showSidebar;
+      _sidebarAutoCollapsed = false;
+    });
+  }
 
   Future<void> _initLibrary() async {
     if (widget.settings != null) {
@@ -261,6 +353,24 @@ class _HomePageState extends State<HomePage> {
   /// 启动后按设置自动查一次更新：只提示「发现新版本」，失败保持安静。
   ///
   /// 没拿到版本号时（测试或 PackageInfo 失败）直接跳过，避免测试里发网络请求。
+  /// 已经自动进过全屏的媒体路径：同一个媒体从影视墙回到播放页时不再进第二次。
+  String? _autoFullscreenedPath;
+
+  /// 播放器问「这个媒体要不要自动进全屏」：看设置开关，且每个媒体只进一次。
+  Future<bool> _shouldFullscreenOnOpen(String mediaPath) async {
+    if (_autoFullscreenedPath == mediaPath) return false;
+    bool enabled;
+    try {
+      enabled =
+          (await _settingsRepository.loadVideoViewingSettings()).fullscreenOnOpen;
+    } on Object {
+      return false;
+    }
+    if (!enabled) return false;
+    _autoFullscreenedPath = mediaPath;
+    return true;
+  }
+
   Future<void> _maybeAutoCheckUpdate() async {
     final AppVersion? current = AppVersion.tryParse(widget.appVersion ?? '');
     if (current == null) return;
@@ -296,6 +406,15 @@ class _HomePageState extends State<HomePage> {
 
   AppSettingsRepository get _settingsRepository =>
       widget.settings ?? AppSettingsRepository();
+
+  /// 保存视频页字幕样式；保存失败不打断播放（样式只是界面偏好）。
+  Future<void> _saveSubtitleStyleSafely(SubtitleStyle style) async {
+    try {
+      await _settingsRepository.saveSubtitleStyle(style);
+    } on Object {
+      // 磁盘或权限问题不值得惊动用户，保留播放器里的当前样式。
+    }
+  }
   BatchTranslationCache get _batchTranslationCache =>
       widget.batchTranslationCache ?? const BatchTranslationCache();
 
@@ -312,6 +431,7 @@ class _HomePageState extends State<HomePage> {
       performanceLog: widget.performanceLogStore ?? PerformanceLogStore(),
       onError: _showWorkflowError,
     )..init();
+    _autoTranscribe.addListener(_onAutoTranscribeChanged);
     // build 之后再查模型，避免在 initState 里同步 notifyListeners。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.controller.refreshModel();
@@ -666,31 +786,109 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// 直接播一个网络地址（mp4 直链或 m3u8 都行）。
+  /// 播一个网络地址：媒体直链（mp4 / m3u8 等）直接喂播放器，
+  /// 网页地址（B 站、YouTube 之类）先用 yt-dlp 解析出直链再播。
   ///
   /// 网络串流没有本地文件：不建条目目录、不写片段、也不启动识别。
   /// 旧的识别结果要清掉，否则上一部片子的字幕会压在这条流上。
   Future<void> _openNetworkStream(String url) async {
+    final String pageUrl = url.trim();
+    if (pageUrl.isEmpty) return;
     // 正在跑的识别/翻译先取消并阻止迟到结果写回，再清空旧字幕——
     // 否则上一部片子的字会压在这条流上。
     unawaited(widget.controller.cancelCurrentTask());
     widget.controller.clearResult();
-    try {
-      await _video.open(url);
-    } catch (error) {
+
+    String mediaUrl = pageUrl;
+    RemoteSourceRef? remote;
+    if (!looksLikeDirectMediaUrl(pageUrl)) {
+      final String? ytDlp = await _ensureYtDlpPath();
       if (!mounted) return;
-      _showWorkflowError('打开网络地址失败：$error');
-      return;
+      if (ytDlp == null) {
+        // 没有 yt-dlp 就按原样交给播放器碰碰运气，但要把原因说清楚。
+        _showWorkflowError(
+          '未找到 yt-dlp，网页地址可能无法直接播放；可在「下载」页部署组件后重试',
+        );
+      } else {
+        try {
+          remote = await DirectUrlResolver(executable: ytDlp).resolve(
+            RemoteSourceRef(pageUrl: pageUrl),
+            options: await _downloadOptionsFromSettings(),
+          );
+          mediaUrl = remote.directUrl ?? pageUrl;
+        } on Object catch (error) {
+          if (!mounted) return;
+          _showWorkflowError('解析在线视频地址失败：$error');
+          return;
+        }
+      }
     }
     if (!mounted) return;
+
+    await _video.open(mediaUrl);
+    if (!mounted) return;
+    final String? openError = _video.errorText;
+    if (openError != null) {
+      // open() 不抛异常，失败只写进 errorText；不提示的话界面就一声不响地停在旧画面。
+      _showWorkflowError(openError);
+      return;
+    }
+    final ({String mediaPath, RemoteSourceRef ref})? stream =
+        remote == null ? null : (mediaPath: mediaUrl, ref: remote);
     setState(() {
-      _activeMediaPath = url;
-      _activeMovieTitle = mediaSourceLabel(url);
+      _activeMediaPath = mediaUrl;
+      _activeMovieTitle = mediaSourceLabel(pageUrl);
       _activeItemDirectory = null;
       _activeItemId = null;
       _activeClips = <LibraryClip>[];
+      _streamSource = stream;
       _navSection = VimpoNavSection.nowPlaying;
     });
+  }
+
+  /// 当前播放的网络串流的来源记录；切到别的媒体后为空。
+  RemoteSourceRef? get _activeStreamSource {
+    final ({String mediaPath, RemoteSourceRef ref})? stream = _streamSource;
+    if (stream == null || stream.mediaPath != _activeMediaPath) return null;
+    return stream.ref;
+  }
+
+  /// 播放器重新解析了直链（过期补画面）：跟着记下来，下次过期判定才准。
+  void _updateStreamSource(RemoteSourceRef ref) {
+    final String? mediaPath = _activeMediaPath;
+    if (mediaPath == null || _activeItemId != null) return;
+    setState(() => _streamSource = (mediaPath: mediaPath, ref: ref));
+  }
+
+  /// 网络流 / 下载用的选项：只带设置页里保存的登录信息，其余默认。
+  Future<DownloadOptions> _downloadOptionsFromSettings() async {
+    try {
+      final DownloadCookieOptions cookies =
+          await _settingsRepository.loadDownloadCookieOptions();
+      return cookies.applyTo(const DownloadOptions());
+    } on Object {
+      return const DownloadOptions();
+    }
+  }
+
+  /// 拿到可用的 yt-dlp 路径；没解析过或上次没找到就再探测一次，找不到返回 null。
+  Future<String?> _ensureYtDlpPath() async {
+    final ToolResolution? known = _download.ytDlp;
+    if (known != null && known.available) return known.path;
+    final ToolResolution fresh = await _download.checkTools();
+    return fresh.available ? fresh.path : null;
+  }
+
+  /// 后台把 yt-dlp 找出来并刷新界面：播放器的「联网补画面」按钮靠它拿到工具路径，
+  /// 否则要先进过一次下载页才会亮。
+  void _ensureYtDlpResolved() {
+    if (_ytDlpProbeStarted || (_download.ytDlp?.available ?? false)) return;
+    _ytDlpProbeStarted = true;
+    unawaited(
+      _download.checkTools().then((_) {
+        if (mounted) setState(() {});
+      }),
+    );
   }
 
   /// 剪辑导出时问目标路径。file_picker 12 会先写 0 字节占位文件，
@@ -712,28 +910,145 @@ class _HomePageState extends State<HomePage> {
     return saved.isScheme('file') ? saved.toFilePath() : saved.toString();
   }
 
+  /// 要导入的媒体文件（可多选）：优先用注入替身，其次单文件替身，
+  /// 都没有时走 `file_picker` 多选。
+  Future<List<String>> _pickImportFiles() async {
+    final PickBatchFiles? injected = widget.pickImportFiles;
+    if (injected != null) return injected();
+    final PickFile? single = widget.pickFile;
+    if (single != null) {
+      final String? path = await single();
+      return path == null ? const <String>[] : <String>[path];
+    }
+    final List<PlatformFile> picked = await FilePicker.pickFiles(
+      dialogTitle: '选择要导入的音频或视频（可多选）',
+      type: FileType.custom,
+      allowedExtensions: kSupportedAudioExtensions,
+    );
+    final List<String?> rawPaths = picked
+        .map((PlatformFile file) => file.path)
+        .toList(growable: false);
+    if (rawPaths.any((String? path) => path == null)) {
+      throw const FormatException(
+        '导入需要可访问的本地文件路径，请逐个选择或先将文件保存到本机',
+      );
+    }
+    return rawPaths.whereType<String>().toList(growable: false);
+  }
+
   Future<void> _openFile() async {
-    final String? path = await _pickFile();
-    if (path == null) return;
     if (widget.legacyStudio) {
+      // 旧版工作室只做「选文件 → 识别」，不进影视库。
+      final String? path = await _pickFile();
+      if (path == null) return;
       await widget.controller.transcribeFile(path);
       return;
     }
 
+    List<String> paths;
+    try {
+      paths = await _pickImportFiles();
+    } on FormatException catch (error) {
+      _showWorkflowError(error.message);
+      return;
+    }
+    if (paths.isEmpty || !mounted) return;
+    await _importPaths(paths);
+  }
+
+  /// 把本地文件拖进影视墙：按支持的格式筛一遍，再走与选文件相同的导入流程。
+  Future<void> _handleDropMedia(List<String> paths) async {
+    if (widget.legacyStudio) return;
+    final List<String> accepted = <String>[];
+    int skipped = 0;
+    for (final String path in paths) {
+      final String ext = p.extension(path).toLowerCase().replaceFirst('.', '');
+      if (ext.isNotEmpty && kSupportedAudioExtensions.contains(ext)) {
+        accepted.add(path);
+      } else {
+        skipped++;
+      }
+    }
+    if (!mounted) return;
+    if (skipped > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已忽略 $skipped 个不支持的文件，只导入音频和视频')),
+      );
+    }
+    if (accepted.isEmpty) return;
+    await _importPaths(accepted);
+  }
+
+  /// 选好或拖入的路径统一从这里入库：先问导入方式，再逐个登记。
+  Future<void> _importPaths(List<String> paths) async {
     MediaImportStrategy strategy = MediaImportStrategy.link;
     bool autoOpen = true;
+    bool autoTranscribe = true;
+    bool autoTranslate = true;
 
-    if (widget.pickFile == null) {
+    if (widget.pickFile == null && widget.pickImportFiles == null) {
       if (!mounted) return;
       final MediaImportChoice? choice = await showDialog<MediaImportChoice>(
         context: context,
-        builder: (BuildContext ctx) => MediaImportDialog(videoPath: path),
+        builder: (BuildContext ctx) => MediaImportDialog(videoPaths: paths),
       );
       if (choice == null || !mounted) return;
       strategy = choice.strategy;
       autoOpen = choice.autoOpen;
+      autoTranscribe = choice.autoTranscribe;
+      autoTranslate = choice.autoTranslate;
     }
 
+    int imported = 0;
+    for (final String path in paths) {
+      if (!mounted) return;
+      try {
+        final bool ok = await _importOne(
+          path,
+          strategy: strategy,
+          // 立即打开只在单文件导入时生效；批量导入一律后台识别。
+          autoOpen: autoOpen && paths.length == 1,
+          autoTranscribe: autoTranscribe,
+          autoTranslate: autoTranslate,
+        );
+        if (ok) imported++;
+      } on Object catch (error) {
+        _showWorkflowError('导入《${p.basename(path)}》失败：$error');
+      }
+    }
+
+    if (!mounted || imported == 0) return;
+    if (paths.length > 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            autoTranscribe
+                ? '已导入 $imported 部影片，正在后台自动识别字幕'
+                : '已导入 $imported 部影片至当前影视库',
+          ),
+        ),
+      );
+    } else if (!autoOpen) {
+      final String title = paths.first.split('/').last.split('\\').last;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            autoTranscribe ? '已导入《$title》，正在后台自动识别字幕' : '已导入《$title》至当前影视库',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// 导入单个文件：登记条目（可选复制），按需立即打开并识别，
+  /// 或交给后台自动流水线识别。返回是否已受理。
+  Future<bool> _importOne(
+    String path, {
+    required MediaImportStrategy strategy,
+    required bool autoOpen,
+    required bool autoTranscribe,
+    required bool autoTranslate,
+  }) async {
     final String id = LibraryItem.newId('$path@${DateTime.now().microsecondsSinceEpoch}');
     final String title = path.split('/').last.split('\\').last;
     final String shortId = LibraryItem.shortId(id).toUpperCase();
@@ -752,11 +1067,35 @@ class _HomePageState extends State<HomePage> {
         // 异步拷贝：大视频用 copySync 会把 UI isolate 卡死到拷完为止。
         await File(path).copy(destPath);
         targetVideoPath = destPath;
-      } catch (_) {
+      } catch (error) {
+        // 复制失败不阻断导入：回退成引用原文件，但要让用户知道，
+        // 否则用户按「已复制」的预期删掉源文件后条目会失效。
         targetVideoPath = path;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('《$title》复制到影视库失败（$error），已改为引用原文件'),
+            ),
+          );
+        }
       }
     }
-    if (!mounted) return;
+    if (!mounted) return false;
+
+    // 异步建立影视库元数据与抽取封面，不阻塞识别流水线。
+    final Future<void>? itemWrite = itemDir == null
+        ? null
+        : _writeImportedItem(
+            itemDir: itemDir,
+            item: LibraryItem(
+              id: id,
+              title: title,
+              coverFile: 'cover.jpg',
+              createdAt: DateTime.now().toUtc(),
+              linkedVideo: targetVideoPath,
+              folderName: folderName,
+            ),
+          );
 
     if (autoOpen) {
       unawaited(_video.open(targetVideoPath));
@@ -768,34 +1107,265 @@ class _HomePageState extends State<HomePage> {
         _activeClips = <LibraryClip>[];
         _navSection = VimpoNavSection.nowPlaying;
       });
-      unawaited(widget.controller.transcribeFile(targetVideoPath));
+      if (autoTranscribe) {
+        unawaited(
+          _transcribeImportedForeground(
+            videoPath: targetVideoPath,
+            itemId: id,
+            itemDirectory: itemDir?.path,
+            title: title,
+            translate: autoTranslate,
+            itemWrite: itemWrite,
+          ),
+        );
+      }
+      return true;
     }
 
-    // 异步建立影视库元数据与抽取封面，不阻塞识别流水线
-    if (itemDir != null) {
+    if (autoTranscribe && itemDir != null) {
       unawaited(
-        _writeImportedItem(
-          itemDir: itemDir,
-          item: LibraryItem(
-            id: id,
-            title: title,
-            coverFile: 'cover.jpg',
-            createdAt: DateTime.now().toUtc(),
-            linkedVideo: targetVideoPath,
-            folderName: folderName,
-          ),
+        _enqueueAutoTranscribe(
+          itemId: id,
+          itemDirectory: itemDir.path,
+          videoPath: targetVideoPath,
+          title: title,
+          translate: autoTranslate,
+          itemWrite: itemWrite,
         ),
       );
     }
+    return true;
+  }
 
-    if (!autoOpen && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入《$title》至当前影视库')),
-      );
+  /// 等条目元数据先落盘，再交给后台流水线，避免写回字幕时读不到 item.json。
+  Future<void> _enqueueAutoTranscribe({
+    required String itemId,
+    required String itemDirectory,
+    required String videoPath,
+    required String title,
+    required bool translate,
+    Future<void>? itemWrite,
+  }) async {
+    if (itemWrite != null) await itemWrite;
+    if (!mounted) return;
+    _autoTranscribe.enqueue(
+      itemId: itemId,
+      itemDirectory: itemDirectory,
+      videoPath: videoPath,
+      title: title,
+      translate: translate,
+    );
+  }
+
+  /// 导入后立即打开的路径：识别仍由主控制器前台完成（播放器逐步上屏），
+  /// 完成后把字幕补写进影视库条目，并按需翻译成中文。
+  Future<void> _transcribeImportedForeground({
+    required String videoPath,
+    required String itemId,
+    required String? itemDirectory,
+    required String title,
+    required bool translate,
+    Future<void>? itemWrite,
+  }) async {
+    final ({TranscriptionResult result, PerformanceReport report})? output =
+        await widget.controller.transcribeFile(videoPath);
+    final String? directory = itemDirectory;
+    if (output == null || directory == null) return;
+    if (itemWrite != null) await itemWrite;
+    if (!mounted) return;
+    // 完成提示由本方法统一弹出；预登记避免流水线终态监听再弹一条重复的。
+    _handledAutoTaskIds.add(itemId);
+    final ({bool ok, bool translated, String? message}) saved =
+        await _autoTranscribe.saveRecognized(
+          itemId: itemId,
+          itemDirectory: directory,
+          videoPath: videoPath,
+          title: title,
+          result: output.result,
+          translate: translate,
+        );
+    if (!mounted) return;
+    final String message = !saved.ok
+        ? '《$title》识别完成，但字幕写入影视库失败'
+        : saved.translated
+        ? '《$title》字幕已识别并翻译为中文，已写入影视库'
+        : saved.message == null
+        ? '《$title》字幕已识别并写入影视库'
+        : '《$title》字幕已写入影视库；${saved.message}';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 后台让路重试的总预算：前台转写可能持续十几分钟，等它结束再接手；
+  /// 超过预算仍在被抢占，基本是卡死而不是短暂占用，判失败。
+  static const Duration _backgroundRetryBudget = Duration(minutes: 30);
+
+  /// 让路重试的间隔：3 秒起指数退避，封顶 5 分钟。
+  static Duration _backgroundRetryDelay(int attempt) {
+    final int exponent = attempt < 0 ? 0 : (attempt > 7 ? 7 : attempt);
+    final int seconds = 3 << exponent;
+    return Duration(seconds: seconds > 300 ? 300 : seconds);
+  }
+
+  /// 导入流水线的识别通道：后台优先级，排在实时字幕与用户任务之后。
+  Future<TranscriptionResult> _transcribeForLibrary(
+    String path, {
+    void Function(TranscriptionResult result)? onUpdate,
+    bool Function()? isCancelled,
+  }) => _transcribeInBackground(
+    path,
+    worker: _ensureLibraryWorker(),
+    priority: TranscriptionTaskPriority.backgroundCache,
+    onUpdate: onUpdate,
+    isCancelled: isCancelled,
+  );
+
+  /// 播放器手动识别的通道：用户任务优先级、独立 worker，不用等导入队列，
+  /// 也不占主控制器的结果与忙碌状态。
+  Future<TranscriptionResult> _transcribeForPlayer(
+    String path, {
+    void Function(TranscriptionResult result)? onUpdate,
+    bool Function()? isCancelled,
+  }) => _transcribeInBackground(
+    path,
+    worker: _ensurePlayerWorker(),
+    priority: TranscriptionTaskPriority.userTask,
+    onUpdate: onUpdate,
+    isCancelled: isCancelled,
+  );
+
+  /// 后台识别通道的公共部分：用独立 worker（不占主界面的结果与忙碌状态）；
+  /// 被更高优先级任务抢占、或该 worker 正被上一个后台任务占着时让路后重试。
+  Future<TranscriptionResult> _transcribeInBackground(
+    String path, {
+    required TranscribeController worker,
+    required TranscriptionTaskPriority priority,
+    void Function(TranscriptionResult result)? onUpdate,
+    bool Function()? isCancelled,
+  }) async {
+    worker.setOfflineMode(widget.controller.offlineMode);
+    await worker.applyConfig(widget.controller.config, markProjectChange: false);
+    Duration retryBudget = _backgroundRetryBudget;
+    // 预算内睡掉退避间隔返回 true；预算耗尽返回 false（调用方 rethrow）。
+    Future<bool> waitBeforeRetry(int attempt) async {
+      final Duration delay = _backgroundRetryDelay(attempt);
+      if (retryBudget < delay) return false;
+      retryBudget -= delay;
+      await Future<void>.delayed(delay);
+      return true;
+    }
+    for (int attempt = 0; ; attempt++) {
+      if (isCancelled?.call() ?? false) {
+        throw StateError('后台识别已取消');
+      }
+      try {
+        return await worker.transcribeVideoStream(
+          path,
+          taskPriority: priority,
+          onUpdate: onUpdate,
+          isCancelled: isCancelled,
+        );
+      } on TranscriptionTaskPreempted {
+        if ((isCancelled?.call() ?? false) || !await waitBeforeRetry(attempt)) {
+          rethrow;
+        }
+      } on StateError catch (error) {
+        // 只对「worker 正被别的任务占用」让路重试；解码类真错误立即失败。
+        if (!error.message.contains('当前正在处理另一个文件')) rethrow;
+        if ((isCancelled?.call() ?? false) || !await waitBeforeRetry(attempt)) {
+          rethrow;
+        }
+      }
     }
   }
 
-  /// 把导入的条目写进资料库：缺 library.json 时先建库；item.json 走
+  TranscribeController _ensureLibraryWorker() =>
+      _libraryWorker ??= _newBackgroundWorker();
+
+  TranscribeController _ensurePlayerWorker() =>
+      _playerWorker ??= _newBackgroundWorker();
+
+  /// 后台识别用的轻量控制器：与主控制器共用调度器与 worker 池。
+  TranscribeController _newBackgroundWorker() => TranscribeController(
+    decoder: widget.controller.decoder,
+    config: widget.controller.config,
+    offlineMode: widget.controller.offlineMode,
+    scheduler: widget.controller.scheduler,
+    workerPool: widget.controller.workerPool,
+    launch: widget.controller.launch,
+    // 与主控制器共用同一个全局上报入口。
+    telemetry: telemetry,
+  );
+
+  /// 导入后自动翻译的 provider 装配；未配置服务或读密钥失败时返回 null（跳过翻译）。
+  Future<LibraryAutoTranslationConfig?> _prepareAutoTranslation() async {
+    try {
+      final TranslationApiSettings settings =
+          await _settingsRepository.loadTranslationApiSettings();
+      final TranslationProvider provider =
+          await _createBatchTranslationProvider(settings);
+      return LibraryAutoTranslationConfig(
+        provider: provider,
+        targetLanguage: isChineseLanguageCode(settings.targetLanguage)
+            ? settings.targetLanguage.trim()
+            : 'zh-CN',
+        providerScope: _batchProviderScope(settings),
+        contextWindowSize: settings.contextWindowSize,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 流水线任务进入终态时刷新影视墙并提示结果（每条只处理一次）。
+  void _onAutoTranscribeChanged() {
+    bool needsRescan = false;
+    for (final LibraryAutoTask task in _autoTranscribe.tasks) {
+      if (!task.isTerminal) continue;
+      needsRescan = true;
+      if (!_handledAutoTaskIds.add(task.itemId)) continue;
+      if (!mounted) continue;
+      if (task.phase == LibraryAutoPhase.failed) {
+        _backgroundTasks.recordFailure(
+          title: '导入自动识别',
+          message: '《${task.title}》自动识别失败',
+          filePath: task.videoPath,
+        );
+      } else if (task.translated) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('《${task.title}》字幕已识别并翻译为中文')),
+        );
+      } else if (task.note != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('《${task.title}》：${task.note}')),
+        );
+      }
+    }
+    if (needsRescan && mounted) {
+      unawaited(_scanLibrary());
+    }
+  }
+
+  /// 把导入后自动识别 / 翻译的进度合并进影视墙卡片状态。
+  List<MediaItemRecord> _mergeAutoTranscribeProgress(
+    List<MediaItemRecord> items,
+  ) {
+    final List<LibraryAutoTask> tasks = _autoTranscribe.tasks;
+    if (tasks.isEmpty) return items;
+    return items.map((MediaItemRecord item) {
+      final LibraryAutoTask? task = _autoTranscribe.taskFor(item.id);
+      if (task == null || task.isTerminal) return item;
+      final MediaTaskPhase phase = switch (task.phase) {
+        LibraryAutoPhase.queued => MediaTaskPhase.queued,
+        LibraryAutoPhase.transcribing => MediaTaskPhase.transcribing,
+        LibraryAutoPhase.translating => MediaTaskPhase.translating,
+        LibraryAutoPhase.completed || LibraryAutoPhase.failed =>
+          MediaTaskPhase.completed,
+      };
+      return item.copyWith(taskPhase: phase, progress: task.progress ?? 0);
+    }).toList(growable: false);
+  }
+
+  /// 把导入的条目写进资料库：缺 library.json 时先建库；探一次时长后 item.json 走
   /// [MediaLibraryStore.saveItemAt] 原子写入，结构与 [LibraryItem.toJson] 一致，
   /// 不再手写一份字段不全的 JSON；最后抽封面、刷新影视墙。
   Future<void> _writeImportedItem({
@@ -810,12 +1380,18 @@ class _HomePageState extends State<HomePage> {
           title: p.basenameWithoutExtension(_currentLibraryPath),
         );
       }
-      await const MediaLibraryStore().saveItemAt(itemDir.path, item);
+      // 时长写进 item.json 影视墙卡片才有得显示；探测不到（没有 ffmpeg）保持 0。
+      final String videoPath = item.linkedVideo!;
+      final Duration? duration = await _durationProbe.probe(videoPath);
+      await const MediaLibraryStore().saveItemAt(
+        itemDir.path,
+        duration == null ? item : item.copyWith(duration: duration),
+      );
       try {
-        await const FfmpegCoverExtractor().extractCover(
-          videoPath: item.linkedVideo!,
+        await _coverExtractor.extractCover(
+          videoPath: videoPath,
           outputDirectory: itemDir.path,
-          seekTo: const Duration(seconds: 5),
+          seekTo: coverSeekFor(duration, preferred: const Duration(seconds: 5)),
         );
       } catch (_) {
         // 没有 ffmpeg 也不影响入库，只是没封面。
@@ -869,10 +1445,10 @@ class _HomePageState extends State<HomePage> {
       final bool? init = await showDialog<bool>(
         context: context,
         builder: (BuildContext ctx) => AlertDialog(
-          title: const Text('初始化影视库？', style: TextStyle(color: Color(0xFFEDEDED), fontSize: 14)),
+          title: Text('初始化影视库？', style: TextStyle(color: StudioColors.textPrimary, fontSize: 14)),
           content: Text(
             '目录“${p.basename(pickedDir)}”中未发现 library.json。\n是否在此目录中初始化为新影视库？',
-            style: const TextStyle(color: Color(0xFF9E968F), fontSize: 12),
+            style: TextStyle(color: StudioColors.warmTextTertiary, fontSize: 12),
           ),
           actions: <Widget>[
             TextButton(
@@ -880,7 +1456,7 @@ class _HomePageState extends State<HomePage> {
               child: const Text('取消'),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
+              style: FilledButton.styleFrom(backgroundColor: StudioColors.primary),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('初始化并打开'),
             ),
@@ -1055,7 +1631,100 @@ class _HomePageState extends State<HomePage> {
   void _syncLibraryController() {
     final String path = _currentLibraryPath;
     if (path.isEmpty || _library.libraryPath == path) return;
-    unawaited(_library.open(path));
+    unawaited(_openLibraryAndBackfill(path));
+  }
+
+  /// 打开资料库后给早期条目补封面与时长（当初抽帧失败、或从没探测过），
+  /// 有补上的就刷新影视墙；什么都不缺时一个子进程都不起。
+  Future<void> _openLibraryAndBackfill(String path) async {
+    await _library.open(path);
+    if (!mounted || _library.status != LibraryStatus.ready) return;
+    final int covers = await _library.backfillCovers();
+    final int durations = await _library.backfillDurations();
+    if (!mounted || covers + durations == 0) return;
+    await _scanLibrary();
+  }
+
+  /// 影视墙卡片菜单「移到废纸篓」：确认后把条目目录交给 [LibraryController.removeItem]。
+  ///
+  /// 默认进系统废纸篓、可放回；没有废纸篓的平台（Windows / Android）再问一次是否
+  /// 永久删除。链接入库的条目只删字幕、封面与片段标记，原视频文件不动；拷贝入库的
+  /// 会连视频一起进废纸篓，确认框按 [LibraryController.holdsVideoFile] 区分说明。
+  Future<void> _handleDeleteMediaRecord(MediaItemRecord item) async {
+    if (_library.status != LibraryStatus.ready || _library.itemById(item.id) == null) {
+      _showWorkflowError('「${item.title}」不在当前影视库里，无法从影视库删除');
+      return;
+    }
+    final bool holdsVideo = _library.holdsVideoFile(item.id);
+    final bool? confirmed = await _confirmDeleteMedia(
+      title: '移到废纸篓？',
+      message: holdsVideo
+          ? '「${item.title}」的字幕、封面、片段标记和入库时拷贝的视频文件都会移到废纸篓，'
+                '可以从废纸篓放回。'
+          : '「${item.title}」的字幕、封面和片段标记会移到废纸篓，可以从废纸篓放回；'
+                '原视频文件不受影响。',
+      confirmLabel: '移到废纸篓',
+    );
+    if (confirmed != true || !mounted) return;
+    TrashResult? result = await _library.removeItem(item.id);
+    if (!mounted) return;
+    if (result?.outcome == TrashOutcome.unsupported) {
+      final bool? permanent = await _confirmDeleteMedia(
+        title: '永久删除？',
+        message: '${result!.description}。永久删除后无法恢复，确定继续吗？',
+        confirmLabel: '永久删除',
+      );
+      if (permanent != true || !mounted) return;
+      result = await _library.removeItem(item.id, permanent: true);
+      if (!mounted) return;
+    }
+    if (result == null || !result.isGone) {
+      _showWorkflowError(result?.description ?? '条目已不在影视库里');
+      return;
+    }
+    if (_activeItemId == item.id) {
+      // 正在播放的就是它：目录已经不在了，片段与抽帧不能再往里写。
+      setState(() {
+        _activeItemDirectory = null;
+        _activeItemId = null;
+        _activeClips = <LibraryClip>[];
+      });
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('「${item.title}」${result.description}')),
+    );
+    await _scanLibrary();
+  }
+
+  Future<bool?> _confirmDeleteMedia({
+    required String title,
+    required String message,
+    required String confirmLabel,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: StudioColors.chromeCard,
+        title: Text(title, style: TextStyle(color: StudioColors.textPrimary, fontSize: 14)),
+        content: Text(
+          message,
+          style: TextStyle(color: StudioColors.warmTextTertiary, fontSize: 12),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('cancelDeleteMedia'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('confirmDeleteMedia'),
+            style: FilledButton.styleFrom(backgroundColor: StudioColors.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 下载页「在资料库中显示」：打开对应条目，还没扫描到就回影片墙刷新。
@@ -1100,11 +1769,18 @@ class _HomePageState extends State<HomePage> {
           _activeClips = clips;
           _navSection = VimpoNavSection.nowPlaying;
         });
+        // 下载来的条目记着来源网页：先把 yt-dlp 找出来，播放器的「联网补画面」才有工具可用。
+        if (_library.itemById(item.id)?.remoteSource?.hasPageUrl ?? false) {
+          _ensureYtDlpResolved();
+        }
         return;
       } catch (error) {
         if (!mounted) return;
+        final String message = error
+            .toString()
+            .replaceFirst(RegExp(r'^(Bad state: |Exception: )+'), '');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('打开影视条目失败：$error')),
+          SnackBar(content: Text('打开影视条目失败：$message')),
         );
         return;
       }
@@ -1623,10 +2299,132 @@ class _HomePageState extends State<HomePage> {
       } finally {
         if (provider is ClosableTranslationProvider) provider.close();
       }
+      await _persistActiveTranslation(settings.targetLanguage);
     } on Object catch (error) {
       if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('翻译失败：$error')));
+      messenger.showSnackBar(
+        SnackBar(content: Text('翻译失败：${describeTranslationError(error)}')),
+      );
     }
+  }
+
+  /// 播放器里的「开始识别字幕」：识别完成后，若当前媒体是影视库条目，就把
+  /// 字幕轨写回 item.json，下次打开直接读到，不必再识别一遍；直接打开的
+  /// 文件没有条目，只识别不落库。
+  /// 播放器里点「识别字幕」。影视库条目走后台通道：不占主控制器的忙碌状态，
+  /// 识别期间照常播放、切换影片、导入字幕；结果写回条目，完成时若还停在这个
+  /// 条目就直接上屏，否则下次打开从字幕轨读。直接打开的文件没有条目可写，
+  /// 仍走主控制器的前台识别。
+  Future<void> _transcribeActiveMedia() async {
+    final TranscribeController c = widget.controller;
+    final String? path = _activeMediaPath ?? c.filePath;
+    if (path == null) return;
+    // 识别可能跑十几分钟，期间用户可能切去别的条目，先记下这次的目标。
+    final String? directory = _activeItemDirectory;
+    final String? itemId = _activeItemId;
+    final String title = _activeMovieTitle ?? p.basename(path);
+    if (directory == null || itemId == null) {
+      await c.transcribeFile(path);
+      return;
+    }
+    if (_playerTranscribing.containsKey(itemId)) return;
+    void snack(String text) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+    // 完成提示由这里统一弹出；预登记避免流水线终态监听再弹一条重复的。
+    _handledAutoTaskIds.add(itemId);
+    setState(() {
+      _playerTranscribing[itemId] = '后台识别中，可以继续播放或切换其他影片';
+    });
+    try {
+      final ({TranscriptionResult result, String? note})? output =
+          await _autoTranscribe.transcribeNow(
+            itemId: itemId,
+            itemDirectory: directory,
+            videoPath: path,
+            title: title,
+            onUpdate: (TranscriptionResult partial) {
+              if (!mounted) return;
+              setState(() {
+                _playerTranscribing[itemId] =
+                    '后台识别中：已识别 ${partial.length} 段';
+              });
+            },
+            isCancelled: () => !mounted,
+          );
+      if (!mounted) return;
+      if (output == null) {
+        snack('《$title》正在后台识别中');
+        return;
+      }
+      // 仍停在这个条目且主控制器空闲才上屏；上屏失败不影响已写入的字幕轨，
+      // 重新打开条目即可看到。
+      if (_activeItemId == itemId && !c.busy) {
+        try {
+          c.applyImportedResult(
+            output.result,
+            mediaPath: path,
+            statusText: '识别完成：${output.result.length} 段',
+          );
+        } on Object {
+          // 见上。
+        }
+      }
+      snack(
+        output.note == null
+            ? '《$title》字幕已写入影视库'
+            : '《$title》：${output.note}',
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      final String message = error
+          .toString()
+          .replaceFirst(RegExp(r'^(Bad state: |Exception: )+'), '');
+      _backgroundTasks.recordFailure(
+        title: '字幕识别',
+        message: '《$title》识别失败',
+        filePath: path,
+      );
+      snack('《$title》识别失败：$message');
+    } finally {
+      if (mounted) {
+        setState(() => _playerTranscribing.remove(itemId));
+      } else {
+        _playerTranscribing.remove(itemId);
+      }
+    }
+  }
+
+  /// 播放器里手动翻译完成后，把译文轨写回当前影视库条目；直接打开的文件
+  /// 没有条目，跳过。
+  Future<void> _persistActiveTranslation(String targetLanguage) async {
+    final String? directory = _activeItemDirectory;
+    final String? itemId = _activeItemId;
+    final TranscriptionResult? result = widget.controller.result;
+    final String? path = _activeMediaPath ?? widget.controller.filePath;
+    if (!mounted || directory == null || itemId == null) return;
+    if (result == null || path == null) return;
+    final String title = _activeMovieTitle ?? p.basename(path);
+    final ({bool ok, String? message}) saved =
+        await _autoTranscribe.saveTranslated(
+          itemId: itemId,
+          itemDirectory: directory,
+          videoPath: path,
+          title: title,
+          result: result,
+          targetLanguage: targetLanguage,
+        );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          saved.ok
+              ? '《$title》译文已写入影视库'
+              : '《$title》翻译完成，但译文写入影视库失败：${saved.message ?? ''}',
+        ),
+      ),
+    );
+    unawaited(_scanLibrary());
   }
 
   /// 为 Studio 单句翻译按需创建 provider。
@@ -1644,6 +2442,57 @@ class _HomePageState extends State<HomePage> {
         .loadTranslationApiSettings();
     return widget.translationProviderFactory?.call(apiKey) ??
         ApiTranslationProvider.fromSettings(apiKey: apiKey, settings: settings);
+  }
+
+  /// AI 挑精彩片段：用设置里的翻译端点与模型；没配 Key 或配置坏了就退回规则打分。
+  Future<HighlightSuggestions> _suggestHighlights(
+    TranscriptionResult result,
+    Duration duration,
+  ) async {
+    final AppSettingsRepository repository = _settingsRepository;
+    final HighlightSettings highlight = await repository.loadHighlightSettings();
+    HighlightSuggester suggester = const HighlightSuggester();
+    OpenAiCompatibleHighlightLlm? llmClient;
+    try {
+      final String? apiKey = await repository.translationSecrets.readApiKey();
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        final TranslationApiSettings settings = await repository
+            .loadTranslationApiSettings();
+        final OpenAiCompatibleHighlightLlm client =
+            OpenAiCompatibleHighlightLlm(
+              apiKey: apiKey.trim(),
+              endpoint: settings.endpoint,
+              model: highlight.model.trim().isNotEmpty
+                  ? highlight.model.trim()
+                  : settings.model,
+              customHeaders: parseTranslationCustomHeaders(
+                settings.customHeaders,
+              ),
+            );
+        llmClient = client;
+        suggester = HighlightSuggester(
+          llm: LlmHighlightSuggester(client: client),
+        );
+      }
+    } on Object {
+      // 配置读不出来时走规则通道：挑片段不该被设置问题挡住。
+      suggester = const HighlightSuggester();
+    }
+    final Duration total = duration > Duration.zero
+        ? duration
+        : Duration(milliseconds: (result.duration * 1000).round());
+    try {
+      return await suggester.suggest(
+        HighlightRequest(
+          result: result,
+          duration: total,
+          maxSuggestions: highlight.count,
+        ),
+      );
+    } finally {
+      // 本次自建的补全客户端用完即关；规则通道下为 null。
+      llmClient?.close();
+    }
   }
   Future<void> _retranslateSegment(int index) async {
     final TranscriptionResult? result = widget.controller.result;
@@ -1692,7 +2541,7 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('单句重新翻译失败：$e')),
+          SnackBar(content: Text('单句重新翻译失败：${describeTranslationError(e)}')),
         );
       }
     } finally {
@@ -1988,22 +2837,28 @@ class _HomePageState extends State<HomePage> {
     live.setTranslationEnabled(true);
   }
 
+  /// 影视墙 / 工作室里粘贴的链接：交给下载队列并切到下载页；
+  /// 没有 yt-dlp 时也切到下载页——那里有一键部署按钮。
   Future<void> _handlePasteLink(String url) async {
-    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-    const YtDlpDownloader downloader = YtDlpDownloader();
-    final bool available = await downloader.isAvailable();
+    final String trimmed = url.trim();
+    if (trimmed.isEmpty) return;
+    if (!isNetworkMediaSource(trimmed)) {
+      _showWorkflowError('请粘贴以 http:// 或 https:// 开头的视频链接');
+      return;
+    }
+    final String? ytDlp = await _ensureYtDlpPath();
     if (!mounted) return;
-    if (!available) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('未检测到系统 yt-dlp，请在终端执行 brew install yt-dlp 安装后重试'),
-        ),
+    setState(() => _navSection = VimpoNavSection.downloads);
+    if (ytDlp == null) {
+      _showWorkflowError(
+        _download.toolsMessage ?? '未找到 yt-dlp，请先在下载页部署组件',
       );
       return;
     }
-    messenger.showSnackBar(
-      SnackBar(content: Text('正在解析并下载视频：$url')),
-    );
+    final DownloadOptions options = await _downloadOptionsFromSettings();
+    if (!mounted) return;
+    await _download.enqueue(trimmed, options: options);
+    _showWorkflowError('已加入下载队列：$trimmed');
   }
 
   List<MediaItemRecord> _buildMediaRecords(List<String> paths) {
@@ -2030,6 +2885,7 @@ class _HomePageState extends State<HomePage> {
       listenable: Listenable.merge(<Listenable>[
         widget.controller,
         _workflow,
+        _autoTranscribe,
         ?live,
       ]),
       builder: (BuildContext context, Widget? _) {
@@ -2055,6 +2911,7 @@ class _HomePageState extends State<HomePage> {
           batchBusy: batchBusy,
           settings: widget.settings,
           translationProviderResolver: _resolveStudioTranslationProvider,
+          onSuggestHighlights: _suggestHighlights,
           onPasteLink: _handlePasteLink,
         );
 
@@ -2063,12 +2920,19 @@ class _HomePageState extends State<HomePage> {
                 ? c.filePath!.split('/').last.split('\\').last
                 : '当前影片');
 
+        // 当前条目正在后台手动识别时，播放器显示识别中与进度文案；主控制器
+        // 并不忙，播放、切换影片、导入字幕都不受影响。
+        final String? activeItemId = _activeItemId;
+        final String? playerTranscribeStatus =
+            activeItemId == null ? null : _playerTranscribing[activeItemId];
+        final bool playerTranscribing = playerTranscribeStatus != null;
         final Widget playerView = VimpoPlayerView(
           videoTitle: activeMovieTitle,
           controller: _video,
+          shouldFullscreenOnOpen: _shouldFullscreenOnOpen,
           result: c.result,
-          isTranscribing: c.busy,
-          progress: c.progress,
+          isTranscribing: c.busy || playerTranscribing,
+          progress: playerTranscribing ? null : c.progress,
           sourceLanguage: c.language == 'ja'
               ? '日本語'
               : c.language == 'yue'
@@ -2083,9 +2947,10 @@ class _HomePageState extends State<HomePage> {
               _navSection = VimpoNavSection.allVideos;
             });
           },
-          onTranscribe: (c.filePath != null || _activeMediaPath != null) &&
+          onTranscribe: !playerTranscribing &&
+                  (c.filePath != null || _activeMediaPath != null) &&
                   !isNetworkMediaSource(_activeMediaPath ?? c.filePath)
-              ? () => unawaited(c.transcribeFile(_activeMediaPath ?? c.filePath!))
+              ? () => unawaited(_transcribeActiveMedia())
               : null,
           onTranslate: _translate,
           onExport: _exportFile,
@@ -2096,18 +2961,19 @@ class _HomePageState extends State<HomePage> {
           recentProjects: _workflow.recentProjects,
           onOpenRecentProject: _openRecentProject,
           onSettings: _openSettings,
-          statusText: c.statusText,
+          statusText: playerTranscribeStatus ?? c.statusText,
           itemDirectory: _activeItemDirectory,
           onRetranslateSegment: _retranslateSegment,
           onImportSubtitle: _importSubtitle,
           onEncodeHardSubtitles: _handleHardSubtitleEncode,
           clips: _activeClips,
           onSaveClip: (LibraryClip clip) => unawaited(_saveActiveClip(clip)),
+          onSuggestHighlights: _suggestHighlights,
           remoteSource: _activeItemId == null
-              ? null
+              ? _activeStreamSource
               : _library.itemById(_activeItemId!)?.remoteSource,
           onRemoteSourceChanged: _activeItemId == null
-              ? null
+              ? _updateStreamSource
               : (RemoteSourceRef ref) {
                   unawaited(_library.setRemoteSource(_activeItemId!, ref));
                 },
@@ -2118,6 +2984,13 @@ class _HomePageState extends State<HomePage> {
           onOpenNetworkStream: (String url) => unawaited(_openNetworkStream(url)),
           watermark: _watermark,
           watermarkFontFile: _watermarkFontFile,
+          // 字幕样式接上设置：播放器里调好的样式在硬字幕导出时同一份生效。
+          // 取仓库必须延迟到真正读/写时：getter 会现建 AppSettingsRepository，
+          // build 期取它在没有平台实现的测试环境里会直接抛错。
+          loadSubtitleStyle: () => _settingsRepository.loadSubtitleStyle(),
+          onSubtitleStyleChanged: (SubtitleStyle style) {
+            unawaited(_saveSubtitleStyleSafely(style));
+          },
         );
 
         final Widget body;
@@ -2165,10 +3038,18 @@ class _HomePageState extends State<HomePage> {
                     ? _scannedLibraryItems
                     : _buildMediaRecords(_workflow.recentProjects);
                 // 彻底过滤掉任何非真实的默认假影片（如 VoiceSmallASR 00:00）
-                final List<MediaItemRecord> displayItems = candidateItems.where((it) {
-                  if (it.title == 'VoiceSmallASR' && it.duration == Duration.zero) return false;
-                  return true;
-                }).toList();
+                final List<MediaItemRecord> displayItems = _mergeAutoTranscribeProgress(
+                  candidateItems.where((it) {
+                    // 只隐藏旧版本遗留的占位条目（无媒体路径、无时长）；
+                    // 用户自己的文件即使叫 VoiceSmallASR 也照常显示。
+                    if (it.title == 'VoiceSmallASR' &&
+                        it.duration == Duration.zero &&
+                        it.mediaPath.trim().isEmpty) {
+                      return false;
+                    }
+                    return true;
+                  }).toList(),
+                );
 
                 content = WallView(
                   items: displayItems,
@@ -2178,6 +3059,8 @@ class _HomePageState extends State<HomePage> {
                   onOpenBatch: _openBatch,
                   onOpenProject: _openProject,
                   onPasteLink: _handlePasteLink,
+                  onDropMedia: _handleDropMedia,
+                  onDeleteMedia: _handleDeleteMediaRecord,
                   extraActions: <Widget>[
                     _LanguagePicker(controller: c, enabled: !(live?.busy ?? false)),
                     const SizedBox(width: 4),
@@ -2200,20 +3083,20 @@ class _HomePageState extends State<HomePage> {
                     IconButton(
                       key: const Key('openBatchProcessing'),
                       tooltip: '批量处理',
-                      icon: const Icon(Icons.queue_rounded, size: 16, color: Color(0xFF9E968F)),
+                      icon: Icon(Icons.queue_rounded, size: 16, color: StudioColors.warmTextTertiary),
                       onPressed: _openBatch,
                     ),
                     IconButton(
                       key: const Key('importSubtitle'),
                       tooltip: '导入字幕',
-                      icon: const Icon(Icons.subtitles_outlined, size: 16, color: Color(0xFF9E968F)),
+                      icon: Icon(Icons.subtitles_outlined, size: 16, color: StudioColors.warmTextTertiary),
                       onPressed: _importSubtitle,
                     ),
                     if (_workflow.recentProjects.isNotEmpty)
                       PopupMenuButton<String>(
                         key: const Key('recentProjects'),
                         tooltip: '最近项目',
-                        icon: const Icon(Icons.history_rounded, size: 16, color: Color(0xFF9E968F)),
+                        icon: Icon(Icons.history_rounded, size: 16, color: StudioColors.warmTextTertiary),
                         onSelected: _openRecentProject,
                         itemBuilder: (BuildContext context) {
                           return _workflow.recentProjects.map((String path) {
@@ -2232,7 +3115,7 @@ class _HomePageState extends State<HomePage> {
             case VimpoNavSection.generalSettings:
               content = VimpoGeneralSettingsView(
                 currentLibraryPath: _currentLibraryPath,
-                currentVersion: widget.appVersion ?? '1.7.5 (100)',
+                currentVersion: widget.appVersion ?? '',
                 repository: widget.settings ?? AppSettingsRepository(),
                 uiLanguage: widget.uiLanguage,
                 onUiLanguageChanged: widget.onUiLanguageChanged,
@@ -2274,7 +3157,7 @@ class _HomePageState extends State<HomePage> {
           backgroundColor: StudioColors.surface,
           elevation: 0,
           scrolledUnderElevation: 0,
-          shape: const Border(
+          shape: Border(
             bottom: BorderSide(color: StudioColors.border, width: 1),
           ),
           leading: IconButton(
@@ -2294,14 +3177,14 @@ class _HomePageState extends State<HomePage> {
                   color: StudioColors.primarySubtle,
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.graphic_eq_rounded,
                   size: 18,
                   color: StudioColors.primary,
                 ),
               ),
               const SizedBox(width: 10),
-              const Text(
+              Text(
                 '影视库 · 本地媒体库与播放器',
                 style: TextStyle(
                   fontSize: 15,
@@ -2345,19 +3228,19 @@ class _HomePageState extends State<HomePage> {
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     child: Row(
                       children: <Widget>[
-                        const Icon(Icons.error_outline, size: 16, color: StudioColors.error),
+                        Icon(Icons.error_outline, size: 16, color: StudioColors.error),
                         const SizedBox(width: 8),
                         if (c.statusText.isNotEmpty)
                           Text(
                             c.statusText,
-                            style: const TextStyle(color: StudioColors.error, fontWeight: FontWeight.bold, fontSize: 12),
+                            style: TextStyle(color: StudioColors.error, fontWeight: FontWeight.bold, fontSize: 12),
                           ),
                         const SizedBox(width: 6),
                         if (c.errorText != null)
                           Expanded(
                             child: Text(
                               c.errorText!,
-                              style: const TextStyle(color: StudioColors.error, fontSize: 12),
+                              style: TextStyle(color: StudioColors.error, fontSize: 12),
                             ),
                           ),
                       ],
@@ -2381,8 +3264,11 @@ class _HomePageState extends State<HomePage> {
           body: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final bool isWide = constraints.maxWidth >= 840;
-              final bool showSidebar = (!isTestingLegacyTabs && _showSidebar) ||
-                  (isTestingLegacyTabs && isWide && _showSidebar);
+              _syncSidebarForWidth(constraints.maxWidth);
+              // 非 legacy：侧栏常驻，窄窗只是收成图标导轨，设置入口不丢；
+              // legacy：沿用旧行为，窄窗整个藏起，用顶栏开关找回。
+              final bool showSidebar =
+                  !isTestingLegacyTabs || (isTestingLegacyTabs && isWide && _showSidebar);
 
               if (showSidebar) {
                 return Row(
@@ -2406,6 +3292,8 @@ class _HomePageState extends State<HomePage> {
                           const SnackBar(content: Text('感谢支持 VoiceSmallASR！')),
                         );
                       },
+                      collapsed: !isTestingLegacyTabs && !_showSidebar,
+                      onToggleCollapsed: _toggleSidebar,
                     ),
                     Expanded(child: mainArea),
                   ],
@@ -2431,6 +3319,16 @@ class _HomePageState extends State<HomePage> {
     final TranscribeController? worker = _folderWorker;
     if (worker != null) {
       unawaited(worker.shutdown().whenComplete(worker.dispose));
+    }
+    _autoTranscribe.removeListener(_onAutoTranscribeChanged);
+    _autoTranscribe.dispose();
+    final TranscribeController? libraryWorker = _libraryWorker;
+    if (libraryWorker != null) {
+      unawaited(libraryWorker.shutdown().whenComplete(libraryWorker.dispose));
+    }
+    final TranscribeController? playerWorker = _playerWorker;
+    if (playerWorker != null) {
+      unawaited(playerWorker.shutdown().whenComplete(playerWorker.dispose));
     }
     _backgroundTasks.dispose();
     if (_ownsDownload) _download.dispose();
@@ -2590,12 +3488,12 @@ class _LanguagePicker extends StatelessWidget {
         child: DropdownButton<String>(
           value: controller.language,
           isDense: true,
-          icon: const Icon(
+          icon: Icon(
             Icons.arrow_drop_down,
             size: 18,
             color: StudioColors.textSecondary,
           ),
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w500,
             color: StudioColors.textPrimary,

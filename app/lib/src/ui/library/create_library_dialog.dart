@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class CreateLibraryDialog extends StatefulWidget {
   const CreateLibraryDialog({
@@ -69,22 +70,22 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: const Color(0xFF211D1A),
+      backgroundColor: StudioColors.chromeCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0xFF332D29), width: 0.8),
+        side: BorderSide(color: StudioColors.chromeOutlineStrong, width: 0.8),
       ),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-      actionsPadding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+      actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
       title: Row(
-        children: const <Widget>[
-          Icon(Icons.create_new_folder_outlined, color: Color(0xFFD97706), size: 20),
+        children: <Widget>[
+          Icon(Icons.create_new_folder_outlined, color: StudioColors.primary, size: 20),
           SizedBox(width: 8),
           Text(
             '新建影视库',
             style: TextStyle(
-              color: Color(0xFFEDEDED),
+              color: StudioColors.textPrimary,
               fontSize: 15,
               fontWeight: FontWeight.w700,
             ),
@@ -97,32 +98,32 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text(
+            Text(
               '影视库是一个包含全部影片、封面、字幕与 library.json 的目录包。',
-              style: TextStyle(fontSize: 11.5, color: Color(0xFF8A827A)),
+              style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextQuaternary),
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               '影视库名称',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFEDEDED)),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
             ),
             const SizedBox(height: 6),
             TextField(
               controller: _nameController,
               onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 12.5, color: Color(0xFFEDEDED)),
+              style: TextStyle(fontSize: 12.5, color: StudioColors.textPrimary),
               decoration: InputDecoration(
                 hintText: '例如 我的影视库',
                 filled: true,
-                fillColor: const Color(0xFF191614),
+                fillColor: StudioColors.chromePanel,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               ),
             ),
             const SizedBox(height: 14),
-            const Text(
+            Text(
               '保存位置 (上级目录)',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFEDEDED)),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
             ),
             const SizedBox(height: 6),
             Row(
@@ -131,11 +132,11 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
                   child: TextField(
                     controller: _locationController,
                     onChanged: (_) => setState(() {}),
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED), fontFamily: 'monospace'),
+                    style: TextStyle(fontSize: 12, color: StudioColors.textPrimary, fontFamily: 'monospace'),
                     decoration: InputDecoration(
                       hintText: '如 /Users/xxx/Movies',
                       filled: true,
-                      fillColor: const Color(0xFF191614),
+                      fillColor: StudioColors.chromePanel,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     ),
@@ -145,10 +146,10 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    side: const BorderSide(color: Color(0xFF38322D)),
+                    side: BorderSide(color: StudioColors.inputBorder),
                   ),
                   onPressed: _pickLocation,
-                  child: const Text('选择位置…', style: TextStyle(fontSize: 11.5, color: Color(0xFFEDEDED))),
+                  child: Text('选择位置…', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                 ),
               ],
             ),
@@ -156,18 +157,18 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0xFF191614),
+                color: StudioColors.chromePanel,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: const Color(0xFF2E2824), width: 0.8),
+                border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
               ),
               child: Row(
                 children: <Widget>[
-                  const Icon(Icons.info_outline_rounded, size: 14, color: Color(0xFF9E968F)),
+                  Icon(Icons.info_outline_rounded, size: 14, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       '即将生成：$_resolvedPackagePath',
-                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF9E968F), fontFamily: 'monospace'),
+                      style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -181,13 +182,13 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消', style: TextStyle(color: Color(0xFF9E968F))),
+          child: Text('取消', style: TextStyle(color: StudioColors.warmTextTertiary)),
         ),
         FilledButton(
           key: const Key('confirmCreateLibraryButton'),
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFD97706),
-            foregroundColor: const Color(0xFF141210),
+            backgroundColor: StudioColors.primary,
+            foregroundColor: StudioColors.onPrimary,
           ),
           onPressed: () {
             final String name = _nameController.text.trim();

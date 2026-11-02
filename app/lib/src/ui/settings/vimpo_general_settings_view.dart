@@ -19,26 +19,39 @@ import 'package:vsasr_app/src/ui/feedback_dialog.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/update/update_checker.dart';
 import 'package:vsasr_app/src/update/update_installer.dart';
+
+/// 组件探测还没出结果时的占位文案。探测完成前绝不显示「已就绪」。
+const String kToolStatusDetecting = '正在检测…';
+
 class VimpoGeneralSettingsView extends StatefulWidget {
   const VimpoGeneralSettingsView({
     super.key,
     required this.currentLibraryPath,
-    this.currentVersion = '1.7.5 (100)',
+    this.currentVersion = '',
     this.onSwitchLibrary,
     this.onCreateLibrary,
     this.onCheckUpdate,
     this.onRedetectComponents,
+    this.toolRunner,
+    this.toolsDirectory,
     this.repository,
     this.uiLanguage = UiLanguage.system,
     this.onUiLanguageChanged,
   });
 
   final String currentLibraryPath;
+
+  /// 当前版本号，由外层从 PackageInfo 读来；读不到就传空串，界面显示「未知」，
+  /// 检查更新时也不拿假版本去比。
   final String currentVersion;
   final VoidCallback? onSwitchLibrary;
   final VoidCallback? onCreateLibrary;
   final VoidCallback? onCheckUpdate;
   final VoidCallback? onRedetectComponents;
+
+  /// 组件探测用的进程替身与工具目录，测试注入；为空时跑真实进程、用应用支持目录。
+  final ToolProcessRunner? toolRunner;
+  final Directory? toolsDirectory;
 
   /// 设置存储。为 null 时（纯预览/测试）不读写偏好。
   final AppSettingsRepository? repository;
@@ -56,11 +69,11 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   bool _autoCheckUpdate = true;
   bool _fullscreenOnOpen = false;
 
-  /// 影院模式在播放器页里改，这里只负责原样保留，保存时不丢。
-  bool _cinemaMode = false;
   String _selectedBrowser = '不使用';
-  String _ytDlpStatus = '已就绪 · 由用户管理';
-  String _ffmpegStatus = '已就绪 · 由用户管理';
+  /// 组件状态文案。初始是「正在检测」，探测完成后才敢说已就绪——
+  /// 之前的默认值直接写死「已就绪」，探测没跑完或失败时界面就在撒谎。
+  String _ytDlpStatus = kToolStatusDetecting;
+  String _ffmpegStatus = kToolStatusDetecting;
   String? _customFfmpegPath;
   String? _customYtDlpPath;
   bool _checkingUpdate = false;
@@ -102,57 +115,80 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     }
   }
 
-  /// 先读偏好再探测组件：自定义路径要先拿到，探测才知道从哪找。
+  /// 先读组件路径再探测：自定义路径要先拿到，探测才知道从哪找。
+  ///
+  /// 探测不等其余偏好（遥测、反馈等）读完——那些读取慢或卡住时，
+  /// 组件状态不该一直停在初始文案上。
   Future<void> _loadPreferencesAndDetect() async {
     final AppSettingsRepository? repository = widget.repository;
     if (repository != null) {
       try {
-        final bool autoCheck = await repository.loadAutoCheckUpdate();
-        final VideoViewingSettings viewing =
-            await repository.loadVideoViewingSettings();
-        final DownloadCookieOptions cookies =
-            await repository.loadDownloadCookieOptions();
         final String ytDlp = await repository.loadToolPath('yt-dlp');
         final String ffmpeg = await repository.loadToolPath('ffmpeg');
-        final TelemetrySettings telemetrySettings =
-            await TelemetrySettingsStore(
-              preferences: repository.preferences,
-            ).load();
-        final FeedbackSettings feedbackSettings =
-            await FeedbackSettingsStore(
-              preferences: repository.preferences,
-            ).load();
         if (!mounted) return;
         setState(() {
-          _autoCheckUpdate = autoCheck;
-          _fullscreenOnOpen = viewing.fullscreenOnOpen;
-          _cinemaMode = viewing.cinemaMode;
-          _selectedBrowser = cookies.source == CookiesSource.browser
-              ? (cookies.browser?.label ?? '不使用')
-              : '不使用';
           _customYtDlpPath = ytDlp.isEmpty ? null : ytDlp;
           _customFfmpegPath = ffmpeg.isEmpty ? null : ffmpeg;
-          _telemetry = telemetrySettings;
-          _telemetryHost.text = telemetrySettings.host;
-          _telemetryApiKey.text = telemetrySettings.apiKey;
-          _feedbackEndpoint.text = feedbackSettings.endpoint;
-          _feedbackIncludeDiagnostics =
-              feedbackSettings.includeDiagnostics;
         });
       } on Object {
-        // 偏好读不出来就用默认值，不打扰用户。
+        // 路径读不出来就按系统自动检测。
       }
     }
     if (!mounted) return;
     unawaited(_detectComponents());
+    if (repository == null) return;
+    try {
+      final bool autoCheck = await repository.loadAutoCheckUpdate();
+      final VideoViewingSettings viewing =
+          await repository.loadVideoViewingSettings();
+      final DownloadCookieOptions cookies =
+          await repository.loadDownloadCookieOptions();
+      final TelemetrySettings telemetrySettings =
+          await TelemetrySettingsStore(
+            preferences: repository.preferences,
+          ).load();
+      final FeedbackSettings feedbackSettings =
+          await FeedbackSettingsStore(
+            preferences: repository.preferences,
+          ).load();
+      if (!mounted) return;
+      setState(() {
+        _autoCheckUpdate = autoCheck;
+        _fullscreenOnOpen = viewing.fullscreenOnOpen;
+        _selectedBrowser = cookies.source == CookiesSource.browser
+            ? (cookies.browser?.label ?? '不使用')
+            : '不使用';
+        _telemetry = telemetrySettings;
+        _telemetryHost.text = telemetrySettings.host;
+        _telemetryApiKey.text = telemetrySettings.apiKey;
+        _feedbackEndpoint.text = feedbackSettings.endpoint;
+        _feedbackIncludeDiagnostics =
+            feedbackSettings.includeDiagnostics;
+      });
+    } on Object {
+      // 偏好读不出来就用默认值，不打扰用户。
+    }
   }
 
+  /// 探测 yt-dlp 与 ffmpeg，并把结果写回面板。
+  ///
+  /// 之前只要 [VimpoGeneralSettingsView.onRedetectComponents] 非空就直接返回、
+  /// 探测出错也静默保留旧文案——面板因此可能一直显示假的「已就绪」。
   Future<void> _detectComponents() async {
     widget.onRedetectComponents?.call();
-    if (widget.onRedetectComponents != null) return;
+    if (!mounted) return;
+    if (_ytDlpStatus != kToolStatusDetecting ||
+        _ffmpegStatus != kToolStatusDetecting) {
+      setState(() {
+        _ytDlpStatus = kToolStatusDetecting;
+        _ffmpegStatus = kToolStatusDetecting;
+      });
+    }
     try {
       // 用统一的组件管理器探测：自定义路径 → 环境变量 → 已部署 → PATH → Homebrew。
       final ExternalToolManager manager = ExternalToolManager(
+        runner: widget.toolRunner ?? const SystemToolProcessRunner(),
+        toolsDirectory: widget.toolsDirectory,
         configuredPaths: <ExternalTool, String>{
           if (_customYtDlpPath != null && _customYtDlpPath!.isNotEmpty)
             ExternalTool.ytDlp: _customYtDlpPath!,
@@ -167,8 +203,13 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
         _ytDlpStatus = _toolStatus(yt);
         _ffmpegStatus = _toolStatus(ffmpeg);
       });
-    } on Object {
-      // 探测失败保持现有文案，不弹错。
+    } on Object catch (error) {
+      // 探测抛错也要让用户看见，不能留着「正在检测」或假「已就绪」。
+      if (!mounted) return;
+      setState(() {
+        _ytDlpStatus = '检测失败：$error';
+        _ffmpegStatus = '检测失败：$error';
+      });
     }
   }
 
@@ -190,21 +231,21 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     await showDialog<void>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF211D1A),
-        title: Text('$toolName 组件路径管理', style: const TextStyle(color: Color(0xFFEDEDED), fontSize: 14)),
+        backgroundColor: StudioColors.chromeCard,
+        title: Text('$toolName 组件路径管理', style: TextStyle(color: StudioColors.textPrimary, fontSize: 14)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text('指定自定义二进制路径（支持系统 PATH 或 Homebrew）：', style: TextStyle(fontSize: 11.5, color: Color(0xFF9E968F))),
+            Text('指定自定义二进制路径（支持系统 PATH 或 Homebrew）：', style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextTertiary)),
             const SizedBox(height: 8),
             TextField(
               controller: pathCtrl,
-              style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED), fontFamily: 'monospace'),
+              style: TextStyle(fontSize: 12, color: StudioColors.textPrimary, fontFamily: 'monospace'),
               decoration: InputDecoration(
                 hintText: '如 /opt/homebrew/bin/$toolName',
                 filled: true,
-                fillColor: const Color(0xFF26211E),
+                fillColor: StudioColors.chromeFill,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               ),
@@ -225,7 +266,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 const Spacer(),
                 TextButton(
                   onPressed: () => pathCtrl.clear(),
-                  child: const Text('恢复系统自动检测', style: TextStyle(fontSize: 11, color: Color(0xFFD97706))),
+                  child: Text('恢复系统自动检测', style: TextStyle(fontSize: 11, color: StudioColors.primary)),
                 ),
               ],
             ),
@@ -237,7 +278,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             child: const Text('取消'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD97706)),
+            style: FilledButton.styleFrom(backgroundColor: StudioColors.primary),
             onPressed: () {
               onSave(pathCtrl.text.trim().isEmpty ? null : pathCtrl.text.trim());
               Navigator.pop(ctx);
@@ -252,8 +293,23 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
   /// 检查更新：设置里没填清单地址时退回内置的 GitHub Releases 清单。
   /// 网络失败、清单坏掉都只写进状态文案，不抛给界面。
+  /// 版本号读不到时的显示；空串来自 PackageInfo 失败或超时。
+  String get _versionLabel =>
+      widget.currentVersion.trim().isEmpty ? '未知' : widget.currentVersion;
+
   Future<void> _checkUpdate() async {
     if (_checkingUpdate) return;
+    final AppVersion? current =
+        AppVersion.tryParse(widget.currentVersion.split(' ').first);
+    if (current == null) {
+      // 没有真实版本号就没法比较；拿兜底值去比只会得出「已是最新」或
+      // 「发现新版本」这种假结论，不如直接说清楚。
+      setState(() {
+        _updateStatus = '无法读取当前版本号，无法比较更新；请到发布页手动查看';
+        _updateRelease = null;
+      });
+      return;
+    }
     setState(() {
       _checkingUpdate = true;
       _updateStatus = null;
@@ -272,9 +328,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
       manifestUrl: manifestUrl.trim().isEmpty
           ? kDefaultUpdateManifestUrl
           : manifestUrl,
-      currentVersion:
-          AppVersion.tryParse(widget.currentVersion.split(' ').first) ??
-              const AppVersion(0, 0, 0),
+      currentVersion: current,
     );
     final UpdateCheckResult result = await checker.check();
     if (!mounted) return;
@@ -347,7 +401,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      color: const Color(0xFF141210),
+      color: StudioColors.background,
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
         children: <Widget>[
@@ -357,7 +411,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('主题模式', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('主题模式', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   SegmentedButton<ThemeMode>(
                     segments: const <ButtonSegment<ThemeMode>>[
@@ -375,11 +429,11 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text('全局主题强调色', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('全局主题强调色', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
@@ -397,10 +451,10 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: active ? accent.primary.withValues(alpha: 0.15) : const Color(0xFF26211E),
+                            color: active ? accent.primary.withValues(alpha: 0.15) : StudioColors.chromeFill,
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(
-                              color: active ? accent.primary : const Color(0xFF38312B),
+                              color: active ? accent.primary : StudioColors.inputBorder,
                               width: active ? 1.5 : 0.8,
                             ),
                           ),
@@ -421,7 +475,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                                  color: active ? const Color(0xFFEDEDED) : const Color(0xFF9E968F),
+                                  color: active ? StudioColors.textPrimary : StudioColors.warmTextTertiary,
                                 ),
                               ),
                               if (active) ...<Widget>[
@@ -445,45 +499,51 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text(
-                    '当前资料库',
-                    style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED), fontWeight: FontWeight.w500),
-                  ),
-                  const Spacer(),
                   Text(
-                    widget.currentLibraryPath,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF9E968F), fontFamily: 'monospace'),
+                    '当前资料库',
+                    style: TextStyle(fontSize: 13, color: StudioColors.textPrimary, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(width: 12),
+                  // 资料库路径可能很长，窄窗口下必须可收缩，否则整行溢出。
+                  Expanded(
+                    child: Text(
+                      widget.currentLibraryPath,
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  const Icon(Icons.folder_outlined, size: 16, color: Color(0xFF9E968F)),
+                  Icon(Icons.folder_outlined, size: 16, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 12),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      side: const BorderSide(color: Color(0xFF38322D)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: widget.onCreateLibrary,
-                    icon: const Icon(Icons.add_rounded, size: 14, color: Color(0xFFD97706)),
-                    label: const Text('新建…', style: TextStyle(fontSize: 12, color: Color(0xFFEDEDED))),
+                    icon: Icon(Icons.add_rounded, size: 14, color: StudioColors.primary),
+                    label: Text('新建…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      side: const BorderSide(color: Color(0xFF38322D)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: widget.onSwitchLibrary,
-                    icon: const Icon(Icons.folder_open_outlined, size: 14, color: Color(0xFFD4CDC5)),
-                    label: const Text('切换…', style: TextStyle(fontSize: 12, color: Color(0xFFEDEDED))),
+                    icon: Icon(Icons.folder_open_outlined, size: 14, color: StudioColors.warmTextSecondary),
+                    label: Text('切换…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '每部影片是资料库里的一个文件夹，视频、封面、字幕和 item.json 都是普通文件。切换资料库会停止进行中的任务。',
-                style: TextStyle(fontSize: 11, color: Color(0xFF7A7269), height: 1.4),
+                style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint, height: 1.4),
               ),
             ],
           ),
@@ -495,7 +555,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('界面语言', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('界面语言', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   _buildDropdown<UiLanguage>(
                     value: _uiLanguage,
@@ -518,11 +578,11 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('自动检查更新', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('自动检查更新', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   Switch(
                     value: _autoCheckUpdate,
-                    activeTrackColor: const Color(0xFFD97706),
+                    activeTrackColor: StudioColors.primary,
                     onChanged: (bool val) {
                       setState(() => _autoCheckUpdate = val);
                       final AppSettingsRepository? repository = widget.repository;
@@ -533,15 +593,15 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 16),
+              Divider(color: StudioColors.chromeFill, height: 16),
               Row(
                 children: <Widget>[
-                  Text('当前版本 ${widget.currentVersion}', style: const TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('当前版本 $_versionLabel', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      side: const BorderSide(color: Color(0xFF38322D)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: () {
                       final VoidCallback? injected = widget.onCheckUpdate;
@@ -551,23 +611,23 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                       }
                       unawaited(_checkUpdate());
                     },
-                    child: const Text('检查更新…', style: TextStyle(fontSize: 12, color: Color(0xFFEDEDED))),
+                    child: Text('检查更新…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   ),
                 ],
               ),
               if (_updateStatus != null) ...<Widget>[
-                const Divider(color: Color(0xFF26211E), height: 16),
+                Divider(color: StudioColors.chromeFill, height: 16),
                 Text(
                   _updateStatus!,
-                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF9E968F), height: 1.4),
+                  style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextTertiary, height: 1.4),
                 ),
                 if (_installingUpdate) ...<Widget>[
                   const SizedBox(height: 8),
                   LinearProgressIndicator(
                     value: _installProgress,
                     minHeight: 3,
-                    backgroundColor: const Color(0xFF26211E),
-                    color: const Color(0xFFD97706),
+                    backgroundColor: StudioColors.chromeFill,
+                    color: StudioColors.primary,
                   ),
                 ],
                 if (_updateRelease != null && !_installingUpdate) ...<Widget>[
@@ -576,7 +636,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     alignment: Alignment.centerRight,
                     child: FilledButton(
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFFD97706),
+                        backgroundColor: StudioColors.primary,
                         visualDensity: VisualDensity.compact,
                       ),
                       onPressed: () => unawaited(_installUpdate()),
@@ -595,21 +655,18 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('打开影片时全屏', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('打开影片时全屏', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   Switch(
                     value: _fullscreenOnOpen,
-                    activeTrackColor: const Color(0xFFD97706),
+                    activeTrackColor: StudioColors.primary,
                     onChanged: (bool val) {
                       setState(() => _fullscreenOnOpen = val);
                       final AppSettingsRepository? repository = widget.repository;
                       if (repository != null) {
                         unawaited(
                           repository.saveVideoViewingSettings(
-                            VideoViewingSettings(
-                              cinemaMode: _cinemaMode,
-                              fullscreenOnOpen: val,
-                            ),
+                            VideoViewingSettings(fullscreenOnOpen: val),
                           ),
                         );
                       }
@@ -632,25 +689,25 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     width: 32,
                     height: 32,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF382A1C),
+                      color: StudioColors.primaryFocus,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Icon(Icons.arrow_downward_rounded, size: 18, color: Color(0xFFF59E0B)),
+                    child: Icon(Icons.arrow_downward_rounded, size: 18, color: StudioColors.warning),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Text('yt-dlp', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
-                        Text(_ytDlpStatus, style: const TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                        Text('yt-dlp', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: StudioColors.textPrimary)),
+                        Text(_ytDlpStatus, style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
                       ],
                     ),
                   ),
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      side: const BorderSide(color: Color(0xFF38322D)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: () => _showToolDialog('yt-dlp', _customYtDlpPath, (String? p) {
                       _customYtDlpPath = p;
@@ -659,11 +716,11 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                         unawaited(repository.saveToolPath('yt-dlp', p ?? ''));
                       }
                     }),
-                    child: const Text('更多', style: TextStyle(fontSize: 11.5, color: Color(0xFFEDEDED))),
+                    child: Text('更多', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                   ),
                 ],
               ),
-              const Divider(color: Color(0xFF26211E), height: 16),
+              Divider(color: StudioColors.chromeFill, height: 16),
               // FFmpeg 行
               Row(
                 children: <Widget>[
@@ -671,25 +728,25 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     width: 32,
                     height: 32,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF1E3A28),
+                      color: StudioColors.successSubtle,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Icon(Icons.movie_creation_rounded, size: 18, color: Color(0xFF10B981)),
+                    child: Icon(Icons.movie_creation_rounded, size: 18, color: StudioColors.success),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Text('FFmpeg', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFFEDEDED))),
-                        Text(_ffmpegStatus, style: const TextStyle(fontSize: 11, color: Color(0xFF9E968F))),
+                        Text('FFmpeg', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: StudioColors.textPrimary)),
+                        Text(_ffmpegStatus, style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
                       ],
                     ),
                   ),
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      side: const BorderSide(color: Color(0xFF38322D)),
+                      side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: () => _showToolDialog('FFmpeg', _customFfmpegPath, (String? p) {
                       _customFfmpegPath = p;
@@ -698,25 +755,22 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                         unawaited(repository.saveToolPath('ffmpeg', p ?? ''));
                       }
                     }),
-                    child: const Text('更多', style: TextStyle(fontSize: 11.5, color: Color(0xFFEDEDED))),
+                    child: Text('更多', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
               Row(
                 children: <Widget>[
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       '组件由用户自主管理（优先使用自定义指定路径或系统 PATH / Homebrew）。语音识别已内置，无需额外配置。',
-                      style: TextStyle(fontSize: 11, color: Color(0xFF7A7269), height: 1.4),
+                      style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint, height: 1.4),
                     ),
                   ),
                   TextButton(
-                    onPressed: () {
-                      _detectComponents();
-                      widget.onRedetectComponents?.call();
-                    },
-                    child: const Text('重新检测', style: TextStyle(fontSize: 12, color: Color(0xFF3B82F6))),
+                    onPressed: () => unawaited(_detectComponents()),
+                    child: Text('重新检测', style: TextStyle(fontSize: 12, color: StudioColors.info)),
                   ),
                 ],
               ),
@@ -730,7 +784,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('使用浏览器登录信息', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('使用浏览器登录信息', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   _buildDropdown<String>(
                     value: _selectedBrowser,
@@ -767,12 +821,12 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Text('发送匿名错误与使用数据', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('发送匿名错误与使用数据', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   Switch(
                     key: const Key('telemetryEnabled'),
                     value: _telemetry.enabled,
-                    activeTrackColor: const Color(0xFFD97706),
+                    activeTrackColor: StudioColors.primary,
                     onChanged: (bool val) {
                       setState(
                         () => _telemetry = _telemetry.copyWith(enabled: val),
@@ -783,10 +837,10 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 ],
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 '默认关闭。开启后只发送脱敏后的错误类型、消息、版本号与事件名；'
                 '路径和密钥会被替换成占位符，不含任何媒体、字幕或识别文本。',
-                style: TextStyle(fontSize: 11.5, color: Color(0xFF9E968F), height: 1.4),
+                style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextTertiary, height: 1.4),
               ),
               if (_telemetry.enabled) ...<Widget>[
                 const SizedBox(height: 10),
@@ -806,7 +860,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                   onChanged: (_) => unawaited(_saveTelemetrySettings()),
                 ),
               ],
-              const Divider(color: Color(0xFF26211E), height: 20),
+              Divider(color: StudioColors.chromeFill, height: 20),
               _buildPlainField(
                 key: const Key('feedbackEndpoint'),
                 controller: _feedbackEndpoint,
@@ -817,12 +871,12 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
               const SizedBox(height: 8),
               Row(
                 children: <Widget>[
-                  const Text('附带诊断信息', style: TextStyle(fontSize: 13, color: Color(0xFFEDEDED))),
+                  Text('附带诊断信息', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
                   Switch(
                     key: const Key('feedbackIncludeDiagnostics'),
                     value: _feedbackIncludeDiagnostics,
-                    activeTrackColor: const Color(0xFFD97706),
+                    activeTrackColor: StudioColors.primary,
                     onChanged: (bool val) {
                       setState(() => _feedbackIncludeDiagnostics = val);
                       unawaited(_saveFeedbackSettings());
@@ -831,9 +885,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 ],
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 '只附带版本、平台、识别语言与线程数这类元数据，不含媒体路径、字幕或任何识别文本。',
-                style: TextStyle(fontSize: 11.5, color: Color(0xFF9E968F), height: 1.4),
+                style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextTertiary, height: 1.4),
               ),
               const SizedBox(height: 10),
               Align(
@@ -841,10 +895,10 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 child: OutlinedButton.icon(
                   key: const Key('openFeedbackButton'),
                   icon: const Icon(Icons.feedback_outlined, size: 14),
-                  label: const Text('写反馈', style: TextStyle(fontSize: 12, color: Color(0xFFEDEDED))),
+                  label: Text('写反馈', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    side: const BorderSide(color: Color(0xFF38322D)),
+                    side: BorderSide(color: StudioColors.inputBorder),
                   ),
                   onPressed: () => unawaited(_openFeedback()),
                 ),
@@ -938,14 +992,14 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
       enableSuggestions: false,
       keyboardType: TextInputType.url,
       onChanged: onChanged,
-      style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+      style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(fontSize: 11.5, color: Color(0xFF9E968F)),
+        labelStyle: TextStyle(fontSize: 11.5, color: StudioColors.warmTextTertiary),
         hintText: hint,
-        hintStyle: const TextStyle(fontSize: 11.5, color: Color(0xFF52525B)),
+        hintStyle: TextStyle(fontSize: 11.5, color: StudioColors.textPlaceholder),
         filled: true,
-        fillColor: const Color(0xFF26211E),
+        fillColor: StudioColors.chromeFill,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       ),
@@ -957,10 +1011,10 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         title,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 13,
           fontWeight: FontWeight.w700,
-          color: Color(0xFF9E968F),
+          color: StudioColors.warmTextTertiary,
         ),
       ),
     );
@@ -970,9 +1024,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1A17),
+        color: StudioColors.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFF2E2824), width: 0.8),
+        border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -991,17 +1045,17 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF26211E),
+        color: StudioColors.chromeFill,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: const Color(0xFF38322D)),
+        border: Border.all(color: StudioColors.inputBorder),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           value: value,
           isDense: true,
-          dropdownColor: const Color(0xFF211D1A),
-          icon: const Icon(Icons.unfold_more_rounded, size: 14, color: Color(0xFF9E968F)),
-          style: const TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
+          dropdownColor: StudioColors.chromeCard,
+          icon: Icon(Icons.unfold_more_rounded, size: 14, color: StudioColors.warmTextTertiary),
+          style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
           items: items.map((T item) {
             return DropdownMenuItem<T>(
               value: item,

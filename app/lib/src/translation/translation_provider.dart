@@ -71,6 +71,24 @@ class TranslationException implements Exception {
   String toString() => 'TranslationException: $message';
 }
 
+/// 服务商返回的译文条数与请求段数不一致时的错误。
+///
+/// 单独建类是为了让批量翻译能识别这种偶发错位并拆批重试 —— 模型偶尔会把
+/// 相邻两行合并成一条输出；其它 [TranslationException] 仍按普通失败处理。
+class TranslationAlignmentException extends TranslationException {
+  const TranslationAlignmentException(
+    this.actual,
+    this.expected, {
+    String prefix = '翻译 API',
+  }) : super('$prefix 返回 $actual 条结果，需要 $expected 条，无法安全对应字幕');
+
+  /// 服务商实际返回的条数。
+  final int actual;
+
+  /// 请求要求返回的条数。
+  final int expected;
+}
+
 /// 翻译请求在等待或返回后被调用方取消。
 ///
 /// 该异常不是服务商故障；实时/视频任务收到它时不应把已关闭的翻译开关显示为失败。
@@ -183,8 +201,10 @@ Future<List<String>> translateTexts(
         throw const TranslationCancelledException();
       }
       if (translated.length != texts.length) {
-        throw StateError(
-          '翻译服务返回 ${translated.length} 条结果，需要 ${texts.length} 条，无法安全对应字幕',
+        throw TranslationAlignmentException(
+          translated.length,
+          texts.length,
+          prefix: '翻译服务',
         );
       }
       return translated;
@@ -215,9 +235,42 @@ String _limiterKeyFor(TranslationProvider provider) {
   return 'default';
 }
 
+/// 把翻译链路抛出的异常压成一行能直接给用户看的中文。
+///
+/// 网络层异常（TLS 握手中断、连不上、超时）的 Dart 原文是英文术语，直接
+/// `'$error'` 弹给用户等于没说；这里按类型说清"发生了什么、该怎么办"。
+/// [TranslationException] 的消息本来就是中文，原样返回。
+String describeTranslationError(Object error) {
+  final String text = switch (error) {
+    TranslationCancelledException() => '翻译已取消',
+    TranslationException(message: final String message) => message,
+    TimeoutException() => '翻译服务响应超时，请检查网络后重试；模型较慢时可调低并发数',
+    // HandshakeException 是 TlsException 的子类，必须排在前面。
+    HandshakeException() =>
+      '与翻译服务建立安全连接时被中断（TLS 握手失败），多为网络瞬时抖动或'
+      '代理、防火墙干扰，请重试；持续出现时请检查端点地址与网络代理',
+    TlsException(message: final String message) => '与翻译服务的安全连接异常：$message',
+    SocketException(message: final String message) =>
+      '无法连接翻译服务（网络不可达或端点地址有误）：$message',
+    HttpException(message: final String message) =>
+      '翻译服务连接异常（连接可能被中途关闭）：$message',
+    http.ClientException(message: final String message) => '翻译请求网络错误：$message',
+    FormatException(message: final String message) => '翻译服务响应格式无效：$message',
+    StateError(message: final String message) => message,
+    ArgumentError(message: final Object? message) when message != null => '$message',
+    _ => '$error',
+  };
+  // isolate 边界或 http 包会给异常文本加 "Bad state: " / "Exception: " 前缀。
+  return text.replaceFirst(RegExp(r'^(Bad state: |Exception: )+'), '');
+}
+
 bool _isRetryableTranslationError(Object error) {
   if (error is TimeoutException) return true;
   if (error is SocketException || error is http.ClientException) return true;
+  // TLS 握手被中断（HandshakeException）与 HTTP 连接半途关闭都是典型的瞬时
+  // 网络故障：对端或中间设备掐断了这一条连接，换条新连接重试通常就能成功。
+  // 不重试的话一次握手抖动就会让整段字幕翻译直接失败。
+  if (error is TlsException || error is HttpException) return true;
   if (error is TranslationException) {
     final int? status = error.statusCode;
     return status == 408 ||
@@ -331,53 +384,72 @@ Future<TranscriptionResult> translateResult(
   final String requestNamespace =
       cacheNamespace ?? _cacheNamespaceFor(provider);
   onProgress?.call(0, texts.length);
+  /// 翻译下标 start（含）到 end（不含）的区间并按原位置回写；
+  /// 条数不一致时对半拆批重试。
+  Future<void> translateRange(int start, int end) async {
+    final List<String> batch = texts.sublist(start, end);
+    late final List<String> translatedBatch;
+    try {
+      final List<String> contextBefore = (start > 0 && contextWindowSize > 0)
+          ? texts.sublist(math.max(0, start - contextWindowSize), start)
+          : const <String>[];
+      final List<String> contextAfter = (end < texts.length && contextWindowSize > 0)
+          ? texts.sublist(end, math.min(texts.length, end + contextWindowSize))
+          : const <String>[];
+
+      translatedBatch = await _translateBatchWithCache(
+        provider: provider,
+        batch: batch,
+        from: from,
+        to: target,
+        contextBefore: contextBefore,
+        contextAfter: contextAfter,
+        policy: policy,
+        isCancelled: isCancelled,
+        limiter: limiter,
+        limiterKey: limiterKey,
+        cache: requestCache,
+        namespace: requestNamespace,
+      );
+    } on TranslationAlignmentException {
+      // 服务商偶然把相邻两行合并成一条返回时整批条数会对不上；直接判死
+      // 会让用户重试也大概率再撞上。先对半拆批重发，拆到单条仍不符才抛出。
+      if (end - start <= 1) rethrow;
+      final int mid = start + (end - start) ~/ 2;
+      await translateRange(start, mid);
+      if (firstError != null) return;
+      await translateRange(mid, end);
+      return;
+    } on Object catch (error, stack) {
+      firstError ??= error;
+      firstStack ??= stack;
+      return;
+    }
+    if (firstError != null) return;
+    for (int offset = 0; offset < translatedBatch.length; offset++) {
+      final int position = positions[start + offset];
+      segments[position] = segments[position].copyWith(
+        translation: translatedBatch[offset].trim(),
+      );
+    }
+    translatedCount += translatedBatch.length;
+    final TranscriptionResult partial = result.copyWith(
+      segments: List<Segment>.of(segments),
+    );
+    onPartialResult?.call(partial, translatedCount, texts.length);
+    onProgress?.call(translatedCount, texts.length);
+  }
+
   Future<void> translateNextBatches() async {
     while (firstError == null && nextBatch < batches.length) {
       final ({int start, int end}) range = batches[nextBatch++];
-      final int start = range.start;
-      final int end = range.end;
-      final List<String> batch = texts.sublist(start, end);
-      late final List<String> translatedBatch;
       try {
-        final List<String> contextBefore = (start > 0 && contextWindowSize > 0)
-            ? texts.sublist(math.max(0, start - contextWindowSize), start)
-            : const <String>[];
-        final List<String> contextAfter = (end < texts.length && contextWindowSize > 0)
-            ? texts.sublist(end, math.min(texts.length, end + contextWindowSize))
-            : const <String>[];
-
-        translatedBatch = await _translateBatchWithCache(
-          provider: provider,
-          batch: batch,
-          from: from,
-          to: target,
-          contextBefore: contextBefore,
-          contextAfter: contextAfter,
-          policy: policy,
-          isCancelled: isCancelled,
-          limiter: limiter,
-          limiterKey: limiterKey,
-          cache: requestCache,
-          namespace: requestNamespace,
-        );
+        await translateRange(range.start, range.end);
       } on Object catch (error, stack) {
         firstError ??= error;
         firstStack ??= stack;
         return;
       }
-      if (firstError != null) return;
-      for (int offset = 0; offset < translatedBatch.length; offset++) {
-        final int position = positions[start + offset];
-        segments[position] = segments[position].copyWith(
-          translation: translatedBatch[offset].trim(),
-        );
-      }
-      translatedCount += translatedBatch.length;
-      final TranscriptionResult partial = result.copyWith(
-        segments: List<Segment>.of(segments),
-      );
-      onPartialResult?.call(partial, translatedCount, texts.length);
-      onProgress?.call(translatedCount, texts.length);
     }
   }
 

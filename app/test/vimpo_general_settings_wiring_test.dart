@@ -1,8 +1,39 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vsasr_app/src/download/external_tool_manager.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
+
+/// 什么都探测不到的替身：大多数用例只验证偏好读写，不起子进程。
+class _NullToolRunner implements ToolProcessRunner {
+  const _NullToolRunner();
+
+  @override
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async => null;
+}
+
+/// 只认自定义 ffmpeg 路径、且只认 `-version` 的替身，记下探测参数。
+class _RecordingToolRunner implements ToolProcessRunner {
+  List<String>? ffmpegArguments;
+
+  @override
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async {
+    if (path == '/custom/bin/ffmpeg') {
+      ffmpegArguments = arguments;
+      return arguments.join(' ') == '-version' ? 'ffmpeg version 8.1.1' : null;
+    }
+    return null;
+  }
+}
 
 /// 内存偏好存储：验证设置页真的把选择写进了偏好键，不碰平台通道。
 class _FakePreferenceStore implements PreferenceStore {
@@ -45,10 +76,13 @@ Future<void> _pumpView(
   required AppSettingsRepository repository,
   UiLanguage uiLanguage = UiLanguage.system,
   ValueChanged<UiLanguage>? onUiLanguageChanged,
+  ToolProcessRunner toolRunner = const _NullToolRunner(),
 }) async {
   tester.view.physicalSize = const Size(1200, 1600);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
+  final Directory tools = Directory.systemTemp.createTempSync('vsasr_tools');
+  addTearDown(() => tools.deleteSync(recursive: true));
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -57,8 +91,9 @@ Future<void> _pumpView(
           repository: repository,
           uiLanguage: uiLanguage,
           onUiLanguageChanged: onUiLanguageChanged,
-          // 跳过真实组件探测（会起子进程），这些用例只验证偏好读写。
-          onRedetectComponents: () {},
+          // 组件探测用替身，不起子进程；工具目录指向临时目录，不碰应用支持目录。
+          toolRunner: toolRunner,
+          toolsDirectory: tools,
         ),
       ),
     ),
@@ -150,6 +185,36 @@ void main() {
     expect(store.strings['settings.download.cookies_browser'], 'Chrome');
   });
 
+  testWidgets('组件探测结果写回面板，自定义 ffmpeg 路径按 -version 探测', (WidgetTester tester) async {
+    final _FakePreferenceStore store = _FakePreferenceStore();
+    store.strings['settings.tool.ffmpeg.path'] = '/custom/bin/ffmpeg';
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: store,
+    );
+    final _RecordingToolRunner runner = _RecordingToolRunner();
+    await _pumpView(tester, repository: repository, toolRunner: runner);
+
+    await tester.scrollUntilVisible(
+      find.text('组件'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    // 探测里有多步真实文件 IO（已部署目录、Homebrew 目录的存在检查），
+    // 每一步都要回到真实事件循环，所以分多轮等到占位文案消失。
+    for (int i = 0;
+        i < 40 && find.text(kToolStatusDetecting).evaluate().isNotEmpty;
+        i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump();
+    }
+    expect(find.text('已就绪 · 自定义 · ffmpeg version 8.1.1'), findsOneWidget);
+    expect(find.textContaining('未找到 yt-dlp'), findsOneWidget);
+    expect(find.text(kToolStatusDetecting), findsNothing);
+    expect(runner.ffmpegArguments, <String>['-version']);
+  });
+
   testWidgets('组件自定义路径对话框写入偏好', (WidgetTester tester) async {
     final _FakePreferenceStore store = _FakePreferenceStore();
     final AppSettingsRepository repository = AppSettingsRepository(
@@ -203,5 +268,29 @@ void main() {
       ),
     );
     expect(toggle.value, isFalse, reason: '应播种已保存的「不附带诊断信息」');
+  });
+
+  testWidgets('版本号读不到时显示「未知」，检查更新直接说明而不拿假版本去比',
+      (WidgetTester tester) async {
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: _FakePreferenceStore(),
+    );
+    // _pumpView 不传 currentVersion，走默认的空串，等同 PackageInfo 读取失败。
+    await _pumpView(tester, repository: repository);
+
+    await tester.scrollUntilVisible(
+      find.text('检查更新…'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('当前版本 未知'), findsOneWidget);
+    expect(find.textContaining('1.7.5'), findsNothing,
+        reason: '不能再出现 Vimpo 原版的版本号');
+
+    await tester.tap(find.text('检查更新…'));
+    await tester.pump();
+    expect(find.textContaining('无法读取当前版本号'), findsOneWidget);
+    expect(find.textContaining('已是最新版本'), findsNothing);
+    expect(find.textContaining('发现新版本'), findsNothing);
   });
 }

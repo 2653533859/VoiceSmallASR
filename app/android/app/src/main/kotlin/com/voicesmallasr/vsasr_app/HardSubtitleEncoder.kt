@@ -105,11 +105,16 @@ private data class SubtitleCue(
     val speaker: String?,
 )
 
+/// 叠加层里的一行：文本 + 它是不是译文行。
+private data class SubtitleOverlayLine(val text: String, val isTranslation: Boolean)
+
 private data class SubtitleRenderStyle(
     val fontSize: Float,
     val textColor: Int,
     val backgroundColor: Int,
     val position: Position,
+    val secondaryFontSize: Float?,
+    val secondaryTextColor: Int?,
 ) {
     enum class Position { TOP, CENTER, BOTTOM }
 
@@ -128,7 +133,14 @@ private data class SubtitleRenderStyle(
                 else -> throw IllegalArgumentException("字幕位置无效")
             }
             require(fontSize in 12f..48f) { "字幕字号超出范围" }
-            return SubtitleRenderStyle(fontSize, textColor, backgroundColor, position)
+            // 译文单独样式字段：旧版 Dart 端不会传，缺失时跟随原文。
+            val secondaryFontSize = (map["secondaryFontSize"] as? Number)
+                ?.toFloat()?.takeIf { it.isFinite() && it in 12f..48f }
+            val secondaryTextColor = (map["secondaryTextColor"] as? Number)?.toInt()
+            return SubtitleRenderStyle(
+                fontSize, textColor, backgroundColor, position,
+                secondaryFontSize, secondaryTextColor,
+            )
         }
     }
 }
@@ -536,31 +548,48 @@ private class AndroidHardSubtitleEncoder(private val context: Context) {
         bitmap: Bitmap,
     ) {
         val lines = buildList {
-            cue.speaker?.trim()?.takeIf { it.isNotEmpty() }?.let { add("【$it】") }
-            cue.text.trim().takeIf { it.isNotEmpty() }?.let(::add)
-            cue.translation?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            cue.speaker?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { add(SubtitleOverlayLine("【$it】", false)) }
+            cue.text.trim().takeIf { it.isNotEmpty() }
+                ?.let { add(SubtitleOverlayLine(it, false)) }
+            cue.translation?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { add(SubtitleOverlayLine(it, true)) }
         }
         if (lines.isEmpty()) return
 
         val scale = max(0.5f, min(width / 1920f, height / 1080f))
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = style.textColor
-            textSize = style.fontSize * scale
+        fun paintFor(line: SubtitleOverlayLine): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (line.isTranslation) {
+                style.secondaryTextColor ?: style.textColor
+            } else {
+                style.textColor
+            }
+            textSize = (if (line.isTranslation) {
+                style.secondaryFontSize ?: style.fontSize
+            } else {
+                style.fontSize
+            }) * scale
             typeface = android.graphics.Typeface.create(
                 android.graphics.Typeface.DEFAULT,
                 android.graphics.Typeface.NORMAL,
             )
             textAlign = Paint.Align.CENTER
         }
+        // 行高按最大字号算，译文调大时也不会压住上一行。
+        val maxSize = max(style.fontSize, style.secondaryFontSize ?: style.fontSize) * scale
+        val heightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = maxSize }
         val maxTextWidth = width * 0.86f
-        val wrappedLines = lines.flatMap { wrapText(it, textPaint, maxTextWidth) }
+        val wrappedLines = lines.flatMap { line ->
+            val paint = paintFor(line)
+            wrapText(line.text, paint, maxTextWidth).map { it to paint }
+        }
         if (wrappedLines.isEmpty()) return
-        val metrics = textPaint.fontMetrics
+        val metrics = heightPaint.fontMetrics
         val lineHeight = (metrics.bottom - metrics.top) * 1.05f
-        val padding = textPaint.textSize * 0.65f
+        val padding = maxSize * 0.65f
         val blockWidth = min(
             width * 0.92f,
-            wrappedLines.maxOf { textPaint.measureText(it) } + padding * 2,
+            wrappedLines.maxOf { (line, paint) -> paint.measureText(line) } + padding * 2,
         )
         val blockHeight = wrappedLines.size * lineHeight + padding * 2
         val top = when (style.position) {
@@ -586,8 +615,8 @@ private class AndroidHardSubtitleEncoder(private val context: Context) {
             backgroundPaint,
         )
         var baseline = top + padding - metrics.top
-        for (line in wrappedLines) {
-            canvas.drawText(line, width / 2f, baseline, textPaint)
+        for ((line, paint) in wrappedLines) {
+            canvas.drawText(line, width / 2f, baseline, paint)
             baseline += lineHeight
         }
     }

@@ -49,19 +49,78 @@ void main() {
     expect(provider.from, isNull);
   });
 
-  test('服务商返回数量不一致时拒绝生成部分译文', () async {
+  test('服务商返回数量不一致时自动对半拆批重试', () async {
     final _FakeProvider provider = _FakeProvider(resultCount: 1);
     const TranscriptionResult source = TranscriptionResult(
       segments: <Segment>[
-        Segment(text: '第一句', start: 0.0, end: 1.0, index: 0),
-        Segment(text: '第二句', start: 1.0, end: 2.0, index: 1),
+        Segment(text: '拆批甲', start: 0.0, end: 1.0, index: 0),
+        Segment(text: '拆批乙', start: 1.0, end: 2.0, index: 1),
+      ],
+    );
+
+    final TranscriptionResult translated = await translateResult(
+      source,
+      provider,
+      to: 'zh',
+      maxRetries: 0,
+    );
+
+    expect(translated.segments[0].translation, '译文：拆批甲');
+    expect(translated.segments[1].translation, '译文：拆批乙');
+    // 整批两条对不上后，拆成两条单句各自重发。
+    expect(provider.batches, <List<String>>[
+      <String>['拆批甲', '拆批乙'],
+      <String>['拆批甲'],
+      <String>['拆批乙'],
+    ]);
+  });
+
+  test('模型把两条并成一条时拆批后按序回填译文', () async {
+    final _SequencedProvider provider = _SequencedProvider(<Object>[
+      <String>['合并输出'],
+      <String>['译文甲'],
+      <String>['译文乙'],
+    ]);
+    const TranscriptionResult source = TranscriptionResult(
+      segments: <Segment>[
+        Segment(text: '合并一', start: 0.0, end: 1.0, index: 0),
+        Segment(text: '合并二', start: 1.0, end: 2.0, index: 1),
+      ],
+    );
+
+    final TranscriptionResult translated = await translateResult(
+      source,
+      provider,
+      to: 'zh',
+      maxRetries: 0,
+    );
+
+    expect(translated.segments[0].translation, '译文甲');
+    expect(translated.segments[1].translation, '译文乙');
+    expect(provider.calls, 3);
+  });
+
+  test('拆到单条仍对不上时抛出条数不一致错误', () async {
+    final _FakeProvider provider = _FakeProvider(resultCount: 0);
+    const TranscriptionResult source = TranscriptionResult(
+      segments: <Segment>[
+        Segment(text: '空回甲', start: 0.0, end: 1.0, index: 0),
+        Segment(text: '空回乙', start: 1.0, end: 2.0, index: 1),
       ],
     );
 
     await expectLater(
       translateResult(source, provider, to: 'zh', maxRetries: 0),
-      throwsA(isA<StateError>()),
+      throwsA(
+        isA<TranslationAlignmentException>().having(
+          (TranslationAlignmentException error) => error.message,
+          'message',
+          contains('无法安全对应字幕'),
+        ),
+      ),
     );
+    // 整批试一次、左半边单句再试一次后放弃剩余部分。
+    expect(provider.calls, 2);
   });
 
   test('按批次翻译并报告累计进度', () async {
@@ -292,6 +351,57 @@ void main() {
       throwsA(isA<TranslationCancelledException>()),
     );
     expect(provider.calls, 1);
+  });
+  test('TLS 握手中断与连接半途关闭按瞬时网络错误重试', () async {
+    const TranslationRequestPolicy policy = TranslationRequestPolicy(
+      maxRetries: 1,
+      initialRetryDelay: Duration.zero,
+    );
+    final _SequencedProvider handshake = _SequencedProvider(<Object>[
+      const HandshakeException('Connection terminated during handshake'),
+      <String>['你好'],
+    ]);
+    expect(
+      await translateTexts(handshake, <String>['hello'], to: 'zh', policy: policy),
+      <String>['你好'],
+    );
+    expect(handshake.calls, 2);
+
+    final _SequencedProvider halfClosed = _SequencedProvider(<Object>[
+      const HttpException('Connection closed before full header was received'),
+      <String>['你好'],
+    ]);
+    expect(
+      await translateTexts(halfClosed, <String>['hello'], to: 'zh', policy: policy),
+      <String>['你好'],
+    );
+    expect(halfClosed.calls, 2);
+  });
+
+  test('describeTranslationError 把异常压成一行给用户看的中文', () {
+    expect(
+      describeTranslationError(
+        const HandshakeException('Connection terminated during handshake'),
+      ),
+      allOf(contains('安全连接'), contains('重试')),
+    );
+    expect(
+      describeTranslationError(const SocketException('Failed host lookup')),
+      allOf(contains('无法连接翻译服务'), contains('Failed host lookup')),
+    );
+    expect(describeTranslationError(TimeoutException('slow')), contains('超时'));
+    expect(
+      describeTranslationError(
+        const TranslationException('API Key 无效', statusCode: 401),
+      ),
+      'API Key 无效',
+    );
+    expect(describeTranslationError(StateError('临时翻译失败')), '临时翻译失败');
+    expect(describeTranslationError(Exception('boom')), 'boom');
+    expect(
+      describeTranslationError(ArgumentError.value('x', 'endpoint', '不是有效的 URL')),
+      '不是有效的 URL',
+    );
   });
 }
 

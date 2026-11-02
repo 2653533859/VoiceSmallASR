@@ -22,6 +22,13 @@ enum ExternalTool {
     ExternalTool.ffmpeg => 'VSASR_FFMPEG_PATH',
     ExternalTool.ffprobe => 'VSASR_FFPROBE_PATH',
   };
+
+  /// 探测版本用的参数。ffmpeg / ffprobe 只认单横线的 `-version`，
+  /// 给 `--version` 会报「Unrecognized option」并以非 0 退出，等于永远探测不到。
+  List<String> get versionArguments => switch (this) {
+    ExternalTool.ytDlp => const <String>['--version'],
+    ExternalTool.ffmpeg || ExternalTool.ffprobe => const <String>['-version'],
+  };
 }
 
 /// 工具解析结果。[path] 为空表示没找到。
@@ -37,7 +44,7 @@ class ToolResolution {
   final ExternalTool tool;
   final String? path;
 
-  /// `--version` 的首行，失败时为空。
+  /// 版本命令（见 [ExternalTool.versionArguments]）输出的首行，失败时为空。
   final String? version;
 
   /// 来源说明，用于界面展示（配置 / 已部署 / PATH / Homebrew）。

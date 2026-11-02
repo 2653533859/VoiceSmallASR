@@ -235,6 +235,27 @@ Dart 侧持有原生指针的对象必须手动 `free()`，都收在 `dispose()`
 - **切语言时旧 isolate 还在关，新的不能抢先加载**：`setLanguage` 一置空 `_worker`，`prepare()` 就会立刻起新 isolate，两份 240 MB 模型同时驻留。已改成记下正在关闭的 Future，`prepare()` 先 await 它。
 - **`record` 的 `dispose()` 是终局**：平台侧的录音器实例被销毁，同一个 `AudioRecorder` 之后再 `startStream()` 就失败。「开始 → 停止 → 再开始」是常规用法，所以 `MicrophoneSource` 每场录音新建一个录音器、停止时销毁。替身也要照做，否则这条路径在测试里是假的。
 - **`dispose()` 里的每一步收尾都要有上限**：worker 关闭时先等实时会话 `finish()`，isolate 卡住时它永远不返回，连后面「超时硬杀」的兜底都走不到。
+- **macOS 媒体播放依赖（media_kit）的构建链有三层坑，动 `pubspec.yaml` 依赖或清 pub 缓存前必读**：
+  ① 打包应用「播放时崩溃」的修复靠 `dependency_overrides` 把 `media_kit_libs_macos_video` 钉到 media-kit 主分支
+  `2e35dbde`（1.1.5，内含 libmpv v0.7.2，修复 mpv 上游 UAF，issue #14051 —— 旧 1.1.4 的 v0.6.0 播放中随机
+  `mpv core` 线程 EXC_BAD_ACCESS）；
+  ② 该 libs 包双轨分发（SwiftPM + CocoaPods）。走 SwiftPM 时 `xcodebuild -resolvePackageDependencies` 会在下载
+  binary artifact 前的 Keychain 查询处**永久挂起**（actions/runner-images#13175），故 pub 缓存里 `Package.swift` 已改成
+  `Package.swift.spm-disabled`，回走 CocoaPods：podspec `system("make")` 依 `macos/Makefile` 下载 v0.7.2
+  xcframework、建 `macos/Frameworks/.symlinks/mpv/macos`（`media_kit_video` 2.0.1 podspec 写死该搜索路径；
+  对应 tar.gz 已预填 `.cache/xcframeworks/`）。**`flutter pub cache repair` 或换机后要重做这两步**（性质同 sherpa 符号链接修复）；
+  ③ 区分内嵌的是哪版别信 strings——v0.6.0 与 v0.7.2 的 Mpv 二进制都显示 "mpv 0.36.0"（同基线 tag），
+  看 Makefile 的 `MPV_XCFRAMEWORKS_VERSION` / tarball sha256；验打包产物内嵌哪版用 `dwarfdump --uuid`
+  （LC_UUID 编译期固定、签名不改变；sha256 会被 ad-hoc 签名改写，`--remove-signature` 也非无损）。
+- **ffmpeg / ffprobe 只认单横线的 `-version`**：给 `--version` 会报「Unrecognized option」并以退出码 8 / 1 结束。组件探测器曾统一用 `--version`，Homebrew 装好的 ffmpeg 因此永远被判「未找到」。版本参数按工具取 `ExternalTool.versionArguments`，别再写死；设置页「组件」状态的初始文案是「正在检测…」，探测没出结果前不许显示「已就绪」。探测相关的 widget 测试里有多步真实文件 IO，要像 `vimpo_general_settings_view_test.dart` 那样分多轮 `runAsync` 等占位文案消失。
+- **`desktop_drop` 只能用 0.8.4**：0.9.x 要求 Flutter ≥3.47.7，本机 3.47.0 装不上。它的 Dart 侧 `DesktopDrop.init()` 只注册通道处理器、不主动发平台调用，所以 widget 测试可以直接挂 `DropTarget`。测试里模拟系统拖放是往通道回灌消息：`tester.binding.defaultBinaryMessenger.handlePlatformMessage('desktop_drop', const StandardMethodCodec().encodeMethodCall(MethodCall('entered', [x, y])), (_) {})`，**必须先发 `entered`（坐标落在 DropTarget 内）再发 `performOperation`（路径列表）**，否则 `onDragDone` 不触发；Windows/Android 下坐标会除以 devicePixelRatio，测试要把 DPR 设成 1。
+- **widget 测试里切 `defaultTargetPlatform` 要用 `variant: TargetPlatformVariant(...)`**：手动赋值 `debugDefaultTargetPlatformOverride` 再在 `addTearDown` 里还原会报「The value of a foundation debug variable was changed by the test」—— 框架在测试体结束、tearDown 之前就校验调试变量。widget 测试默认平台是 android，跟平台相关的文案（⌘V / Ctrl+V）必须显式指定平台。
+- **新加的设置项必须有消费者**：「打开影片时全屏」开关曾经只存不读（`cinemaMode` 字段同样零消费者）。现在由 `VimpoPlayerView.shouldFullscreenOnOpen` 在媒体路径变化时问主页，主页按设置决定且每个媒体只自动进一次；全屏句柄由 `VideoSurface` 的 overlay 在 build 里回传，必须等句柄就绪再切，并放到下一帧（`addPostFrameCallback`）。
+- **版本号读不到时显示「未知」，不要写假版本兜底**：`PackageInfo` 失败的兜底曾写成 Vimpo 原版的 `1.7.5 (100)`，设置页显示假版本、检查更新拿它去比、遥测也带假值。现在 `HomePage` 传空串，设置页显示「未知」，检查更新直接说明无法比较。
+- **固定 340 宽的右侧抽屉里不要把「标题 + 状态 + 多个按钮」塞进一行**：「画面来源条」（`vimpo_player_view.dart` 的 `_buildPictureSourceBar`）曾因此溢出 6px，更糟的是 `Expanded` 的状态文字被固定子项挤成 0 宽，错误信息根本显示不出来。现已改成两行：说明行 + `OverflowBar` 按钮行（放不下自动竖排），中英文都能容纳。**排查布局问题别只看 1400×900**：用临时探针在 390/800/1024/1280 宽 × 中英文下渲染各界面，并用自定义 `FlutterError.onError` 收集全部溢出（`tester.takeException()` 只存一条，第二条就报 Multiple exceptions）。2026-11-02 探针找出并已修的四处：影视墙列数改为 `wallColumnCount()` 按宽度取 1～3 列（卡片最小 220px，≥736 宽仍是 Vimpo 的 3 列）；旧版 `TranscriptPanel` 说话人标签包 Flexible；语音设置「下载镜像源」行改全宽 `Wrap(spaceBetween)`；工作室时间轴头部左半包 Expanded、时间码 Flexible 省略。**量阈值必须加载真字体**：测试字体把每个字形排成字号宽，拉丁字母/数字约为真机 2 倍，首轮据此报出的「通用设置版本行」「影视墙顶栏」溢出都是假阳性；在首个用例里用 `FontLoader('Roboto')` / `FontLoader('monospace')` 加载 `/System/Library/Fonts/Supplemental/Arial Unicode.ttf`（同时覆盖拉丁与中日文字形）再量。
+- **`DropdownButton` 的布局宽度按最宽的选项算，而且限宽要加在选项上**：说话人筛选下拉曾按最长说话人名定宽，长名字先把同一行里 `Expanded` 的搜索框挤成 0 再整行右溢。给按钮本身包 `ConstrainedBox` 没用（不 `isExpanded` 时内部 Row 会自己溢出），要给每个 `DropdownMenuItem` 的 child（以及 `hint`）包 `ConstrainedBox(maxWidth)` + 省略，按钮与弹出菜单一起受限（`studio_subtitle_panel.dart` 的 `_buildSpeakerOption`）。排查这类溢出时别用 `tester.takeException()` 看原因——它把 RenderFlex 转储一起吃掉，改用 `FlutterError.onError` 收集 `details.toString()` 才能看到「error-causing widget」与 creator 链；再用 `RenderFlex.visitChildren` 逐个量子项宽度，这次就是这样量出工具栏里还有一个「共 N 句」固定文本。
+- **`Flexible` 和 `Spacer` 同在一个 Row 时会按 flex 均分剩余空间**，松约束子项用不完的份额不会还给别人，所以「Flexible 时间码 + Spacer + 右侧按钮」会在明明有空间时把时间码截掉。要让一侧吃掉全部剩余宽度，用 `Expanded(child: Row(...))` 包住整侧，再在里面放 `Flexible`（`studio_timeline.dart` 头部就是这么改的）。
+- **Material 3 的 `IconButton` 给了 `constraints: BoxConstraints(maxWidth: 28)` 也占 48 宽**：`tapTargetSize` 默认 padded，`_InputPadding` 把布局尺寸撑到 48×48，五个「28px」图标按钮实际吃掉 240px，这是时间轴头部在 700 宽窗口仍溢 8.5px 的原因。要让约束真的生效需 `style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap)`；项目里另外 6 处同样写法（`studio_timeline.dart` 4 处、`vimpo_player_view.dart` 2 处）已于 2026-11-02 补上 `shrinkWrap`；以后给 `IconButton` 写 `maxWidth` 约束时记得一起加。
 
 ## 代码约定
 

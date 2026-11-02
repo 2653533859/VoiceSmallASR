@@ -645,12 +645,27 @@ class _VideoPageState extends State<VideoPage> {
       }
     } on Object catch (error) {
       if (!mounted || generation != _translationGeneration) return;
+      final String reason = describeTranslationError(error);
       widget.backgroundTasks?.recordFailure(
         title: '视频字幕翻译',
-        message: '翻译服务请求失败（${error.runtimeType}）',
+        message: reason,
         filePath: mediaPath,
       );
-      messenger.showSnackBar(SnackBar(content: Text('翻译失败：$error')));
+      // 已翻好的批次在 onPartialResult 里就写回了；重试走 skipTranslated，
+      // 只补剩下的句子，不会重发已完成的请求。
+      final bool keptSome = (_translationProgress ?? 0) > 0;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            keptSome ? '翻译失败：$reason（已完成的部分已保留，重试只补剩余句子）' : '翻译失败：$reason',
+          ),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () => unawaited(_translate()),
+          ),
+        ),
+      );
     } finally {
       if (mounted && generation == _translationGeneration) {
         setState(() {
@@ -1446,7 +1461,9 @@ class _SubtitleStyleDialogState extends State<_SubtitleStyleDialog> {
         FilledButton(
           key: const Key('saveSubtitleStyle'),
           onPressed: () => Navigator.of(context).pop(
-            SubtitleStyle(
+            // copyWith 保留对话框未编辑的字段（字体、描边、双语排布、
+            // 译文单独样式等），避免保存时把别的设置抹回默认。
+            widget.initialStyle.copyWith(
               fontSize: _fontSize,
               textColor: _textColor,
               backgroundColor: _backgroundColor,

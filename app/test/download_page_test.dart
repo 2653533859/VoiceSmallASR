@@ -22,8 +22,10 @@ class _FakeToolRunner implements ToolProcessRunner {
   final String? knownPath;
 
   @override
-  Future<String?> versionOf(String path) async =>
-      path == knownPath ? 'yt-dlp 2026.01.01' : null;
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async => path == knownPath ? 'yt-dlp 2026.01.01' : null;
 }
 
 /// 轮询等任务进入目标状态。

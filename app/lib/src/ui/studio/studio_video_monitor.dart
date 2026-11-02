@@ -9,8 +9,8 @@ import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
+import 'package:vsasr_app/src/video/subtitle_line_split.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
-import 'package:vsasr_app/src/video/video_player_widgets.dart';
 import 'package:vsasr_app/src/video/video_timeline.dart';
 
 extension on VideoSubtitleDisplayMode {
@@ -134,10 +134,10 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
       _lastLoopSegment = active;
     }
 
-    final String subtitleText =
+    final List<SubtitleLine> subtitleLines =
         active == null
-            ? ''
-            : subtitleTextForSegment(active, widget.displayMode);
+            ? const <SubtitleLine>[]
+            : subtitleLinesForSegment(active, widget.displayMode);
 
     return Container(
       decoration: BoxDecoration(
@@ -221,7 +221,7 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
                         children: <Widget>[
                           c.buildVideo(),
                           // 屏幕字幕实时 Overlay
-                          if (subtitleText.isNotEmpty)
+                          if (subtitleLines.isNotEmpty)
                             Positioned.fill(
                               child: IgnorePointer(
                                 child: Align(
@@ -234,35 +234,73 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
                                     ),
                                     child: DecoratedBox(
                                       decoration: BoxDecoration(
-                                        color: widget.subtitleStyle.background,
+                                        // 底框关掉时不留残留色块。
+                                        color: widget.subtitleStyle.boxEnabled
+                                            ? widget.subtitleStyle.background
+                                            : Colors.transparent,
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 6,
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal:
+                                              widget.subtitleStyle.boxEnabled
+                                              ? 12
+                                              : 2,
+                                          vertical:
+                                              widget.subtitleStyle.boxEnabled
+                                              ? 6
+                                              : 2,
                                         ),
                                         child: Builder(
                                           builder: (BuildContext context) {
-                                            final Widget text = RichText(
+                                            // 与播放器叠加层同一套渲染：译文行用
+                                            // 译文单独样式，其余主样式，含描边。
+                                            final Widget text = Column(
                                               key: const Key(
                                                 'videoOverlaySubtitleText',
                                               ),
-                                              textAlign: TextAlign.center,
-                                              text: TextSpan(
-                                                text: subtitleText,
-                                                style: TextStyle(
-                                                  color:
-                                                      widget
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: <Widget>[
+                                                for (final SubtitleLine line
+                                                    in subtitleLines)
+                                                  buildOutlinedText(
+                                                    line.text,
+                                                    style: TextStyle(
+                                                      color:
+                                                          line.isTranslation
+                                                          ? widget
+                                                                .subtitleStyle
+                                                                .effectiveSecondaryForeground
+                                                          : widget
+                                                                .subtitleStyle
+                                                                .foreground,
+                                                      fontSize:
+                                                          line.isTranslation
+                                                          ? widget
+                                                                .subtitleStyle
+                                                                .effectiveSecondaryFontSize
+                                                          : widget
+                                                                .subtitleStyle
+                                                                .fontSize,
+                                                      fontFamily: widget
                                                           .subtitleStyle
-                                                          .foreground,
-                                                  fontSize:
-                                                      widget
-                                                          .subtitleStyle
-                                                          .fontSize,
-                                                  height: 1.35,
-                                                ),
-                                              ),
+                                                          .fontFamily,
+                                                      fontWeight:
+                                                          widget
+                                                              .subtitleStyle
+                                                              .bold
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w400,
+                                                      height: 1.35,
+                                                    ),
+                                                    outlineWidth: widget
+                                                        .subtitleStyle
+                                                        .outlineWidth,
+                                                    outlineColor: widget
+                                                        .subtitleStyle
+                                                        .outline,
+                                                  ),
+                                              ],
                                             );
                                             return Platform.isMacOS
                                                 ? ExcludeSemantics(child: text)
@@ -311,7 +349,7 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
             children: <Widget>[
               Text(
                 _formatPrecise(c.position),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
                   fontFamily: 'monospace',
                   fontWeight: FontWeight.w600,
@@ -355,7 +393,7 @@ class _StudioVideoMonitorState extends State<StudioVideoMonitor> {
               ),
               Text(
                 _formatPrecise(c.duration),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
                   fontFamily: 'monospace',
                   color: StudioColors.textSecondary,

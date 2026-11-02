@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 /// 媒体导入策略。
 enum MediaImportStrategy {
@@ -19,23 +20,36 @@ class MediaImportChoice {
   const MediaImportChoice({
     required this.strategy,
     required this.autoOpen,
+    this.autoTranscribe = true,
+    this.autoTranslate = true,
   });
 
   final MediaImportStrategy strategy;
   final bool autoOpen;
+
+  /// 导入后在后台自动识别字幕，并把字幕轨写进影视库条目。
+  final bool autoTranscribe;
+
+  /// 识别出的非中文字幕自动翻译为中文后再写入条目。
+  final bool autoTranslate;
 }
 
 class MediaImportDialog extends StatefulWidget {
   const MediaImportDialog({
     super.key,
-    required this.videoPath,
+    required this.videoPaths,
     this.initialStrategy = MediaImportStrategy.link,
     this.initialAutoOpen = true,
+    this.initialAutoTranscribe = true,
+    this.initialAutoTranslate = true,
   });
 
-  final String videoPath;
+  /// 待导入的媒体文件路径；多于一个即为批量导入。
+  final List<String> videoPaths;
   final MediaImportStrategy initialStrategy;
   final bool initialAutoOpen;
+  final bool initialAutoTranscribe;
+  final bool initialAutoTranslate;
 
   @override
   State<MediaImportDialog> createState() => _MediaImportDialogState();
@@ -44,6 +58,11 @@ class MediaImportDialog extends StatefulWidget {
 class _MediaImportDialogState extends State<MediaImportDialog> {
   late MediaImportStrategy _strategy = widget.initialStrategy;
   late bool _autoOpen = widget.initialAutoOpen;
+  late bool _autoTranscribe = widget.initialAutoTranscribe;
+  late bool _autoTranslate = widget.initialAutoTranslate;
+
+  /// 批量导入不自动打开：一次打开 N 部影片没有意义，识别一律走后台流水线。
+  bool get _isBatch => widget.videoPaths.length > 1;
 
   String _formatFileSize(int bytes) {
     if (bytes <= 0) return '0 B';
@@ -57,15 +76,26 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
     return '${size.toStringAsFixed(1)} ${units[digitGroups]}';
   }
 
+  /// 概要行：单文件显示「名称 · 大小」，多文件显示「已选 N 个文件 · 共 X」。
   String _getFileInfo() {
+    if (_isBatch) {
+      int total = 0;
+      for (final String path in widget.videoPaths) {
+        try {
+          final File file = File(path);
+          if (file.existsSync()) total += file.lengthSync();
+        } catch (_) {}
+      }
+      return '已选 ${widget.videoPaths.length} 个文件 · 共 ${_formatFileSize(total)}';
+    }
+    final String path = widget.videoPaths.first;
     try {
-      final File file = File(widget.videoPath);
+      final File file = File(path);
       if (file.existsSync()) {
-        final int length = file.lengthSync();
-        return '${p.basename(widget.videoPath)} · ${_formatFileSize(length)}';
+        return '${p.basename(path)} · ${_formatFileSize(file.lengthSync())}';
       }
     } catch (_) {}
-    return p.basename(widget.videoPath);
+    return p.basename(path);
   }
 
   @override
@@ -73,22 +103,22 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
     final String info = _getFileInfo();
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF211D1A),
+      backgroundColor: StudioColors.chromeCard,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0xFF332D29), width: 0.8),
+        side: BorderSide(color: StudioColors.chromeOutlineStrong, width: 0.8),
       ),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-      actionsPadding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+      actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
       title: Row(
-        children: const <Widget>[
-          Icon(Icons.video_library_rounded, color: Color(0xFFD97706), size: 20),
+        children: <Widget>[
+          Icon(Icons.video_library_rounded, color: StudioColors.primary, size: 20),
           SizedBox(width: 8),
           Text(
-            '导入视频至影视库',
+            _isBatch ? '批量导入视频至影视库' : '导入视频至影视库',
             style: TextStyle(
-              color: Color(0xFFEDEDED),
+              color: StudioColors.textPrimary,
               fontSize: 15,
               fontWeight: FontWeight.w700,
             ),
@@ -105,20 +135,20 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFF171412),
+                color: StudioColors.chromePanel,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: const Color(0xFF2E2824), width: 0.8),
+                border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
               ),
               child: Row(
                 children: <Widget>[
-                  const Icon(Icons.movie_outlined, size: 16, color: Color(0xFF9E968F)),
+                  Icon(Icons.movie_outlined, size: 16, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       info,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: Color(0xFFEDEDED),
+                        color: StudioColors.textPrimary,
                         fontFamily: 'monospace',
                         fontWeight: FontWeight.w500,
                       ),
@@ -130,9 +160,9 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
               ),
             ),
             const SizedBox(height: 14),
-            const Text(
+            Text(
               '请选择导入与存储策略：',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFD4CDC5)),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.warmTextSecondary),
             ),
             const SizedBox(height: 8),
 
@@ -154,35 +184,28 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             ),
             const SizedBox(height: 12),
 
-            // 立即打开并识别复选框
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() => _autoOpen = !_autoOpen),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: Checkbox(
-                        value: _autoOpen,
-                        activeColor: const Color(0xFFD97706),
-                        checkColor: const Color(0xFF141210),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                        onChanged: (bool? val) {
-                          if (val != null) setState(() => _autoOpen = val);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      '导入后立即打开并开始识别字幕',
-                      style: TextStyle(fontSize: 12, color: Color(0xFFEDEDED)),
-                    ),
-                  ],
-                ),
+            // 单文件才提供「立即打开」；批量导入强制后台识别。
+            if (!_isBatch)
+              _buildOptionRow(
+                key: const Key('importAutoOpen'),
+                value: _autoOpen,
+                label: '导入后立即打开并开始识别字幕',
+                onChanged: (bool val) => setState(() => _autoOpen = val),
               ),
+            _buildOptionRow(
+              key: const Key('importAutoTranscribe'),
+              value: _autoTranscribe,
+              label: '导入后自动识别字幕',
+              hint: _isBatch ? '批量导入在后台逐个识别，进度显示在影片卡片上' : null,
+              onChanged: (bool val) => setState(() => _autoTranscribe = val),
+            ),
+            _buildOptionRow(
+              key: const Key('importAutoTranslate'),
+              value: _autoTranslate,
+              label: '非中文字幕自动翻译为中文',
+              hint: '字幕文本会发送到「翻译」设置中的第三方服务',
+              enabled: _autoTranscribe,
+              onChanged: (bool val) => setState(() => _autoTranslate = val),
             ),
           ],
         ),
@@ -190,26 +213,89 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消', style: TextStyle(color: Color(0xFF9E968F))),
+          child: Text('取消', style: TextStyle(color: StudioColors.warmTextTertiary)),
         ),
         FilledButton(
           key: const Key('confirmMediaImportButton'),
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFD97706),
-            foregroundColor: const Color(0xFF141210),
+            backgroundColor: StudioColors.primary,
+            foregroundColor: StudioColors.onPrimary,
           ),
           onPressed: () {
             Navigator.pop(
               context,
               MediaImportChoice(
                 strategy: _strategy,
-                autoOpen: _autoOpen,
+                autoOpen: _isBatch ? false : _autoOpen,
+                autoTranscribe: _autoTranscribe,
+                autoTranslate: _autoTranscribe && _autoTranslate,
               ),
             );
           },
           child: const Text('确认导入', style: TextStyle(fontWeight: FontWeight.w700)),
         ),
       ],
+    );
+  }
+
+  /// 一条勾选项。自动翻译在未勾选自动识别时禁用（灰态但保留选择）。
+  Widget _buildOptionRow({
+    required Key key,
+    required bool value,
+    required String label,
+    String? hint,
+    bool enabled = true,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(6),
+      onTap: enabled ? () => onChanged(!value) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: Checkbox(
+                value: value,
+                activeColor: StudioColors.primary,
+                checkColor: StudioColors.onPrimary,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                onChanged: enabled
+                    ? (bool? val) {
+                        if (val != null) onChanged(val);
+                      }
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: enabled ? StudioColors.textPrimary : StudioColors.warmTextPlaceholder,
+                    ),
+                  ),
+                  if (hint != null) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      hint,
+                      style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextQuaternary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -228,10 +314,10 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF2D2318) : const Color(0xFF191614),
+          color: isSelected ? StudioColors.primarySubtle : StudioColors.chromePanel,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: isSelected ? const Color(0xFFD97706) : const Color(0xFF2E2824),
+            color: isSelected ? StudioColors.primary : StudioColors.chromeOutline,
             width: isSelected ? 1.4 : 0.8,
           ),
         ),
@@ -241,7 +327,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             Icon(
               icon,
               size: 18,
-              color: isSelected ? const Color(0xFFD97706) : const Color(0xFF9E968F),
+              color: isSelected ? StudioColors.primary : StudioColors.warmTextTertiary,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -253,13 +339,13 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: isSelected ? const Color(0xFFEDEDED) : const Color(0xFFD4CDC5),
+                      color: isSelected ? StudioColors.textPrimary : StudioColors.warmTextSecondary,
                     ),
                   ),
                   const SizedBox(height: 3),
                   Text(
                     subtitle,
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF8A827A), height: 1.3),
+                    style: TextStyle(fontSize: 11, color: StudioColors.warmTextQuaternary, height: 1.3),
                   ),
                 ],
               ),
@@ -272,7 +358,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: isSelected ? const Color(0xFFD97706) : const Color(0xFF6B635B),
+                  color: isSelected ? StudioColors.primary : StudioColors.warmTextPlaceholder,
                   width: isSelected ? 5.5 : 1.5,
                 ),
               ),

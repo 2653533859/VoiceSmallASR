@@ -11,6 +11,7 @@ import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
+import 'package:vsasr_app/src/video/subtitle_line_split.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 import 'package:vsasr_app/src/video/video_timeline.dart';
 
@@ -59,14 +60,14 @@ class VideoSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final String subtitleText = current == null
-        ? ''
-        : subtitleTextForSegment(
+    final List<SubtitleLine> subtitleLines = current == null
+        ? const <SubtitleLine>[]
+        : subtitleLinesForSegment(
             current!,
             displayMode,
             order: style.bilingualOrder,
           );
-    final Widget? subtitle = subtitleText.isEmpty
+    final Widget? subtitle = subtitleLines.isEmpty
         ? null
         : Positioned.fill(
             child: IgnorePointer(
@@ -98,19 +99,31 @@ class VideoSurface extends StatelessWidget {
                       ),
                       child: Builder(
                         builder: (BuildContext context) {
-                          final Widget text = buildOutlinedText(
-                            subtitleText,
-                            style: TextStyle(
-                              color: style.foreground,
-                              fontSize: style.fontSize,
-                              fontFamily: style.fontFamily,
-                              fontWeight: style.bold
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                              height: 1.35,
-                            ),
-                            outlineWidth: style.outlineWidth,
-                            outlineColor: style.outline,
+                          // 双语按行渲染：译文行用「译文单独样式」（未设置则
+                          // 跟随原文），原文行与说话人用主样式。
+                          final Widget text = Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              for (final SubtitleLine line in subtitleLines)
+                                buildOutlinedText(
+                                  line.text,
+                                  style: TextStyle(
+                                    color: line.isTranslation
+                                        ? style.effectiveSecondaryForeground
+                                        : style.foreground,
+                                    fontSize: line.isTranslation
+                                        ? style.effectiveSecondaryFontSize
+                                        : style.fontSize,
+                                    fontFamily: style.fontFamily,
+                                    fontWeight: style.bold
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                    height: 1.35,
+                                  ),
+                                  outlineWidth: style.outlineWidth,
+                                  outlineColor: style.outline,
+                                ),
+                            ],
                           );
                           // Flutter macOS 的 AccessibilityBridge 在高频替换
                           // 字幕语义节点时可能崩溃。只排除动态字幕文本，保留
@@ -635,26 +648,7 @@ String subtitleTextForSegment(
   VideoSubtitleDisplayMode mode, {
   SubtitleBilingualOrder order = SubtitleBilingualOrder.originalFirst,
 }) {
-  final String translation = (segment.translation ?? '').trim();
-  return switch (mode) {
-    VideoSubtitleDisplayMode.off => '',
-    VideoSubtitleDisplayMode.original => <String>[
-      if ((segment.speaker ?? '').trim().isNotEmpty)
-        '【${segment.speaker!.trim()}】',
-      segment.text,
-    ].join('\n'),
-    VideoSubtitleDisplayMode.translation => translation,
-    VideoSubtitleDisplayMode.bilingual => <String>[
-      if ((segment.speaker ?? '').trim().isNotEmpty)
-        '【${segment.speaker!.trim()}】',
-      // 双语时原文的上下位置跟着样式走：有人习惯先看译文，有人习惯先看原文。
-      if (order == SubtitleBilingualOrder.translationFirst &&
-          translation.isNotEmpty)
-        translation,
-      segment.text,
-      if (order == SubtitleBilingualOrder.originalFirst &&
-          translation.isNotEmpty)
-        translation,
-    ].join('\n'),
-  };
+  return subtitleLinesForSegment(segment, mode, order: order)
+      .map((SubtitleLine line) => line.text)
+      .join('\n');
 }

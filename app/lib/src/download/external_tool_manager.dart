@@ -33,8 +33,14 @@ const List<String> kHomebrewBinDirectories = <String>[
 
 /// 探测可执行文件版本的抽象。测试注入替身，生产跑真实进程。
 abstract interface class ToolProcessRunner {
-  /// 返回 `--version` 的首行；无法执行时返回 null。
-  Future<String?> versionOf(String path);
+  /// 运行 `<path> <arguments>` 并返回输出首行；无法执行或退出码非 0 时返回 null。
+  ///
+  /// [arguments] 默认 `--version`；ffmpeg 一族要传 `-version`
+  /// （见 [ExternalTool.versionArguments]），否则永远探测不到。
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  });
 }
 
 /// 真实进程实现。
@@ -42,12 +48,12 @@ class SystemToolProcessRunner implements ToolProcessRunner {
   const SystemToolProcessRunner();
 
   @override
-  Future<String?> versionOf(String path) async {
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async {
     try {
-      final ProcessResult result = await Process.run(
-        path,
-        <String>['--version'],
-      );
+      final ProcessResult result = await Process.run(path, arguments);
       if (result.exitCode != 0) return null;
       final Object? stdout = result.stdout;
       final String text = stdout is String
@@ -111,7 +117,7 @@ class ExternalToolManager {
   Future<ToolResolution> resolve(ExternalTool tool) async {
     final String? configured = configuredPaths?[tool];
     if (configured != null && configured.isNotEmpty) {
-      final String? version = await _versionOf(configured);
+      final String? version = await _versionOf(configured, tool);
       if (version != null) {
         return ToolResolution(
           tool: tool,
@@ -125,7 +131,7 @@ class ExternalToolManager {
     final String? fromEnvironment =
         Platform.environment[tool.pathEnvironmentVariable];
     if (fromEnvironment != null && fromEnvironment.isNotEmpty) {
-      final String? version = await _versionOf(fromEnvironment);
+      final String? version = await _versionOf(fromEnvironment, tool);
       if (version != null) {
         return ToolResolution(
           tool: tool,
@@ -139,7 +145,7 @@ class ExternalToolManager {
     final Directory directory = await toolsDirectory();
     final String deployed = p.join(directory.path, _deployedFileName(tool));
     if (await File(deployed).exists()) {
-      final String? version = await _versionOf(deployed);
+      final String? version = await _versionOf(deployed, tool);
       if (version != null) {
         return ToolResolution(
           tool: tool,
@@ -150,7 +156,7 @@ class ExternalToolManager {
       }
     }
 
-    final String? fromPath = await _versionOf(tool.commandName);
+    final String? fromPath = await _versionOf(tool.commandName, tool);
     if (fromPath != null) {
       return ToolResolution(
         tool: tool,
@@ -163,7 +169,7 @@ class ExternalToolManager {
     for (final String bin in kHomebrewBinDirectories) {
       final String candidate = p.join(bin, tool.commandName);
       if (!await File(candidate).exists()) continue;
-      final String? version = await _versionOf(candidate);
+      final String? version = await _versionOf(candidate, tool);
       if (version != null) {
         return ToolResolution(
           tool: tool,
@@ -219,7 +225,7 @@ class ExternalToolManager {
         }
         await temporary.rename(target);
         await _makeExecutable(target);
-        final String? version = await _versionOf(target);
+        final String? version = await _versionOf(target, ExternalTool.ytDlp);
         if (version == null) {
           lastError = '下载的 yt-dlp 无法运行，可能未通过系统安全策略（macOS 需在「隐私与安全性」中允许）';
           await _deleteQuietly(File(target));
@@ -315,7 +321,9 @@ class ExternalToolManager {
     }
   }
 
-  Future<String?> _versionOf(String path) => runner.versionOf(path);
+  /// 按工具选版本参数：ffmpeg / ffprobe 是 `-version`，其余 `--version`。
+  Future<String?> _versionOf(String path, ExternalTool tool) =>
+      runner.versionOf(path, arguments: tool.versionArguments);
 
   static String _deployedFileName(ExternalTool tool) => Platform.isWindows
       ? '${tool.commandName}.exe'

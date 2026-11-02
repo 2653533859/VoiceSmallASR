@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
+import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/ui/batch_transcription_controller.dart';
 
 class BatchPage extends StatefulWidget {
@@ -76,8 +77,9 @@ class _BatchPageState extends State<BatchPage> {
       await translate();
     } on Object catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('批量翻译失败：$error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('批量翻译失败：${describeTranslationError(error)}')),
+      );
     } finally {
       if (mounted) setState(() => _translationStarting = false);
     }
@@ -223,8 +225,9 @@ class _BatchPageState extends State<BatchPage> {
       await _translate();
     } on Object catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('重试翻译失败：$error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('重试翻译失败：${describeTranslationError(error)}')),
+      );
     }
   }
 

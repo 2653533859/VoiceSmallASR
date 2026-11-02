@@ -61,7 +61,7 @@ class StudioHeaderBar extends StatelessWidget {
     final bool hasResult = result != null && !result.isEmpty;
 
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: StudioColors.surface,
         border: Border(
           bottom: BorderSide(color: StudioColors.border, width: 1),
@@ -285,7 +285,7 @@ class StudioHeaderBar extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      const Icon(
+                      Icon(
                         Icons.movie_creation_outlined,
                         size: 13,
                         color: StudioColors.textSecondary,
@@ -296,7 +296,7 @@ class StudioHeaderBar extends StatelessWidget {
                         child: Text(
                           p.basename(controller.filePath!),
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w500,
                             color: StudioColors.textPrimary,
@@ -322,7 +322,7 @@ class StudioHeaderBar extends StatelessWidget {
               padding: const EdgeInsets.only(top: 4),
               child: Text(
                 controller.statusText,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
                   color: StudioColors.textSecondary,
                 ),

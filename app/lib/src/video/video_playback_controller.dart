@@ -70,12 +70,22 @@ abstract interface class FrameRateBackend {
   Future<double?> probeFrameRate();
 }
 
+/// 原生播放器可选实现：设置音量（0-100 的百分比）。
+///
+/// 同 [FrameRateBackend] 的取舍：做成独立接口而不是加进 [VideoPlayerBackend]，
+/// 测试替身不必为了一个可选能力跟着改。
+abstract interface class VolumeBackend {
+  /// 设置音量，入参 0-100（与 media_kit / libmpv 的取值一致）。
+  Future<void> setVolume(double volume);
+}
+
 /// 基于 media_kit 的 Android / macOS / Windows 播放器后端。
 class MediaKitVideoPlayerBackend
     implements
         VideoPlayerBackend,
         EmbeddedSubtitleTrackBackend,
         FrameRateBackend,
+        VolumeBackend,
         PlaybackErrorSource {
 
   /// 读 libmpv 的 `container-fps`。文件刚打开时属性可能还没就绪，所以不在
@@ -168,6 +178,9 @@ class MediaKitVideoPlayerBackend
   Future<void> setRate(double rate) => _player.setRate(rate);
 
   @override
+  Future<void> setVolume(double volume) => _player.setVolume(volume);
+
+  @override
   Future<void> dispose() => _player.dispose();
 }
 
@@ -206,6 +219,8 @@ class VideoPlaybackController extends ChangeNotifier {
   Duration _duration = Duration.zero;
   bool _playing = false;
   double _rate = 1.0;
+  double _volume = 100.0;
+  double _volumeBeforeMute = 100.0;
   bool _busy = false;
   double? _frameRate;
   String? _errorText;
@@ -256,6 +271,12 @@ class VideoPlaybackController extends ChangeNotifier {
   bool get playing => _playing;
 
   double get rate => _rate;
+
+  /// 当前音量，范围 0-100。
+  double get volume => _volume;
+
+  /// 是否处于静音（音量为 0）。
+  bool get muted => _volume <= 0;
 
   /// 已知的媒体帧率。未知时为 null，逐帧步进会退回到 [kDefaultFrameRate]。
   double? get frameRate => _frameRate;
@@ -444,6 +465,34 @@ class VideoPlaybackController extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// 设置音量（0-100，超范围自动夹取）。后端不支持音量时只更新界面状态。
+  Future<void> setVolume(double value) async {
+    if (_disposed) return;
+    final double clamped = value.clamp(0.0, 100.0).toDouble();
+    if (clamped > 0) _volumeBeforeMute = clamped;
+    if (clamped == _volume) return;
+    _volume = clamped;
+    notifyListeners();
+    final VideoPlayerBackend backend = _backend;
+    if (backend is! VolumeBackend) return;
+    // 两个接口没有继承关系，is! 不提升静态类型，需要显式转换（同逐帧率的写法）。
+    final VolumeBackend volumeBackend = backend as VolumeBackend;
+    try {
+      await volumeBackend.setVolume(clamped);
+    } on Object catch (error) {
+      if (_disposed) return;
+      _errorText = '调整音量失败：$error';
+      notifyListeners();
+    }
+  }
+
+  /// 相对调整音量。↑/↓ 键每次 ±5。
+  Future<void> adjustVolume(double delta) => setVolume(_volume + delta);
+
+  /// 静音 / 恢复；恢复时回到静音前的音量（没记住就用满音量）。
+  Future<void> toggleMute() =>
+      setVolume(_volume > 0 ? 0 : (_volumeBeforeMute > 0 ? _volumeBeforeMute : 100));
 
   Future<void> selectEmbeddedSubtitleTrack(String? id) async {
     if (_disposed || _filePath == null || _busy) return;

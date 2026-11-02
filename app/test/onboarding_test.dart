@@ -133,6 +133,10 @@ void main() {
   });
 
   testWidgets('首次启动先引导，走完不再出现且写入完成标记', (tester) async {
+    // 侧栏在窄窗口（<840）会自动收起，本用例用宽窗口验证主界面侧栏。
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     final Directory root = Directory.systemTemp.createTempSync('vsasr_onboard');
     addTearDown(() => root.deleteSync(recursive: true));
     writeFakeModel(root.path);

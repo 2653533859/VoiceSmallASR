@@ -138,6 +138,33 @@ void main() {
     expect(await repository.loadSubtitleStyle(), const SubtitleStyle());
   });
 
+  test('译文单独样式持久化往返；旧数据缺字段时跟随原文', () async {
+    final _FakePreferenceStore preferences = _FakePreferenceStore();
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: preferences,
+    );
+    const SubtitleStyle saved = SubtitleStyle(
+      fontSize: 24,
+      secondaryFontSize: 18,
+      secondaryTextColor: 0xFF81D4FA,
+    );
+    await repository.saveSubtitleStyle(saved);
+    expect(await repository.loadSubtitleStyle(), saved);
+
+    // 旧版本写的数据没有译文样式字段：读回来是「跟随原文」，视觉不变。
+    preferences.strings['settings.video.subtitle_style'] =
+        '{"fontSize":18.0,"textColor":4294967295,'
+        '"backgroundColor":3338665984,"position":"bottom","bold":false,'
+        '"boxEnabled":true,"outlineWidth":0.0,"outlineColor":4278190080,'
+        '"bottomMargin":92.0,"bilingualOrder":"originalFirst"}';
+    final SubtitleStyle legacy = await repository.loadSubtitleStyle();
+    expect(legacy.secondaryFontSize, isNull);
+    expect(legacy.secondaryTextColor, isNull);
+    expect(legacy.hasSecondaryOverride, isFalse);
+    expect(legacy.effectiveSecondaryFontSize, 18.0);
+    expect(legacy.effectiveSecondaryTextColor, 0xFFFFFFFF);
+  });
+
   test('视频字幕默认关闭，显式配置和自动缓存开关可以持久化', () async {
     final AppSettingsRepository repository = AppSettingsRepository(
       preferences: _FakePreferenceStore(),
@@ -391,6 +418,47 @@ void main() {
 
     expect(await repository.loadThemeMode(), ThemeMode.light);
     expect(await repository.loadThemeAccent(), AppThemeAccent.blue);
+  });
+
+  test('自动学习术语默认开启，可关闭并在重启后恢复', () async {
+    final _FakePreferenceStore preferences = _FakePreferenceStore();
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: preferences,
+    );
+    expect(await repository.loadAutoGlossary(), isTrue);
+
+    await repository.saveAutoGlossary(false);
+    // 新仓库实例读同一份存储：应用重启后仍然生效。
+    final AppSettingsRepository restarted = AppSettingsRepository(
+      preferences: preferences,
+    );
+    expect(await restarted.loadAutoGlossary(), isFalse);
+  });
+
+  test('已学视频列表：读取时清理空行，超过上限只保留最近的', () async {
+    final _FakePreferenceStore preferences = _FakePreferenceStore();
+    final AppSettingsRepository repository = AppSettingsRepository(
+      preferences: preferences,
+    );
+    expect(await repository.loadGlossaryLearnedVideos(), isEmpty);
+
+    // 手写进存储的脏数据（空行、空格行）读取时被滤掉。
+    preferences.strings['settings.translation.glossary_learned_videos'] =
+        'a.vimpo\n\n   \nb.vimpo';
+    expect(
+      await repository.loadGlossaryLearnedVideos(),
+      <String>['a.vimpo', 'b.vimpo'],
+    );
+
+    // 超出 kGlossaryLearnedVideosMax 时丢掉最早的，保留最近的一批。
+    final List<String> many = <String>[
+      for (int i = 0; i < kGlossaryLearnedVideosMax + 5; i++) 'v$i.vimpo',
+    ];
+    await repository.saveGlossaryLearnedVideos(many);
+    final List<String> loaded = await repository.loadGlossaryLearnedVideos();
+    expect(loaded, hasLength(kGlossaryLearnedVideosMax));
+    expect(loaded.first, 'v5.vimpo');
+    expect(loaded.last, 'v${kGlossaryLearnedVideosMax + 4}.vimpo');
   });
 }
 

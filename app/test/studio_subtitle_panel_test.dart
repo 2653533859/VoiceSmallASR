@@ -104,6 +104,38 @@ void main() {
     expect(deletedIndex, 0);
     expect(find.byType(TextField), findsOneWidget);
   });
+
+  testWidgets('长说话人名不会把 280 宽面板的工具栏挤爆', (WidgetTester tester) async {
+    final VideoPlaybackController video = VideoPlaybackController(
+      backend: const _FakeVideoBackend(),
+    );
+    addTearDown(video.dispose);
+    final String longName = '这是一个非常冗长的说话人名字' * 4;
+    final List<Segment> segments = <Segment>[
+      Segment(text: 'hello', start: 0, end: 1, index: 0, speaker: longName),
+      const Segment(text: 'world', start: 1, end: 2, index: 1, speaker: '旁白'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 280,
+              height: 600,
+              child: StudioSubtitlePanel(segments: segments, videoController: video),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    // 下拉被限宽，左侧搜索框仍有可用宽度（不是被挤成 0）
+    expect(tester.getSize(find.byType(DropdownButton<String?>)).width, lessThan(130));
+    expect(tester.getSize(find.byType(TextField).first).width, greaterThan(20));
+  });
 }
 
 Widget _panel(

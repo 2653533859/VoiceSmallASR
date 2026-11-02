@@ -13,6 +13,8 @@ import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
+import 'package:vsasr_app/src/translation/glossary_learner.dart';
+import 'package:vsasr_app/src/translation/openai_text_completion.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'package:vsasr_app/src/ui/transcription_task_scheduler.dart';
@@ -28,6 +30,20 @@ enum VideoSubtitleLoadMode { off, existingOnly, recognizeMissing }
 VideoSubtitleLoadMode _initialSubtitleLoadMode(VideoSubtitleLoadMode value) =>
     value;
 
+/// 新学词条能否安全写进术语表文本：与 [parseTranslationGlossary] 的解析
+/// 规则对齐 —— 键值非空、不含 '='（键会被截断）或换行（会拆断行），
+/// 键也不以 '#' 开头（会被当成注释行吞掉）。
+bool _isSafeGlossaryEntry(String source, String translation) {
+  if (source.isEmpty || translation.isEmpty) return false;
+  if (source.startsWith('#')) return false;
+  for (final String text in <String>[source, translation]) {
+    if (text.contains('=') || text.contains('\n') || text.contains('\r')) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class VideoPlaylistCoordinator extends ChangeNotifier
     with WidgetsBindingObserver {
   VideoPlaylistCoordinator({
@@ -36,6 +52,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
     this.settings,
     VideoSubtitleLoadMode subtitleLoadMode = VideoSubtitleLoadMode.off,
     this.translationProviderResolver,
+    this.glossaryLlmFactory = createGlossaryLlm,
     VideoSubtitleCache? subtitleCache,
     VideoPlaylistStore? playlistStore,
     this.requestTranslationDisclosure,
@@ -48,6 +65,9 @@ class VideoPlaylistCoordinator extends ChangeNotifier
   final TranscribeController transcription;
   final AppSettingsRepository? settings;
   final Future<TranslationProvider?> Function()? translationProviderResolver;
+
+  /// 术语表学习用的补全客户端工厂；测试注入替身，默认走用户配置的翻译端点。
+  final GlossaryLlmFactory glossaryLlmFactory;
   final RequestTranslationDisclosure? requestTranslationDisclosure;
   final TranslationPreferenceChanged? onTranslationPreferenceChanged;
   final VideoSubtitleCache _subtitleCache;
@@ -59,6 +79,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
   final Set<String> _partialPlaylistResults = <String>{};
   final Set<String> _cancelledPlaylistPaths = <String>{};
   final Set<String> _cacheWritePaths = <String>{};
+  final Set<String> _glossaryLearning = <String>{};
   final Map<String, String> _playlistStatus = <String, String>{};
   final Map<String, String> _translationWarnings = <String, String>{};
   int _currentPlaylistIndex = -1;
@@ -721,6 +742,14 @@ class VideoPlaylistCoordinator extends ChangeNotifier
           );
           await _translationQueue;
           result = _playlistResults[path] ?? result;
+          // 字幕齐了再学术语表：这里等到了本次翻译队列跑完，稿子也是最终版。
+          unawaited(
+            _maybeLearnGlossary(
+              path,
+              translationSettings.targetLanguage,
+              generation,
+            ),
+          );
         }
         if (_subtitleCacheEnabled && result.segments.isNotEmpty) {
           try {
@@ -775,10 +804,13 @@ class VideoPlaylistCoordinator extends ChangeNotifier
           final List<int> missing = <int>[];
           for (int index = 0; index < source.segments.length; index++) {
             final Segment segment = source.segments[index];
+            final String segmentLanguage = segment.language.trim().isEmpty
+                ? source.language
+                : segment.language;
             if (segment.isFinal &&
                 segment.text.trim().isNotEmpty &&
                 segment.translation?.trim().isEmpty != false &&
-                !_isChineseSegment(segment, source.language)) {
+                !isChineseLanguageCode(segmentLanguage)) {
               missing.add(index);
             }
           }
@@ -821,7 +853,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
         })
         .catchError((Object error) {
           if (error is TranslationCancelledException) return;
-          _setTranslationWarning(path, '翻译失败：$error');
+          _setTranslationWarning(path, '翻译失败：${describeTranslationError(error)}');
         });
   }
 
@@ -964,6 +996,132 @@ class VideoPlaylistCoordinator extends ChangeNotifier
     );
   }
 
+  /// 一次翻译跑完后触发术语表自学习。
+  ///
+  /// 每个视频最多学一次（已学列表记在设置里）；开关关闭、没配 Key、
+  /// 术语表到顶或用户术语表本身有语法错误时都直接跳过。
+  /// 任何失败都静默吞掉：学习是锦上添花，不能影响翻译主流程。
+  Future<void> _maybeLearnGlossary(
+    String path,
+    String targetLanguage,
+    int generation,
+  ) async {
+    final AppSettingsRepository? repository = settings;
+    if (repository == null || _disposed || generation != _playlistGeneration) {
+      return;
+    }
+    if (_glossaryLearning.contains(path)) return;
+    _glossaryLearning.add(path);
+    try {
+      if (!await repository.loadAutoGlossary()) return;
+      final List<String> learned = await repository.loadGlossaryLearnedVideos();
+      if (learned.contains(path)) return;
+      final TranscriptionResult? source = _playlistResults[path];
+      if (source == null || source.segments.isEmpty) return;
+      final String? apiKey = await repository.translationSecrets.readApiKey();
+      if (apiKey == null || apiKey.trim().isEmpty) return;
+      final TranslationApiSettings translationSettings = await repository
+          .loadTranslationApiSettings();
+      Map<String, String> existing;
+      try {
+        existing = parseTranslationGlossary(translationSettings.glossary);
+      } on Object {
+        // 用户术语表本身有语法错误时先别动它。
+        return;
+      }
+      if (existing.length >= GlossaryLearner.maxTerms) return;
+      final TextCompletionClient client = glossaryLlmFactory(
+        apiKey: apiKey.trim(),
+        endpoint: translationSettings.endpoint,
+        model: translationSettings.model,
+        customHeaders: parseTranslationCustomHeaders(
+          translationSettings.customHeaders,
+        ),
+      );
+      final GlossaryLearning learning;
+      try {
+        learning = await GlossaryLearner(client: client).learn(
+          segments: source.segments,
+          existing: existing,
+          targetLanguage: targetLanguage,
+        );
+      } finally {
+        // 工厂新建的补全客户端用完即关（注入替身可为空实现），
+        // 否则每学一次泄漏一个 HTTP client 连接池。
+        client.close();
+      }
+      if (_disposed || generation != _playlistGeneration) return;
+      if (learning.added.isNotEmpty) {
+        // 学习期间用户可能改过翻译设置、也可能并发学了别的视频：
+        // 保存前重读最新设置，只把安全的新词条并入最新术语表，
+        // 不用学习前的旧快照整体回写，否则会丢掉窗口期内的用户修改。
+        final TranslationApiSettings latest = await repository
+            .loadTranslationApiSettings();
+        Map<String, String>? latestKeys;
+        try {
+          // parseTranslationGlossary 返回只读表，先复制成可写表再增量合并，
+          // 否则首次并入新词条就抛 UnsupportedError，被外层吞掉、永远学不进。
+          latestKeys = Map<String, String>.of(
+            parseTranslationGlossary(latest.glossary),
+          );
+        } on Object {
+          // 最新术语表被改坏了：先别动它（与学习前的策略一致），
+          // 账照记，避免每次处理这个视频都重烧一轮 token。
+          latestKeys = null;
+        }
+        if (latestKeys != null) {
+          final StringBuffer buffer = StringBuffer(latest.glossary.trim());
+          bool changed = false;
+          for (final String term in learning.added) {
+            final String sourceText = term.trim();
+            final String translationText =
+                (learning.glossary[term] ?? '').trim();
+            // 写坏了会让整张表解析失败（'=' 断键、换行断行、'#' 当注释），
+            // 与最新表已有原词重复也会让解析直接抛错，都跳过。
+            if (!_isSafeGlossaryEntry(sourceText, translationText) ||
+                latestKeys.containsKey(sourceText)) {
+              continue;
+            }
+            if (buffer.isNotEmpty) buffer.writeln();
+            buffer.write('$sourceText=$translationText');
+            latestKeys[sourceText] = translationText;
+            changed = true;
+          }
+          if (changed) {
+            await repository.saveTranslationApiSettings(
+              TranslationApiSettings(
+                endpoint: latest.endpoint,
+                model: latest.model,
+                targetLanguage: latest.targetLanguage,
+                glossary: buffer.toString(),
+                contextWindowSize: latest.contextWindowSize,
+                customPrompt: latest.customPrompt,
+                reasoningEffort: latest.reasoningEffort,
+                maxConcurrency: latest.maxConcurrency,
+                customHeaders: latest.customHeaders,
+                promptTemplate: latest.promptTemplate,
+              ),
+            );
+          }
+        }
+      }
+      // 学过（成功或没有新词）都记账：同一视频不重复烧 token。
+      // 记账同样基于最新列表，缩小与并发学习互相覆盖的窗口。
+      final List<String> latestLearned =
+          await repository.loadGlossaryLearnedVideos();
+      if (!latestLearned.contains(path)) {
+        await repository.saveGlossaryLearnedVideos(<String>[
+          ...latestLearned,
+          path,
+        ]);
+      }
+    } on Object {
+      // 学习失败不影响翻译；下次处理此视频时再试。
+    } finally {
+      _glossaryLearning.remove(path);
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed) return;
@@ -1016,16 +1174,3 @@ class VideoPlaylistCoordinator extends ChangeNotifier
 
 String _segmentKey(Segment segment) =>
     '${segment.index}:${segment.start}:${segment.end}:${segment.text}';
-
-bool _isChineseSegment(Segment segment, String fallbackLanguage) {
-  final String language =
-      (segment.language.trim().isEmpty ? fallbackLanguage : segment.language)
-          .trim()
-          .toLowerCase();
-  return language == 'zh' ||
-      language == 'zh-cn' ||
-      language == 'zh-tw' ||
-      language == 'cmn' ||
-      language == 'yue' ||
-      language.startsWith('zh-');
-}

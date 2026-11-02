@@ -39,6 +39,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   sherpa_onnx: ^1.13.5
+  desktop_drop: ^0.8.4
   file_picker: ^12.0.0
   crypto: ^3.0.7
   path_provider: ^2.1.6
@@ -69,6 +70,19 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+
+# media_kit_libs_macos_video 1.1.4（pub 最新）内置的是 mpv 0.36.0（2023-08），
+# 其中存在已知 use-after-free：视频链销毁时属性变更回读踩已释放内存
+# （mpv 上游 issue #14051，2024-05 修复）。这正是打包应用播放时
+# `*/mpv core` 线程 EXC_BAD_ACCESS 的根因。此处覆盖为 media-kit 主分支
+# 2e35dbde（v1.1.5，Makefile 锁定 libmpv v0.7.2，2026-06），pod install 时
+# 自动下载通用二进制框架；升级到该版本后上游修复自然包含在内。
+dependency_overrides:
+  media_kit_libs_macos_video:
+    git:
+      url: https://github.com/media-kit/media-kit.git
+      ref: 2e35dbde9fd10bde0a63efa83868c07f5898ffb5
+      path: libs/macos/media_kit_libs_macos_video
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

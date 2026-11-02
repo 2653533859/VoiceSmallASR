@@ -52,8 +52,10 @@ class _FakeToolRunner implements ToolProcessRunner {
   final String? knownPath;
 
   @override
-  Future<String?> versionOf(String path) async =>
-      path == knownPath ? 'yt-dlp 2026.01.01' : null;
+  Future<String?> versionOf(
+    String path, {
+    List<String> arguments = const <String>['--version'],
+  }) async => path == knownPath ? 'yt-dlp 2026.01.01' : null;
 }
 
 /// 假下载器：把媒体与字幕写进输出目录，并推进几段进度。

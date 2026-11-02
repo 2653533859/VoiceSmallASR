@@ -11,6 +11,7 @@ import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
+import 'package:vsasr_app/src/player/highlight_suggester.dart';
 import 'package:vsasr_app/src/ui/studio/studio_header_bar.dart';
 import 'package:vsasr_app/src/ui/studio/waveform_timeline_dialog.dart';
 import 'package:vsasr_app/src/ui/studio/range_retranscription_dialog.dart';
@@ -47,6 +48,7 @@ class StudioWorkspace extends StatefulWidget {
     this.settings,
     this.translationProviderResolver,
     this.onPasteLink,
+    this.onSuggestHighlights,
   });
 
   final TranscribeController controller;
@@ -69,6 +71,10 @@ class StudioWorkspace extends StatefulWidget {
   final AppSettingsRepository? settings;
   final Future<TranslationProvider?> Function()? translationProviderResolver;
   final ValueChanged<String>? onPasteLink;
+
+  /// AI 挑精彩片段：拿当前稿子与总时长换一组候选片段；为空时按钮置灰。
+  final Future<HighlightSuggestions> Function(TranscriptionResult, Duration)?
+      onSuggestHighlights;
   @override
   State<StudioWorkspace> createState() => _StudioWorkspaceState();
 }
@@ -85,6 +91,10 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
   StudioStyleConfig _inspectorStyle = const StudioStyleConfig();
   bool _showInspector = false;
   bool _timelineDocked = false;
+
+  /// AI 挑片段的最近结果与进行状态。
+  HighlightSuggestions? _aiClipSuggestions;
+  bool _suggestingClips = false;
   List<MediaItemRecord> _buildMediaRecords(List<String> paths) {
     return paths.map((String path) {
       final String name = path.replaceAll('\\', '/').split('/').last;
@@ -102,6 +112,25 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
   }
 
   List<ClipSuggestion> _buildSuggestions(List<Segment> segs) {
+    // AI 挑出来的建议优先；还没挑过时退回「前几段」的粗排，点一下就能听。
+    final HighlightSuggestions? ai = _aiClipSuggestions;
+    if (ai != null && ai.items.isNotEmpty) {
+      return <ClipSuggestion>[
+        for (int i = 0; i < ai.items.length; i++)
+          ClipSuggestion(
+            id: 'ai-clip-$i',
+            title: ai.items[i].title ?? '精彩片段 ${i + 1}',
+            start:
+                ai.items[i].start.inMicroseconds /
+                Duration.microsecondsPerSecond,
+            end:
+                ai.items[i].end.inMicroseconds /
+                Duration.microsecondsPerSecond,
+            summary: ai.items[i].reason,
+            score: (ai.items[i].score * 10).round(),
+          ),
+      ];
+    }
     if (segs.isEmpty) return const <ClipSuggestion>[];
     final List<ClipSuggestion> list = <ClipSuggestion>[];
     for (int i = 0; i < segs.length && i < 5; i++) {
@@ -118,6 +147,35 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       }
     }
     return list;
+  }
+
+  /// 点「AI 挑片段」时执行：用当前稿子换一组建议。
+  Future<void> _generateClipSuggestions() async {
+    final Future<HighlightSuggestions> Function(TranscriptionResult, Duration)?
+        suggest = widget.onSuggestHighlights;
+    final TranscriptionResult? result =
+        _sourceResult ?? widget.controller.result;
+    if (suggest == null || result == null || result.segments.isEmpty) return;
+    if (_suggestingClips) return;
+    setState(() => _suggestingClips = true);
+    final Duration videoDuration = widget.videoController.duration;
+    final Duration total = videoDuration > Duration.zero
+        ? videoDuration
+        : Duration(milliseconds: (result.duration * 1000).round());
+    try {
+      final HighlightSuggestions suggestions = await suggest(result, total);
+      if (!mounted) return;
+      setState(() {
+        _aiClipSuggestions = suggestions;
+        _suggestingClips = false;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _suggestingClips = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('挑片段失败：$error')));
+    }
   }
   @override
   void initState() {
@@ -166,6 +224,9 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       _subtitleGeneration++;
       _sourceResult = result;
       _sourcePath = currentPath;
+      // 换了稿子（重转写/切媒体），旧的 AI 建议作废。
+      _aiClipSuggestions = null;
+      _suggestingClips = false;
       if (result != null) {
         if (identical(_editor?.result, result)) return;
         _editor?.dispose();
@@ -567,8 +628,9 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       // 编辑或离开页面后丢弃迟到结果，不显示为服务故障。
     } on Object catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('单句翻译失败：$error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('单句翻译失败：${describeTranslationError(error)}')),
+      );
     } finally {
       if (provider is ClosableTranslationProvider) provider.close();
       if (mounted) {
@@ -691,7 +753,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.error_outline,
                   size: 16,
                   color: StudioColors.error,
@@ -700,7 +762,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                 Expanded(
                   child: Text(
                     c.errorText!,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: StudioColors.error,
                       fontSize: 12,
                     ),
@@ -775,6 +837,11 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                           setState(() => _inspectorStyle = s);
                         },
                         suggestions: _buildSuggestions(segments),
+                        onGenerateSuggestions:
+                            widget.onSuggestHighlights == null
+                            ? null
+                            : () => unawaited(_generateClipSuggestions()),
+                        isGenerating: _suggestingClips,
                         onSelectSuggestion: (ClipSuggestion clip) {
                           unawaited(widget.videoController.seek(Duration(
                             microseconds: (clip.start * Duration.microsecondsPerSecond).round(),
@@ -897,7 +964,7 @@ class _StudioFooter extends StatelessWidget {
         : '　RTF ${(elapsed.inMilliseconds / 1000 / result.duration).toStringAsFixed(3)}';
 
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: StudioColors.surfaceSubtle,
         border: Border(top: BorderSide(color: StudioColors.border, width: 1)),
       ),
@@ -906,7 +973,7 @@ class _StudioFooter extends StatelessWidget {
         '${result.length} 段　音频 ${result.duration.toStringAsFixed(2)}s'
         '${elapsed == null ? '' : '　耗时 ${(elapsed.inMilliseconds / 1000).toStringAsFixed(2)}s'}'
         '$rtf',
-        style: const TextStyle(fontSize: 12, color: StudioColors.textSecondary),
+        style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),
       ),
     );
   }

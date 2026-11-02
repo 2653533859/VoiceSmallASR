@@ -118,6 +118,22 @@ class MediaLibraryStore {
     return item.copyWith(folderName: p.basename(target.path));
   }
 
+  /// 读回条目目录里当前的 item.json；缺失或损坏返回 null。
+  ///
+  /// 回填封面、时长这类「补元数据」的写入前先读一次最新内容再合并，
+  /// 否则会把后台识别刚并进去的字幕轨用内存里的旧副本盖掉。
+  Future<LibraryItem?> readItemAt(String itemDirectory) async {
+    final File file = File(p.join(itemDirectory, _itemFileName));
+    try {
+      if (!await file.exists()) return null;
+      return _decodeItem(
+        await file.readAsString(),
+      ).copyWith(folderName: p.basename(itemDirectory));
+    } on Object {
+      return null;
+    }
+  }
+
   /// 删除条目。
   ///
   /// 默认移进废纸篓（可从废纸篓放回资料库）；[permanent] 为真时才真的删。

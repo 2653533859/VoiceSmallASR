@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:vsasr_app/src/library/cover_extractor.dart';
+import 'package:vsasr_app/src/library/media_duration_probe.dart';
 import 'package:vsasr_app/src/library/library_controller.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
@@ -358,6 +360,130 @@ void main() {
       expect(item?.coverFile, isNull);
       expect(await controller.backfillCovers(), 0);
       expect(controller.itemById(item!.id)?.coverFile, isNull);
+    });
+  });
+
+  group('时长探测与回填', () {
+    LibraryItem readFromDisk(LibraryController controller, String id) {
+      final String dir = controller.itemDirectoryFor(id)!;
+      return LibraryItem.fromJson(
+        jsonDecode(File(p.join(dir, 'item.json')).readAsStringSync()),
+      );
+    }
+
+    LibrarySubtitleTrack track() => LibrarySubtitleTrack(
+      fileName: 'video.ja.srt',
+      languageCode: 'ja',
+      isOriginal: true,
+      origin: LibrarySubtitleOrigin.recognized,
+      lineCount: 3,
+      updatedAt: DateTime.utc(2026, 11, 1),
+    );
+
+    test('addVideo 没给时长时用探针结果，并写进 item.json', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+        durationProbe: const NoopDurationProbe(
+          duration: Duration(minutes: 47, seconds: 30),
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+
+      final LibraryItem? item = await controller.addVideo('/tmp/片.mp4');
+
+      expect(item?.duration, const Duration(minutes: 47, seconds: 30));
+      expect(
+        readFromDisk(controller, item!.id).duration,
+        const Duration(minutes: 47, seconds: 30),
+      );
+      // 调用方明确给了时长就不再探测。
+      final LibraryItem? given = await controller.addVideo(
+        '/tmp/另一部.mp4',
+        duration: const Duration(seconds: 9),
+      );
+      expect(given?.duration, const Duration(seconds: 9));
+    });
+
+    test('backfillDurations 只补 0 时长的条目，且不盖掉磁盘上后写入的字幕轨', () async {
+      final LibraryController controller = LibraryController(
+        durationProbe: const NoopDurationProbe(duration: Duration(minutes: 3)),
+      );
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final MediaLibrary library = controller.library!;
+      const MediaLibraryStore store = MediaLibraryStore();
+
+      // 早期导入的条目：没有时长；另一条已有时长，不该被改。
+      final LibraryItem legacy = LibraryItem(
+        id: LibraryItem.newId('legacy'),
+        title: '早期导入',
+        linkedVideo: '/tmp/早期.mp4',
+      );
+      final LibraryItem timed = LibraryItem(
+        id: LibraryItem.newId('timed'),
+        title: '已有时长',
+        duration: const Duration(seconds: 42),
+        linkedVideo: '/tmp/已有.mp4',
+      );
+      await store.saveItem(library, legacy);
+      await store.saveItem(library, timed);
+      await controller.refresh();
+
+      // 后台识别绕过控制器，直接往磁盘并进一条字幕轨（内存副本不知道）。
+      final String legacyDir = controller.itemDirectoryFor(legacy.id)!;
+      await store.saveItemAt(
+        legacyDir,
+        legacy.copyWith(subtitles: <LibrarySubtitleTrack>[track()]),
+      );
+
+      final int filled = await controller.backfillDurations();
+
+      expect(filled, 1);
+      expect(controller.itemById(legacy.id)?.duration, const Duration(minutes: 3));
+      expect(controller.itemById(timed.id)?.duration, const Duration(seconds: 42));
+      final LibraryItem onDisk = readFromDisk(controller, legacy.id);
+      expect(onDisk.duration, const Duration(minutes: 3));
+      expect(onDisk.subtitles.map((LibrarySubtitleTrack t) => t.fileName), <String>['video.ja.srt']);
+      // 第二次什么都不缺，不再写。
+      expect(await controller.backfillDurations(), 0);
+    });
+
+    test('探测不到时长的条目保持 0，不计入数量', () async {
+      final LibraryController controller = LibraryController();
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final LibraryItem? item = await controller.addVideo('/tmp/未知.mp4');
+
+      expect(item?.duration, Duration.zero);
+      expect(await controller.backfillDurations(), 0);
+    });
+
+    test('backfillCovers 同样先读回磁盘最新副本，不盖掉后写入的字幕轨', () async {
+      final LibraryController controller = LibraryController(
+        coverExtractor: const NoopCoverExtractor(resultFileName: 'cover.jpg'),
+      );
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final MediaLibrary library = controller.library!;
+      const MediaLibraryStore store = MediaLibraryStore();
+      final LibraryItem bare = LibraryItem(
+        id: LibraryItem.newId('bare'),
+        title: '缺封面',
+        linkedVideo: '/tmp/缺封面.mp4',
+      );
+      await store.saveItem(library, bare);
+      await controller.refresh();
+      await store.saveItemAt(
+        controller.itemDirectoryFor(bare.id)!,
+        bare.copyWith(subtitles: <LibrarySubtitleTrack>[track()]),
+      );
+
+      expect(await controller.backfillCovers(), 1);
+
+      final LibraryItem onDisk = readFromDisk(controller, bare.id);
+      expect(onDisk.coverFile, 'cover.jpg');
+      expect(onDisk.subtitles, hasLength(1));
     });
   });
 }

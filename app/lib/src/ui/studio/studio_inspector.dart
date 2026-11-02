@@ -106,7 +106,7 @@ class _StudioInspectorState extends State<StudioInspector>
       color: StudioColors.surface,
       child: Container(
         width: 300,
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(
             left: BorderSide(color: StudioColors.border, width: 1),
           ),
@@ -116,7 +116,7 @@ class _StudioInspectorState extends State<StudioInspector>
           // 顶部选项卡
           Container(
             height: 40,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: StudioColors.surfaceElevated,
               border: Border(
                 bottom: BorderSide(color: StudioColors.border, width: 0.8),
@@ -178,7 +178,7 @@ class _StudioInspectorState extends State<StudioInspector>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
-        const Text(
+        Text(
           '排版与层级',
           style: TextStyle(
             fontSize: 12,
@@ -208,7 +208,7 @@ class _StudioInspectorState extends State<StudioInspector>
           },
         ),
         const SizedBox(height: 16),
-        const Text(
+        Text(
           '字号大小',
           style: TextStyle(
             fontSize: 12,
@@ -221,7 +221,7 @@ class _StudioInspectorState extends State<StudioInspector>
           children: <Widget>[
             Text(
               '${current.fontSize.toInt()} px',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 color: StudioColors.textSecondary,
                 fontFamily: 'monospace',
@@ -242,7 +242,7 @@ class _StudioInspectorState extends State<StudioInspector>
           ],
         ),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           '底框与描边',
           style: TextStyle(
             fontSize: 12,
@@ -270,7 +270,7 @@ class _StudioInspectorState extends State<StudioInspector>
           },
         ),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           '距底部高度',
           style: TextStyle(
             fontSize: 12,
@@ -282,7 +282,7 @@ class _StudioInspectorState extends State<StudioInspector>
           children: <Widget>[
             Text(
               '${current.bottomOffset.toInt()} px',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 color: StudioColors.textSecondary,
                 fontFamily: 'monospace',
@@ -306,7 +306,7 @@ class _StudioInspectorState extends State<StudioInspector>
 
   Widget _buildSuggestionsTab() {
     if (widget.isGenerating) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -328,13 +328,13 @@ class _StudioInspectorState extends State<StudioInspector>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Icon(
+              Icon(
                 Icons.lightbulb_outline_rounded,
                 size: 36,
                 color: StudioColors.textMuted,
               ),
               const SizedBox(height: 12),
-              const Text(
+              Text(
                 'AI 找精彩片段',
                 style: TextStyle(
                   fontSize: 13,
@@ -343,7 +343,7 @@ class _StudioInspectorState extends State<StudioInspector>
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
+              Text(
                 '从字幕内容中挑选能单独发布的精彩片段，一键收进剪辑轨道',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11.5, color: StudioColors.textMuted),
@@ -372,7 +372,7 @@ class _StudioInspectorState extends State<StudioInspector>
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(8),
-            side: const BorderSide(color: StudioColors.border, width: 0.8),
+            side: BorderSide(color: StudioColors.border, width: 0.8),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -387,7 +387,7 @@ class _StudioInspectorState extends State<StudioInspector>
                       Expanded(
                         child: Text(
                           item.title,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                             color: StudioColors.textPrimary,
@@ -405,7 +405,7 @@ class _StudioInspectorState extends State<StudioInspector>
                         ),
                         child: Text(
                           durationText,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 10,
                             color: StudioColors.primary,
                             fontFamily: 'monospace',
@@ -419,7 +419,7 @@ class _StudioInspectorState extends State<StudioInspector>
                     item.summary,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
                       color: StudioColors.textSecondary,
                     ),

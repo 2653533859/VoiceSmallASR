@@ -567,14 +567,12 @@ class LiveController extends ChangeNotifier {
     lease?.release();
   }
 
-  String _humanize(Object error) {
-    final String raw = switch (error) {
-      MicrophoneException(message: final String m) => m,
-      StateError(message: final String m) => m,
-      _ => '$error',
-    };
-    return raw.replaceFirst(RegExp(r'^(Bad state: |Exception: )+'), '');
-  }
+  String _humanize(Object error) => switch (error) {
+    MicrophoneException(message: final String m) => m,
+    // 翻译层的网络异常由它给出中文说明；StateError 取 message、其余去前缀的
+    // 兜底行为与原来一致。
+    _ => describeTranslationError(error),
+  };
 
   /// 显式收尾。`dispose()` 是同步的，测试与退出流程用这个。
   Future<void> shutdown() async {

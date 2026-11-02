@@ -93,6 +93,10 @@ class TranscribeController extends ChangeNotifier {
 
   final AudioDecoder _decoder;
   final ModelManager _models;
+
+  /// 当前使用的音频解码器；装配子控制器（文件夹批量 / 导入自动识别）时透传，
+  /// 保证测试注入的替身解码器同样生效。
+  AudioDecoder get decoder => _decoder;
   final SpeakerDiarizationModelManager _speakerModels;
   final SpeakerDiarizationRunner _diarize;
   final TranscriptionTaskScheduler _scheduler;
@@ -175,8 +179,27 @@ class TranscribeController extends ChangeNotifier {
   }
 
   /// 从项目文件恢复当前字幕和识别配置；媒体文件仍由调用方按路径重新打开。
+  ///
+  /// 若正在跑的是字幕识别（解码/转写），先让它在下一个检查点退出并等它
+  /// 收尾再打开：用户在影视墙上打开新条目是最新意图，不该被后台识别挡住。
+  /// 其它忙状态（模型检查/准备/管理）不打断，仍直接拒绝。
   Future<void> loadProject(VsasrProject project) async {
-    if (busy) throw StateError('识别进行中，暂时不能打开项目');
+    if (busy) {
+      final bool recognizing =
+          _stage == JobStage.decoding || _stage == JobStage.transcribing;
+      if (!recognizing) throw StateError('识别进行中，暂时不能打开项目');
+      // 只递增取消代次让在跑任务自行退出，不动共享 worker 池 —— 池里还
+      // 挂着导入流水线的后台任务。
+      _cancelGeneration++;
+      _progress = null;
+      _errorText = null;
+      notifyListeners();
+      // 分块文件任务在块边界、视频流在 100ms 级检查点退出；留上限兜底。
+      for (int attempt = 0; busy && attempt < 100; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      if (busy) throw StateError('识别进行中，暂时不能打开项目');
+    }
     // 配置切换和结果替换必须作为一个快照提交，避免首页在旧结果上先自动保存
     // 新配置，随后才收到本项目的字幕结果。
     await applyConfig(project.config, markProjectChange: false);
@@ -205,7 +228,12 @@ class TranscribeController extends ChangeNotifier {
   }
 
   /// 接收外部导入的带时间轴字幕；可选地把当前项目绑定到指定媒体。
-  void applyImportedResult(TranscriptionResult imported, {String? mediaPath}) {
+  /// [statusText] 用于后台识别结果上屏时替换默认的「字幕已导入」文案。
+  void applyImportedResult(
+    TranscriptionResult imported, {
+    String? mediaPath,
+    String? statusText,
+  }) {
     if (busy) throw StateError('识别进行中，暂时不能导入字幕');
     ensureValidSubtitleTimeline(imported.segments, duration: imported.duration);
     if (mediaPath != null) {
@@ -218,7 +246,7 @@ class TranscribeController extends ChangeNotifier {
     _performanceReport = null;
     _progress = null;
     _errorText = null;
-    _statusText = '字幕已导入：${imported.length} 段';
+    _statusText = statusText ?? '字幕已导入：${imported.length} 段';
     _markProjectChanged();
     notifyListeners();
   }
@@ -1466,11 +1494,10 @@ class TranscribeController extends ChangeNotifier {
   }
 
   /// 把异常转成能直接给用户看的一行中文。
-  String _humanize(Object error) {
-    final String raw = error is StateError ? error.message : '$error';
-    // isolate 边界上异常被压成字符串，Dart 会带上 "Bad state: " 前缀。
-    return raw.replaceFirst(RegExp(r'^(Bad state: |Exception: )+'), '');
-  }
+  ///
+  /// 翻译层的网络异常（TLS 握手中断、超时等）由 [describeTranslationError]
+  /// 给出中文说明；其它异常仍是 StateError 取 message、其余取原文去前缀。
+  String _humanize(Object error) => describeTranslationError(error);
 
   bool _sameConfig(AsrConfig a, AsrConfig b) {
     final VadConfig av = a.vad;

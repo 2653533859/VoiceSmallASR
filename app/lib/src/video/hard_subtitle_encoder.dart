@@ -11,8 +11,11 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/player/frame_extractor.dart';
+import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
+import 'package:vsasr_app/src/video/subtitle_line_split.dart';
 
 typedef HardSubtitleProgress = void Function(double? progress);
 
@@ -207,7 +210,23 @@ String buildAssSubtitle(TranscriptionResult result, SubtitleStyle style) {
       '${style.outlineWidth.toStringAsFixed(1)},0,'
       '${_assAlignment(style.position)},40,40,'
       '${style.bottomMargin.round()},1',
-    )
+    );
+  // 译文单独样式：加一条 Secondary 样式，译文行用 \rSecondary 切换。
+  // 与播放器叠加层同源（effectiveSecondary* 未设置时跟随原文）。
+  if (style.hasSecondaryOverride) {
+    output.writeln(
+      'Style: Secondary,${_assFontName(style.fontFamily)},'
+      '${style.effectiveSecondaryFontSize},'
+      '${_assColor(style.effectiveSecondaryTextColor)},'
+      '${_assColor(style.effectiveSecondaryTextColor)},'
+      '${_assColor(style.outlineColor)},${_assColor(style.backgroundColor)},'
+      '${style.bold ? -1 : 0},0,0,0,100,100,0,0,${style.boxEnabled ? 3 : 1},'
+      '${style.outlineWidth.toStringAsFixed(1)},0,'
+      '${_assAlignment(style.position)},40,40,'
+      '${style.bottomMargin.round()},1',
+    );
+  }
+  output
     ..writeln()
     ..writeln('[Events]')
     ..writeln(
@@ -216,32 +235,38 @@ String buildAssSubtitle(TranscriptionResult result, SubtitleStyle style) {
     );
 
   for (final Segment segment in result.segments) {
-    final String translation = (segment.translation ?? '').trim();
-    final List<String> lines = <String>[
-      if ((segment.speaker ?? '').trim().isNotEmpty)
-        '【${segment.speaker!.trim()}】',
-      // 双语的上下顺序跟着播放器样式走，导出与预览必须一致。
-      if (style.bilingualOrder == SubtitleBilingualOrder.translationFirst &&
-          translation.isNotEmpty)
-        translation,
-      if (segment.text.trim().isNotEmpty) segment.text.trim(),
-      if (style.bilingualOrder == SubtitleBilingualOrder.originalFirst &&
-          translation.isNotEmpty)
-        translation,
-    ];
+    // 行身份（原文/译文）与播放器叠加、工作室监看共用同一函数，
+    // 三处不会对「哪一行是译文」产生分歧。
+    final List<SubtitleLine> lines = subtitleLinesForSegment(
+      segment,
+      VideoSubtitleDisplayMode.bilingual,
+      order: style.bilingualOrder,
+    );
     if (lines.isEmpty) continue;
+    final String dialogueText = lines
+        .map((SubtitleLine line) {
+          // 有译文单独样式时逐行切样式：译文行切到 Secondary，
+          // 其他行显式重置回 Default，防止上一行的样式残留到本行。
+          final String prefix = !style.hasSecondaryOverride
+              ? ''
+              : (line.isTranslation ? r'{\rSecondary}' : r'{\r}');
+          return '$prefix${_assText(line.text)}';
+        })
+        .join(r'\N');
     output.writeln(
       'Dialogue: 0,${_assTime(segment.start)},${_assTime(segment.end)},'
-      'Default,,0,0,0,,${_assText(lines.join('\n'))}',
+      'Default,,0,0,0,,$dialogueText',
     );
   }
   return output.toString();
 }
 
-String _defaultFfmpegExecutable() =>
-    Platform.environment['VSASR_FFMPEG_PATH']?.trim().isNotEmpty == true
-    ? Platform.environment['VSASR_FFMPEG_PATH']!.trim()
-    : 'ffmpeg';
+/// 默认 ffmpeg：环境变量 → 常见安装位置（Finder 启动的 App PATH 里
+/// 没有 Homebrew）→ PATH 里的 `ffmpeg`，与抽帧共用同一套解析。
+String _defaultFfmpegExecutable() => resolveFfmpegExecutable(
+  environment: Platform.environment['VSASR_FFMPEG_PATH']?.trim(),
+  exists: (String path) => File(path).existsSync(),
+);
 
 void _validatePaths(String inputPath, String outputPath) {
   final String input = p.normalize(p.absolute(inputPath));
