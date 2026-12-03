@@ -74,10 +74,21 @@ enum _WallSubtitleFilter {
   final String label;
 }
 
+enum WallSortOrder {
+  newestFirst('最新添加'),
+  oldestFirst('最早添加'),
+  titleAsc('名称 A-Z'),
+  durationDesc('时长最长');
+
+  const WallSortOrder(this.label);
+  final String label;
+}
+
 class _WallViewState extends State<WallView> {
   late final TextEditingController _linkController = TextEditingController();
   late final TextEditingController _searchController = TextEditingController();
   _WallSubtitleFilter _filter = _WallSubtitleFilter.all;
+  WallSortOrder _sortOrder = WallSortOrder.newestFirst;
 
   /// 是否有文件正拖在影视墙上方：为真时铺一层「松开导入」的提示。
   bool _dragging = false;
@@ -98,7 +109,7 @@ class _WallViewState extends State<WallView> {
 
   List<MediaItemRecord> get _filteredItems {
     final String q = _searchController.text.trim().toLowerCase();
-    return widget.items.where((MediaItemRecord item) {
+    final List<MediaItemRecord> filtered = widget.items.where((MediaItemRecord item) {
       if (q.isNotEmpty && !item.title.toLowerCase().contains(q)) {
         return false;
       }
@@ -112,6 +123,30 @@ class _WallViewState extends State<WallView> {
           item.subtitleState == SubtitleState.bilingual,
       };
     }).toList();
+
+    filtered.sort((MediaItemRecord a, MediaItemRecord b) {
+      switch (_sortOrder) {
+        case WallSortOrder.newestFirst:
+          final DateTime? left = a.createdAt;
+          final DateTime? right = b.createdAt;
+          if (left == null && right == null) return 0;
+          if (left == null) return 1;
+          if (right == null) return -1;
+          return right.compareTo(left);
+        case WallSortOrder.oldestFirst:
+          final DateTime? left = a.createdAt;
+          final DateTime? right = b.createdAt;
+          if (left == null && right == null) return 0;
+          if (left == null) return 1;
+          if (right == null) return -1;
+          return left.compareTo(right);
+        case WallSortOrder.titleAsc:
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        case WallSortOrder.durationDesc:
+          return b.duration.compareTo(a.duration);
+      }
+    });
+    return filtered;
   }
 
   void _handleLinkSubmit(String url) {
@@ -321,39 +356,115 @@ class _WallViewState extends State<WallView> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 8),
+                PopupMenuButton<WallSortOrder>(
+                  key: const Key('wallSortButton'),
+                  tooltip: '排序方式',
+                  initialValue: _sortOrder,
+                  onSelected: (WallSortOrder order) {
+                    setState(() => _sortOrder = order);
+                  },
+                  itemBuilder: (BuildContext context) {
+                    return WallSortOrder.values.map((WallSortOrder order) {
+                      return PopupMenuItem<WallSortOrder>(
+                        value: order,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              _sortOrder == order
+                                  ? Icons.check_rounded
+                                  : Icons.sort_rounded,
+                              size: 14,
+                              color: _sortOrder == order
+                                  ? StudioColors.primary
+                                  : StudioColors.warmTextTertiary,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(order.label, style: const TextStyle(fontSize: 12)),
+                          ],
+                        ),
+                      );
+                    }).toList();
+                  },
+                  child: Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: StudioColors.surface,
+                      borderRadius: BorderRadius.circular(15),
+                      border: Border.all(
+                        color: StudioColors.chromeOutline,
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.swap_vert_rounded,
+                          size: 14,
+                          color: StudioColors.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _sortOrder.label,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: StudioColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
-        // 媒体卡片网格
+        // 媒体卡片网格（状态切换平滑过渡）
         Expanded(
-          child: widget.items.isEmpty
-              ? _buildEmptyState()
-              : visible.isEmpty
-                  ? _buildNoMatchState()
-                  : LayoutBuilder(
-                      builder: (BuildContext context, BoxConstraints constraints) {
-                        return GridView.builder(
-                          padding: const EdgeInsets.all(kWallGridPadding),
-                          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: wallColumnCount(constraints.maxWidth),
-                            childAspectRatio: 16 / 13,
-                            crossAxisSpacing: kWallGridSpacing,
-                            mainAxisSpacing: 20,
-                          ),
-                          itemCount: visible.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final MediaItemRecord item = visible[index];
-                            return MediaLibraryCard(
-                              item: item,
-                              onTap: () => widget.onOpenMedia(item),
-                              onDelete: widget.onDeleteMedia == null
-                                  ? null
-                                  : () => widget.onDeleteMedia!(item),
-                            );
-                          },
-                        );
-                      },
-                    ),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            reverseDuration: Duration.zero,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: widget.items.isEmpty
+                ? KeyedSubtree(
+                    key: const ValueKey<String>('empty'),
+                    child: _buildEmptyState(),
+                  )
+                : visible.isEmpty
+                    ? KeyedSubtree(
+                        key: const ValueKey<String>('no_match'),
+                        child: _buildNoMatchState(),
+                      )
+                    : LayoutBuilder(
+                        key: const ValueKey<String>('grid'),
+                        builder: (BuildContext context, BoxConstraints constraints) {
+                          return GridView.builder(
+                            padding: const EdgeInsets.all(kWallGridPadding),
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: wallColumnCount(constraints.maxWidth),
+                              childAspectRatio: 16 / 13,
+                              crossAxisSpacing: kWallGridSpacing,
+                              mainAxisSpacing: 20,
+                            ),
+                            itemCount: visible.length,
+                            itemBuilder: (BuildContext context, int index) {
+                              final MediaItemRecord item = visible[index];
+                              return MediaLibraryCard(
+                                item: item,
+                                onTap: () => widget.onOpenMedia(item),
+                                onDelete: widget.onDeleteMedia == null
+                                    ? null
+                                    : () => widget.onDeleteMedia!(item),
+                              );
+                            },
+                          );
+                        },
+                      ),
+          ),
         ),
         // 底部状态栏
         Container(

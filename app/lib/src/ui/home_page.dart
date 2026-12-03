@@ -24,6 +24,7 @@ import 'package:vsasr_app/src/project/batch_translation_cache.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
 import 'package:vsasr_app/src/ui/batch_queue_store.dart';
 import 'package:vsasr_app/src/ui/background_task_center.dart';
+import 'package:vsasr_app/src/ui/notifications/message_center.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
@@ -199,6 +200,7 @@ class _HomePageState extends State<HomePage> {
   late final HomeWorkflowCoordinator _workflow;
   final HomeExportCoordinator _exporter = HomeExportCoordinator();
   final BackgroundTaskRegistry _backgroundTasks = BackgroundTaskRegistry();
+  final AppMessageCenter _messageCenter = AppMessageCenter();
   TranscribeController? _folderWorker;
   FolderBatchController? _folderBatch;
   TranscribeController? _libraryWorker;
@@ -1230,7 +1232,15 @@ class _HomePageState extends State<HomePage> {
         : saved.message == null
         ? '《$title》字幕已识别并写入影视库'
         : '《$title》字幕已写入影视库；${saved.message}';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    _messageCenter.push(
+      title: saved.ok ? '任务完成 · $title' : '写入失败 · $title',
+      body: message,
+      level: saved.ok
+          ? (saved.message != null
+                ? AppMessageLevel.warning
+                : AppMessageLevel.success)
+          : AppMessageLevel.error,
+    );
   }
 
   /// 后台让路重试的总预算：前台转写可能持续十几分钟，等它结束再接手；
@@ -1369,12 +1379,22 @@ class _HomePageState extends State<HomePage> {
           filePath: task.videoPath,
         );
       } else if (task.translated) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('《${task.title}》字幕已识别并翻译为中文')),
+        _messageCenter.push(
+          title: '任务完成 · ${task.title}',
+          body: '《${task.title}》字幕已识别并翻译为中文',
+          level: AppMessageLevel.success,
         );
       } else if (task.note != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('《${task.title}》：${task.note}')),
+        _messageCenter.push(
+          title: '任务提示 · ${task.title}',
+          body: '《${task.title}》：${task.note}',
+          level: AppMessageLevel.warning,
+        );
+      } else {
+        _messageCenter.push(
+          title: '任务完成 · ${task.title}',
+          body: '《${task.title}》字幕已识别并写入影视库',
+          level: AppMessageLevel.success,
         );
       }
     }
@@ -3123,22 +3143,6 @@ class _HomePageState extends State<HomePage> {
                       icon: Icon(Icons.subtitles_outlined, size: 16, color: StudioColors.warmTextTertiary),
                       onPressed: _importSubtitle,
                     ),
-                    if (_workflow.recentProjects.isNotEmpty)
-                      PopupMenuButton<String>(
-                        key: const Key('recentProjects'),
-                        tooltip: '最近项目',
-                        icon: Icon(Icons.history_rounded, size: 16, color: StudioColors.warmTextTertiary),
-                        onSelected: _openRecentProject,
-                        itemBuilder: (BuildContext context) {
-                          return _workflow.recentProjects.map((String path) {
-                            final String name = path.split('/').last.split('\\').last;
-                            return PopupMenuItem<String>(
-                              value: path,
-                              child: Text(name, style: const TextStyle(fontSize: 12)),
-                            );
-                          }).toList();
-                        },
-                      ),
                   ],
                 );
               }
@@ -3235,6 +3239,30 @@ class _HomePageState extends State<HomePage> {
         );
 
         final bool showTopAppBar = isTestingLegacyTabs;
+        final Widget animatedContent = isTestingLegacyTabs
+            ? content
+            : AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                reverseDuration: Duration.zero,
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (Widget child, Animation<double> anim) {
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.012),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: child,
+                    ),
+                  );
+                },
+                child: KeyedSubtree(
+                  key: ValueKey<Object>((_navSection, c.modelReady)),
+                  child: content,
+                ),
+              );
         final Widget contentWithErrors = c.modelReady && (c.errorText != null || c.statusText == '解码失败') && !showTopAppBar
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3262,10 +3290,10 @@ class _HomePageState extends State<HomePage> {
                       ],
                     ),
                   ),
-                  Expanded(child: content),
+                  Expanded(child: animatedContent),
                 ],
               )
-            : content;
+            : animatedContent;
 
         final Widget mainArea = showTopAppBar
             ? Column(
@@ -3321,6 +3349,9 @@ class _HomePageState extends State<HomePage> {
                       },
                       collapsed: !isTestingLegacyTabs && !_showSidebar,
                       onToggleCollapsed: _toggleSidebar,
+                      messageCenterAction: MessageCenterButton(
+                        center: _messageCenter,
+                      ),
                     ),
                     Expanded(child: mainArea),
                   ],
@@ -3360,6 +3391,7 @@ class _HomePageState extends State<HomePage> {
       unawaited(playerWorker.shutdown().whenComplete(playerWorker.dispose));
     }
     _backgroundTasks.dispose();
+    _messageCenter.dispose();
     if (_ownsDownload) _download.dispose();
     if (_ownsLibrary) _library.dispose();
     super.dispose();

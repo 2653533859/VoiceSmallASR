@@ -1138,12 +1138,16 @@ void main() {
     expect(item.linkedVideo, video, reason: '写回只并字幕轨，其余字段原样保留');
     expect(srtFile.readAsStringSync(), contains('呢几个字都表达唔到'));
 
-    // 完成提示与影视墙刷新都在写库之后，再推几轮。
+    // 完成提示收进消息通知中心：等待未读徽标就绪后点开查看。
     await pumpUntil(
-      () => find.textContaining('字幕已写入影视库').evaluate().isNotEmpty,
+      () => find.byTooltip('消息通知（1 条未读）').evaluate().isNotEmpty,
       rounds: 100,
     );
+    await tester.tap(find.byKey(const Key('messageCenterButton')));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('字幕已写入影视库'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pump(const Duration(milliseconds: 300));
     // 仍停在这个条目：识别结果直接上屏，不用重新打开。
     await pumpUntil(
       () => find.textContaining('识别完成：1 段').evaluate().isNotEmpty,

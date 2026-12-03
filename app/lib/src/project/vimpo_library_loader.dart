@@ -30,6 +30,9 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
         final double duration = (data['duration'] as num?)?.toDouble() ?? 0.0;
         final String linkedVideo = data['linkedVideo'] as String? ?? '';
         final String? coverName = data['cover'] as String?;
+        final DateTime createdAt =
+            DateTime.tryParse((data['createdAt'] as String? ?? '').trim()) ??
+            await itemJson.lastModified();
         final File coverFile = File(p.join(entity.path, coverName ?? 'cover.jpg'));
 
         final List<dynamic> subs = data['subtitles'] as List<dynamic>? ?? <dynamic>[];
@@ -72,6 +75,7 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
               : (subs.isNotEmpty ? SubtitleState.recognizedOnly : SubtitleState.none),
           lineCount: subs.fold<int>(0, (sum, s) => sum + ((s is Map ? s['lineCount'] as int? : 0) ?? 0)),
           taskPhase: MediaTaskPhase.completed,
+          createdAt: createdAt,
         ));
       } catch (_) {
         // 忽略单个损坏条目
@@ -80,5 +84,13 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
   } catch (_) {
     // 忽略目录不可读
   }
+  items.sort((MediaItemRecord a, MediaItemRecord b) {
+    final DateTime? left = a.createdAt;
+    final DateTime? right = b.createdAt;
+    if (left == null && right == null) return a.title.compareTo(b.title);
+    if (left == null) return 1;
+    if (right == null) return -1;
+    return right.compareTo(left);
+  });
   return items;
 }

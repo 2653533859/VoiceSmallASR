@@ -258,15 +258,15 @@ abstract final class StudioColors {
         isDark ? _darkWarmTextPlaceholder : _lightWarmTextPlaceholder;
 
     glassSurface =
-        isDark ? const Color(0xB81E1C1A) : const Color(0xC8FFFFFF);
+        isDark ? const Color(0xCC1E1C1A) : const Color(0xEBFFFFFF);
     glassElevated =
-        isDark ? const Color(0xD6262320) : const Color(0xEBFFFFFF);
+        isDark ? const Color(0xE0262320) : const Color(0xF5FFFFFF);
     glassHighlight =
         isDark ? const Color(0x14FFFFFF) : const Color(0x70FFFFFF);
     glassBorder =
-        isDark ? const Color(0x1FFFFFFF) : const Color(0x16000000);
+        isDark ? const Color(0x1FFFFFFF) : const Color(0x18000000);
     glassSidebar =
-        isDark ? const Color(0xCC161412) : const Color(0xD4F3F0EB);
+        isDark ? const Color(0xD8161412) : const Color(0xEEF4F2EE);
   }
 }
 

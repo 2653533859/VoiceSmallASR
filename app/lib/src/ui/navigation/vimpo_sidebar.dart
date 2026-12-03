@@ -30,6 +30,7 @@ class VimpoSidebar extends StatelessWidget {
     this.onFeedback,
     this.collapsed = false,
     this.onToggleCollapsed,
+    this.messageCenterAction,
   });
 
   final VimpoNavSection currentSection;
@@ -49,18 +50,37 @@ class VimpoSidebar extends StatelessWidget {
   /// 收起 / 展开切换；为空时不渲染开关按钮（纯展示场景）。
   final VoidCallback? onToggleCollapsed;
 
+  /// 常驻消息通知中心入口（铃铛按钮）。
+  final Widget? messageCenterAction;
+
   @override
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
-    return SizedBox(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
       width: collapsed ? 56 : 220,
-      child: AppleGlassSurface(
-        borderRadius: BorderRadius.zero,
-        blurSigma: 24,
-        border: Border(
-          right: BorderSide(color: StudioColors.glassBorder, width: 0.8),
+      child: ClipRect(
+        child: AppleGlassSurface(
+          borderRadius: BorderRadius.zero,
+          blurSigma: 24,
+          border: Border(
+            right: BorderSide(color: StudioColors.glassBorder, width: 0.8),
+          ),
+          child: collapsed
+              ? OverflowBox(
+                  minWidth: 56,
+                  maxWidth: 56,
+                  alignment: Alignment.centerLeft,
+                  child: _buildRail(context),
+                )
+              : OverflowBox(
+                  minWidth: 220,
+                  maxWidth: 220,
+                  alignment: Alignment.centerLeft,
+                  child: _buildFull(context),
+                ),
         ),
-        child: collapsed ? _buildRail(context) : _buildFull(context),
       ),
     );
   }
@@ -70,10 +90,16 @@ class VimpoSidebar extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (onToggleCollapsed != null)
+        if (onToggleCollapsed != null || messageCenterAction != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
-            child: Row(children: <Widget>[const Spacer(), _buildToggleButton(context)]),
+            child: Row(
+              children: <Widget>[
+                const Spacer(),
+                ?messageCenterAction,
+                _buildToggleButton(context),
+              ],
+            ),
           )
         else
           const SizedBox(height: 12),
@@ -313,6 +339,11 @@ class VimpoSidebar extends StatelessWidget {
             ],
           ),
         ),
+        if (messageCenterAction != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: messageCenterAction!,
+          ),
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Tooltip(

@@ -327,10 +327,19 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   final RefillGuard _refillGuard = RefillGuard();
   StreamSubscription<String>? _playbackErrorSubscription;
   bool _dismissedCaptionPrompt = false;
+  bool _oscVisible = true;
+  bool _oscHovered = false;
+  bool _wasPlaying = false;
+  Timer? _oscHideTimer;
+  String? _osdText;
+  IconData? _osdIcon;
+  Timer? _osdTimer;
+  final TextEditingController _transcriptSearch = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    _wasPlaying = _controller.playing;
     _remoteSource = _sessionRemoteSource;
     _lastSessionRemoteSource = _sessionRemoteSource;
     _lastSessionResult = _result;
@@ -409,6 +418,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _peaksGeneration++;
     HardwareKeyboard.instance.removeHandler(_onPlayerKeyEvent);
     _styleSaveDebounce?.cancel();
+    _oscHideTimer?.cancel();
+    _osdTimer?.cancel();
+    _transcriptSearch.dispose();
     widget.session?.removeListener(_onSessionUpdate);
     _controller.removeListener(_onPlaybackUpdate);
     unawaited(_playbackErrorSubscription?.cancel());
@@ -529,11 +541,18 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   void _onPlaybackUpdate() {
     if (!mounted) return;
+    final bool isPlaying = _controller.playing;
+    if (isPlaying && !_wasPlaying) {
+      _revealOsc();
+    }
+    _wasPlaying = isPlaying;
     _maybeLoadFrames();
     _onVideoChanged();
     final List<Segment> segments = _result?.segments ?? const <Segment>[];
     final Segment? current = activeSegment(segments, _controller.position);
-    if (current != null && current.index != _lastActiveIndex) {
+    if (current != null &&
+        current.index != _lastActiveIndex &&
+        _transcriptSearch.text.trim().isEmpty) {
       _lastActiveIndex = current.index;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_transcriptScroll.hasClients) return;
@@ -841,6 +860,38 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     return '$m:${rem.toString().padLeft(2, '0')}';
   }
 
+  void _revealOsc() {
+    if (!mounted) return;
+    if (!_oscVisible) {
+      setState(() => _oscVisible = true);
+    }
+    _oscHideTimer?.cancel();
+    if (_controller.playing && !_oscHovered) {
+      _oscHideTimer = Timer(const Duration(milliseconds: 2500), () {
+        if (!mounted) return;
+        if (_controller.playing && !_oscHovered && _oscVisible) {
+          setState(() => _oscVisible = false);
+        }
+      });
+    }
+  }
+
+  void _showOsd(IconData icon, String text) {
+    if (!mounted) return;
+    _osdTimer?.cancel();
+    setState(() {
+      _osdIcon = icon;
+      _osdText = text;
+    });
+    _osdTimer = Timer(const Duration(milliseconds: 1100), () {
+      if (!mounted) return;
+      setState(() {
+        _osdText = null;
+        _osdIcon = null;
+      });
+    });
+  }
+
   void _toggleSubtitleMode() {
     setState(() {
       _subtitleDisplayMode = switch (_subtitleDisplayMode) {
@@ -850,12 +901,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         VideoSubtitleDisplayMode.off => VideoSubtitleDisplayMode.bilingual,
       };
     });
-  }
-
-  void _toggleSpeed() {
-    final double cur = _controller.rate;
-    final double next = cur >= 2.0 ? 1.0 : (cur == 1.0 ? 1.25 : (cur == 1.25 ? 1.5 : 2.0));
-    unawaited(_controller.setRate(next));
+    final String label = switch (_subtitleDisplayMode) {
+      VideoSubtitleDisplayMode.bilingual => '中文 · 双语',
+      VideoSubtitleDisplayMode.original => '原声字幕',
+      VideoSubtitleDisplayMode.translation => '纯译文',
+      VideoSubtitleDisplayMode.off => '字幕关闭',
+    };
+    _showOsd(Icons.subtitles_rounded, label);
   }
 
   /// 按档位表步进播放速度（键盘 < / >，对标 Vimpo）；已在两端时不再变。
@@ -870,7 +922,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
     final int next = index + direction;
     if (next < 0 || next >= steps.length) return;
-    unawaited(_controller.setRate(steps[next]));
+    final double rate = steps[next];
+    unawaited(_controller.setRate(rate));
+    _showOsd(
+      Icons.speed_rounded,
+      '${rate.toStringAsFixed(rate == 1.0 || rate == 2.0 ? 0 : 2)}x',
+    );
   }
 
   /// 读取持久化的字幕样式并覆盖初值；读不到就保持现状，不打断播放。
@@ -1041,19 +1098,25 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
     // 允许长按连发的键：快进快退、逐帧与音量。
     if (key == LogicalKeyboardKey.arrowLeft) {
-      unawaited(seekBy(shift ? -30 : -5));
+      final int delta = shift ? -30 : -5;
+      unawaited(seekBy(delta));
+      _showOsd(Icons.fast_rewind_rounded, '${delta}s');
       return true;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
-      unawaited(seekBy(shift ? 30 : 5));
+      final int delta = shift ? 30 : 5;
+      unawaited(seekBy(delta));
+      _showOsd(Icons.fast_forward_rounded, '+${delta}s');
       return true;
     }
     if (key == LogicalKeyboardKey.keyJ) {
       unawaited(seekBy(-10));
+      _showOsd(Icons.fast_rewind_rounded, '-10s');
       return true;
     }
     if (key == LogicalKeyboardKey.keyL) {
       unawaited(seekBy(10));
+      _showOsd(Icons.fast_forward_rounded, '+10s');
       return true;
     }
     if (key == LogicalKeyboardKey.bracketLeft) {
@@ -1066,20 +1129,35 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
     if (key == LogicalKeyboardKey.arrowUp) {
       unawaited(controller.adjustVolume(5));
+      _showOsd(Icons.volume_up_rounded, '音量 ${controller.volume.round()}%');
       return true;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
       unawaited(controller.adjustVolume(-5));
+      _showOsd(
+        controller.volume <= 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded,
+        controller.volume <= 0 ? '静音' : '音量 ${controller.volume.round()}%',
+      );
       return true;
     }
     // 以下按键只在按下时响应一次，长按连发会疯狂切换状态。
     if (!isDown) return false;
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
+      final bool willPlay = !controller.playing;
       unawaited(controller.playOrPause());
+      _showOsd(
+        willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded,
+        willPlay ? '播放' : '暂停',
+      );
       return true;
     }
     if (key == LogicalKeyboardKey.keyM) {
+      final bool willMute = !controller.muted;
       unawaited(controller.toggleMute());
+      _showOsd(
+        willMute ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+        willMute ? '静音' : '音量 ${controller.volume.round()}%',
+      );
       return true;
     }
     if (key == LogicalKeyboardKey.keyI) {
@@ -1134,7 +1212,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final List<Segment> segments = _result?.segments ?? const <Segment>[];
     final Segment? current = activeSegment(segments, _controller.position);
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: StudioColors.background,
       body: Column(
         children: <Widget>[
           // 顶部 Apple Glass 工具栏
@@ -1215,12 +1293,23 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   children: <Widget>[
                     // 视口主体 (影院 or 工作室) + 无字幕时的轻量生成引导
                     Expanded(
-                      child: Stack(
+                      child: ColoredBox(
+                        color: Colors.black,
+                        child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
-                          _mode == VimpoPlayerMode.cinema
-                              ? _buildCinemaSurface(current, currentSec, totalSec)
-                              : _buildStudioSurface(current, currentSec, totalSec),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            reverseDuration: Duration.zero,
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            child: KeyedSubtree(
+                              key: ValueKey<VimpoPlayerMode>(_mode),
+                              child: _mode == VimpoPlayerMode.cinema
+                                  ? _buildCinemaSurface(current, currentSec, totalSec)
+                                  : _buildStudioSurface(current, currentSec, totalSec),
+                            ),
+                          ),
                           if (_controller.filePath == null &&
                               _result == null &&
                               (_onOpenLocalFile != null ||
@@ -1366,22 +1455,28 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             ),
                         ],
                       ),
+                      ),
                     ),
 
-                    // 右侧专业抽屉 (Apple Glass 磨砂抽屉：文稿 / 精彩片段 / 字幕样式)
-                    if (_sidebarOpen)
-                      SizedBox(
-                        width: 340,
-                        child: AppleGlassSurface(
-                          borderRadius: BorderRadius.zero,
-                          blurSigma: 22,
-                          border: Border(
-                            left: BorderSide(
-                              color: StudioColors.glassBorder,
-                              width: 0.8,
-                            ),
-                          ),
-                          child: Column(
+                    // 右侧专业抽屉 (Apple Glass 磨砂抽屉：平滑展开/收起)
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.centerLeft,
+                      child: !_sidebarOpen
+                          ? const SizedBox.shrink()
+                          : SizedBox(
+                              width: 340,
+                              child: AppleGlassSurface(
+                                borderRadius: BorderRadius.zero,
+                                blurSigma: 22,
+                                border: Border(
+                                  left: BorderSide(
+                                    color: StudioColors.glassBorder,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Column(
                           children: <Widget>[
                             const SizedBox(height: 10),
                             // 顶部 3-Tab 胶囊分段器
@@ -1414,17 +1509,30 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 child: _buildPictureSourceBar(_controller),
                               ),
 
-                            // 内容呈现区
+                            // 内容呈现区（平滑淡入切换）
                             Expanded(
-                              child: switch (_activeTab) {
-                                VimpoSidebarTab.transcript => _buildTranscriptTabContent(),
-                                VimpoSidebarTab.clips => _buildClipsTabContent(),
-                                VimpoSidebarTab.style => _buildStyleTabContent(),
-                              },
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 180),
+                                reverseDuration: Duration.zero,
+                                switchInCurve: Curves.easeOutCubic,
+                                switchOutCurve: Curves.easeInCubic,
+                                child: KeyedSubtree(
+                                  key: ValueKey<VimpoSidebarTab>(_activeTab),
+                                  child: switch (_activeTab) {
+                                    VimpoSidebarTab.transcript =>
+                                      _buildTranscriptTabContent(),
+                                    VimpoSidebarTab.clips =>
+                                      _buildClipsTabContent(),
+                                    VimpoSidebarTab.style =>
+                                      _buildStyleTabContent(),
+                                  },
+                                ),
+                              ),
                             ),
                           ],
                         ),
                       ),
+                        ),
                       ),
                   ],
                 );
@@ -1467,7 +1575,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => setState(() => _activeTab = tab),
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active ? StudioColors.primaryFocus : Colors.transparent,
@@ -1488,40 +1598,95 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Widget _buildCinemaSurface(Segment? current, double currentSec, double totalSec) {
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        // 底层视频画面与字幕
-        VideoSurface(
-          controller: _controller,
-          current: current,
-          style: _effectiveSubtitleStyle,
-          displayMode: _subtitleDisplayMode,
-          quarterTurns: 0,
-          onFullscreenReady: _onFullscreenReady,
-          // 只有声音、且还没联网补上画面时才铺波形；补上画面后
-          // 波形让位，别挡住真正的画面。
-          backdrop: _controller.isLocalAudioOnly &&
-                  !_controller.usingPictureOverride
-              ? AudioWaveform(
-                  peaks: _peaks,
-                  position: _controller.position,
-                  duration: _controller.duration,
-                  loading: _peaksLoading,
-                  onSeek: (Duration target) =>
-                      unawaited(_controller.seek(target)),
-                  hint: _waveformHint(),
-                )
-              : null,
-          controls: null,
-        ),
+    final bool showOsc = !_controller.playing || _oscVisible || _oscHovered;
+    return MouseRegion(
+      onHover: (_) => _revealOsc(),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          // 底层视频画面与字幕（IINA 风格：单击播放/暂停，双击全屏）
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _controller.filePath == null
+                ? null
+                : () {
+                    _revealOsc();
+                    unawaited(_controller.playOrPause());
+                  },
+            onDoubleTap: _controller.filePath == null
+                ? null
+                : () => unawaited(_toggleFullscreen()),
+            child: VideoSurface(
+              controller: _controller,
+              current: current,
+              style: _effectiveSubtitleStyle,
+              displayMode: _subtitleDisplayMode,
+              quarterTurns: 0,
+              onFullscreenReady: _onFullscreenReady,
+              // 只有声音、且还没联网补上画面时才铺波形；补上画面后
+              // 波形让位，别挡住真正的画面。
+              backdrop: _controller.isLocalAudioOnly &&
+                      !_controller.usingPictureOverride
+                  ? AudioWaveform(
+                      peaks: _peaks,
+                      position: _controller.position,
+                      duration: _controller.duration,
+                      loading: _peaksLoading,
+                      onSeek: (Duration target) =>
+                          unawaited(_controller.seek(target)),
+                      hint: _waveformHint(),
+                    )
+                  : null,
+              controls: null,
+            ),
+          ),
+
+          // IINA 风格顶部中央毛玻璃 OSD 反馈胶囊
+          if (_osdText != null)
+            Positioned(
+              top: 20,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: AppleGlassSurface(
+                    borderRadius: BorderRadius.circular(20),
+                    blurSigma: 20,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (_osdIcon != null) ...<Widget>[
+                          Icon(_osdIcon, size: 15, color: StudioColors.primary),
+                          const SizedBox(width: 6),
+                        ],
+                        Text(
+                          _osdText!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: StudioColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
 
         // 居中大播放按钮 (暂停状态时可见)
         if (!_controller.playing)
           Center(
             child: InkWell(
               borderRadius: BorderRadius.circular(36),
-              onTap: () => unawaited(_controller.playOrPause()),
+              onTap: () {
+                _revealOsc();
+                unawaited(_controller.playOrPause());
+              },
               child: Container(
                 width: 72,
                 height: 72,
@@ -1539,63 +1704,90 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             ),
           ),
 
-        // 底部悬浮 HUD 控制栏
+        // 底部悬浮 HUD 控制栏（IINA 风格：播放静止自动淡出，悬停/暂停自动显示）
         Positioned(
           left: 16,
           right: 16,
           bottom: 16,
-          child: Container(
-            height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: const Color(0xCC181512),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0x40332D29), width: 1),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    icon: Icon(
-                      _controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 20,
+          child: MouseRegion(
+            onEnter: (_) {
+              _oscHovered = true;
+              _revealOsc();
+            },
+            onExit: (_) {
+              _oscHovered = false;
+              _revealOsc();
+            },
+            child: IgnorePointer(
+              ignoring: !showOsc,
+              child: AnimatedOpacity(
+                key: const Key('playerOscOpacity'),
+                opacity: showOsc ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: Container(
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC181512),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0x40FFFFFF), width: 0.8),
+                  ),
+                  child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints hudBox) {
+                final bool compactHud = hudBox.maxWidth < 460;
+                return Row(
+                  children: <Widget>[
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
+                      icon: Icon(
+                        _controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      onPressed: () => unawaited(_controller.playOrPause()),
                     ),
-                    onPressed: () => unawaited(_controller.playOrPause()),
-                  ),
-                  IconButton(
-                    tooltip: '上一帧 ([)',
-                    icon: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 18),
-                    onPressed: () => unawaited(_controller.stepFrames(-1)),
-                  ),
-                  IconButton(
-                    tooltip: '下一帧 (])',
-                    icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 18),
-                    onPressed: () => unawaited(_controller.stepFrames(1)),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    '${_formatSeconds(currentSec)} / ${_formatSeconds(totalSec)}',
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                      color: Color(0xFFEDEDED),
-                      fontWeight: FontWeight.w600,
+                    if (!compactHud) ...<Widget>[
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
+                        tooltip: '上一帧 ([)',
+                        icon: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 18),
+                        onPressed: () => unawaited(_controller.stepFrames(-1)),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
+                        tooltip: '下一帧 (])',
+                        icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 18),
+                        onPressed: () => unawaited(_controller.stepFrames(1)),
+                      ),
+                    ],
+                    const SizedBox(width: 4),
+                    Text(
+                      '${_formatSeconds(currentSec)} / ${_formatSeconds(totalSec)}',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: compactHud ? 10 : 11,
+                        color: const Color(0xFFEDEDED),
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 200,
-                    child: HighlightScrubber(
-                      duration: _controller.duration,
-                      position: _controller.position,
-                      clips: _clips,
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      onSeek: (Duration pos) => unawaited(_controller.seek(pos)),
+                    SizedBox(width: compactHud ? 4 : 8),
+                    Expanded(
+                      child: HighlightScrubber(
+                        duration: _controller.duration,
+                        position: _controller.position,
+                        clips: _clips,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        onSeek: (Duration pos) => unawaited(_controller.seek(pos)),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
+                    SizedBox(width: compactHud ? 4 : 6),
                   // 语言药丸
                   InkWell(
                     key: const Key('videoSubtitleLoadMode'),
@@ -1625,11 +1817,80 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  // 倍速
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: _toggleSpeed,
+                  const SizedBox(width: 6),
+                  // 静音/音量快捷按钮
+                  if (!compactHud) ...<Widget>[
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
+                      tooltip: _controller.muted ? '取消静音 (M)' : '静音 (M)',
+                      icon: Icon(
+                        _controller.muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        color: _controller.muted
+                            ? StudioColors.primary
+                            : Colors.white,
+                        size: 17,
+                      ),
+                      onPressed: () {
+                        final bool willMute = !_controller.muted;
+                        unawaited(_controller.toggleMute());
+                        _showOsd(
+                          willMute
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          willMute ? '静音' : '音量 ${_controller.volume.round()}%',
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  // 倍速菜单（0.5x ~ 2.0x）
+                  PopupMenuButton<double>(
+                    tooltip: '播放速度 (< / >)',
+                    initialValue: _controller.rate,
+                    onSelected: (double rate) {
+                      unawaited(_controller.setRate(rate));
+                      _showOsd(
+                        Icons.speed_rounded,
+                        '${rate.toStringAsFixed(rate == 1.0 || rate == 2.0 ? 0 : 2)}x',
+                      );
+                    },
+                    itemBuilder: (BuildContext context) {
+                      const List<double> rates = <double>[
+                        0.5,
+                        0.75,
+                        1.0,
+                        1.25,
+                        1.5,
+                        2.0,
+                      ];
+                      return rates.map((double r) {
+                        final String label =
+                            '${r.toStringAsFixed(r == 1.0 || r == 2.0 ? 0 : 2)}x';
+                        return PopupMenuItem<double>(
+                          value: r,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                (_controller.rate - r).abs() < 0.01
+                                    ? Icons.check_rounded
+                                    : Icons.speed_rounded,
+                                size: 14,
+                                color: (_controller.rate - r).abs() < 0.01
+                                    ? StudioColors.primary
+                                    : StudioColors.warmTextTertiary,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(label, style: const TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                        );
+                      }).toList();
+                    },
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
@@ -1650,11 +1911,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     onPressed: () => unawaited(_toggleFullscreen()),
                   ),
                 ],
+              );
+              },
+            ),
+                ),
               ),
             ),
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -1810,6 +2076,71 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           ),
         ),
         Divider(color: StudioColors.chromeFill, height: 1),
+        // 台词实时搜索（有字幕时展示）
+        if (_result != null && _result!.segments.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+            child: SizedBox(
+              height: 30,
+              child: TextField(
+                key: const Key('transcriptSearchField'),
+                controller: _transcriptSearch,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary),
+                decoration: InputDecoration(
+                  hintText: '搜索台词或译文…',
+                  hintStyle: TextStyle(
+                    fontSize: 11,
+                    color: StudioColors.warmTextPlaceholder,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 14,
+                    color: StudioColors.warmTextFaint,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  suffixIcon: _transcriptSearch.text.isEmpty
+                      ? null
+                      : IconButton(
+                          padding: EdgeInsets.zero,
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 13,
+                            color: StudioColors.warmTextFaint,
+                          ),
+                          onPressed: () {
+                            _transcriptSearch.clear();
+                            setState(() {});
+                          },
+                        ),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    vertical: 6,
+                    horizontal: 8,
+                  ),
+                  filled: true,
+                  fillColor: StudioColors.surface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(15),
+                    borderSide: BorderSide(
+                      color: StudioColors.glassBorder,
+                      width: 0.8,
+                    ),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(15),
+                    borderSide: BorderSide(
+                      color: StudioColors.glassBorder,
+                      width: 0.8,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         // 逐字稿行列表 (左侧时间码，右侧上译文下原文)
         // 已有字幕时后台重识别不隐藏列表，只在底部状态行提示识别中。
         if (_isTranscribing &&
@@ -1870,13 +2201,26 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           )
         else
           Expanded(
-            child: ListView.separated(
-              controller: _transcriptScroll,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              itemCount: _result!.segments.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 6),
-              itemBuilder: (BuildContext context, int index) {
-                final Segment s = _result!.segments[index];
+            child: Builder(
+              builder: (BuildContext context) {
+                final String q = _transcriptSearch.text.trim().toLowerCase();
+                final List<({int index, Segment segment})> rows = <({int index, Segment segment})>[
+                  for (int i = 0; i < _result!.segments.length; i++)
+                    if (q.isEmpty ||
+                        _result!.segments[i].text.toLowerCase().contains(q) ||
+                        (_result!.segments[i].translation ?? '')
+                            .toLowerCase()
+                            .contains(q))
+                      (index: i, segment: _result!.segments[i]),
+                ];
+                return ListView.separated(
+                  controller: _transcriptScroll,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  itemCount: rows.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (BuildContext context, int pos) {
+                    final int index = rows[pos].index;
+                    final Segment s = rows[pos].segment;
               final bool isActive = index == _lastActiveIndex;
               final String timecode = _formatSeconds(s.start);
               final String trans = s.translation ?? '';
@@ -2015,7 +2359,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 ),
               );
             },
-          ),
+          );
+              },
+            ),
         ),
         Divider(color: StudioColors.chromeFill, height: 1),
         // 底部统计与状态栏

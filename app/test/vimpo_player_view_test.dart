@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +19,8 @@ class _FakeVimpoVideoBackend implements VideoPlayerBackend {
   bool isPlaying = false;
   int playOrPauseCalls = 0;
   final List<Duration> seeks = <Duration>[];
+  final StreamController<bool> _playingController =
+      StreamController<bool>.broadcast();
 
   @override
   Widget buildVideo({VideoOverlayBuilder? overlayBuilder}) =>
@@ -30,7 +34,7 @@ class _FakeVimpoVideoBackend implements VideoPlayerBackend {
       Stream<Duration>.value(const Duration(minutes: 44, seconds: 23));
 
   @override
-  Stream<bool> get playing => Stream<bool>.value(isPlaying);
+  Stream<bool> get playing => _playingController.stream;
 
   @override
   Future<void> open(String path) async {}
@@ -39,6 +43,7 @@ class _FakeVimpoVideoBackend implements VideoPlayerBackend {
   Future<void> playOrPause() async {
     playOrPauseCalls++;
     isPlaying = !isPlaying;
+    _playingController.add(isPlaying);
   }
 
   @override
@@ -51,7 +56,9 @@ class _FakeVimpoVideoBackend implements VideoPlayerBackend {
   Future<void> setRate(double rate) async {}
 
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    await _playingController.close();
+  }
 }
 
 void main() {
@@ -671,5 +678,91 @@ void main() {
 
     await tester.tap(find.byKey(const Key('playerQuickOpenLibrary')));
     expect(backCalled, isTrue);
+  });
+
+  testWidgets('IINA 风格：文稿搜索过滤台词、按键触发 OSD 反馈胶囊',
+      (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/iina_test.mp4');
+
+    final PlayerSessionController session = PlayerSessionController(
+      playback: controller,
+      videoTitle: 'IINA 交互测试',
+      result: const TranscriptionResult(
+        language: 'ja',
+        duration: 60.0,
+        segments: <Segment>[
+          Segment(text: 'おはよう', start: 0.0, end: 2.0, translation: '早上好', index: 0),
+          Segment(text: 'おやすみ', start: 3.0, end: 5.0, translation: '晚安', index: 1),
+        ],
+      ),
+    );
+    addTearDown(session.dispose);
+
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(session: session)),
+    );
+    await tester.pumpAndSettle();
+
+    // 台词搜索过滤
+    await tester.enterText(find.byKey(const Key('transcriptSearchField')), '晚安');
+    await tester.pumpAndSettle();
+    expect(find.text('おやすみ'), findsOneWidget);
+    expect(find.text('おはよう'), findsNothing);
+
+    // 清空焦点后按方向键快进触发 OSD 胶囊
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('+5s'), findsOneWidget);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 1200));
+  });
+
+  testWidgets('IINA 悬浮控制栏：开始播放 2.5s 后自动隐藏，暂停后恢复显示',
+      (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/osc_test.mp4');
+
+    final PlayerSessionController session = PlayerSessionController(
+      playback: controller,
+      videoTitle: 'OSC 自动隐藏测试',
+    );
+    addTearDown(session.dispose);
+
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(session: session)),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder hudOpacityFinder = find.byKey(const Key('playerOscOpacity'));
+    expect(tester.widget<AnimatedOpacity>(hudOpacityFinder).opacity, 1.0);
+
+    // 按空格开始播放，2.5 秒后控制栏应自动隐藏。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2600));
+    await tester.pumpAndSettle();
+    expect(tester.widget<AnimatedOpacity>(hudOpacityFinder).opacity, 0.0);
+
+    // 再次按空格暂停，控制栏恢复显示。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(tester.widget<AnimatedOpacity>(hudOpacityFinder).opacity, 1.0);
   });
 }

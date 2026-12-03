@@ -305,4 +305,86 @@ void main() {
     expect(find.text('移到废纸篓'), findsNothing);
     expect(find.byType(PopupMenuItem<VoidCallback>), findsNothing);
   });
+
+  testWidgets('WallView 默认按最新添加排序，并支持切换最早/名称/时长排序',
+      (WidgetTester tester) async {
+    final List<MediaItemRecord> items = <MediaItemRecord>[
+      MediaItemRecord(
+        id: 'old',
+        title: 'B_旧视频',
+        mediaPath: '/tmp/old.mp4',
+        duration: const Duration(minutes: 30),
+        createdAt: DateTime.utc(2026, 1, 1),
+      ),
+      MediaItemRecord(
+        id: 'new',
+        title: 'C_新视频',
+        mediaPath: '/tmp/new.mp4',
+        duration: const Duration(minutes: 5),
+        createdAt: DateTime.utc(2026, 12, 3),
+      ),
+      MediaItemRecord(
+        id: 'mid',
+        title: 'A_中视频',
+        mediaPath: '/tmp/mid.mp4',
+        duration: const Duration(minutes: 10),
+        createdAt: DateTime.utc(2026, 6, 1),
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WallView(
+            items: items,
+            onOpenMedia: (_) {},
+            onImportMedia: () {},
+            onOpenProject: () {},
+            onOpenBatch: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 默认最新添加排第一（C_新视频 在 B_旧视频 左边）
+    expect(
+      tester.getTopLeft(find.text('C_新视频')).dx <
+          tester.getTopLeft(find.text('B_旧视频')).dx,
+      isTrue,
+    );
+
+    // 切换为「最早添加」
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最早添加'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('B_旧视频')).dx <
+          tester.getTopLeft(find.text('C_新视频')).dx,
+      isTrue,
+    );
+
+    // 切换为「名称 A-Z」
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称 A-Z'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('A_中视频')).dx <
+          tester.getTopLeft(find.text('B_旧视频')).dx,
+      isTrue,
+    );
+
+    // 切换为「时长最长」
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('时长最长'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('B_旧视频')).dx <
+          tester.getTopLeft(find.text('A_中视频')).dx,
+      isTrue,
+    );
+  });
 }

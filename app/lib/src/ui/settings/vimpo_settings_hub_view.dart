@@ -156,27 +156,48 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
           ),
         ),
         Expanded(
-          child: switch (_tab) {
-            VimpoSettingsTab.general => VimpoGeneralSettingsView(
-                currentLibraryPath: widget.currentLibraryPath ?? '',
-                currentVersion: widget.currentVersion,
-                repository: widget.repository,
-                uiLanguage: widget.uiLanguage,
-                onUiLanguageChanged: widget.onUiLanguageChanged,
-                onSwitchLibrary: widget.onSwitchLibrary,
-                onCreateLibrary: widget.onCreateLibrary,
-              ),
-            VimpoSettingsTab.speech => VimpoSpeechSettingsView(
-                controller: widget.controller,
-                repository: widget.repository,
-              ),
-            VimpoSettingsTab.ai => VimpoAiSettingsView(
-                repository: widget.repository,
-              ),
-            VimpoSettingsTab.translate => VimpoTranslateSettingsView(
-                repository: widget.repository,
-              ),
-          },
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            reverseDuration: Duration.zero,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (Widget child, Animation<double> anim) {
+              return FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.015),
+                    end: Offset.zero,
+                  ).animate(anim),
+                  child: child,
+                ),
+              );
+            },
+            child: KeyedSubtree(
+              key: ValueKey<VimpoSettingsTab>(_tab),
+              child: switch (_tab) {
+                VimpoSettingsTab.general => VimpoGeneralSettingsView(
+                    currentLibraryPath: widget.currentLibraryPath ?? '',
+                    currentVersion: widget.currentVersion,
+                    repository: widget.repository,
+                    uiLanguage: widget.uiLanguage,
+                    onUiLanguageChanged: widget.onUiLanguageChanged,
+                    onSwitchLibrary: widget.onSwitchLibrary,
+                    onCreateLibrary: widget.onCreateLibrary,
+                  ),
+                VimpoSettingsTab.speech => VimpoSpeechSettingsView(
+                    controller: widget.controller,
+                    repository: widget.repository,
+                  ),
+                VimpoSettingsTab.ai => VimpoAiSettingsView(
+                    repository: widget.repository,
+                  ),
+                VimpoSettingsTab.translate => VimpoTranslateSettingsView(
+                    repository: widget.repository,
+                  ),
+              },
+            ),
+          ),
         ),
       ],
     );

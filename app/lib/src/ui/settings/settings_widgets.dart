@@ -73,7 +73,7 @@ class SettingsCard extends StatelessWidget {
     return AppleGlassSurface(
       borderRadius: BorderRadius.circular(12),
       padding: const EdgeInsets.all(16),
-      blurSigma: 18,
+      blurSigma: 0,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,

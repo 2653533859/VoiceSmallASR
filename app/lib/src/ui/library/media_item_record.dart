@@ -39,6 +39,7 @@ class MediaItemRecord {
     this.lineCount = 0,
     this.result,
     this.itemDirectory,
+    this.createdAt,
   });
 
   final String id;
@@ -58,6 +59,7 @@ class MediaItemRecord {
   final String? targetLanguage;
   final int lineCount;
   final TranscriptionResult? result;
+  final DateTime? createdAt;
 
   MediaItemRecord copyWith({
     String? id,
@@ -74,6 +76,7 @@ class MediaItemRecord {
     int? lineCount,
     TranscriptionResult? result,
     String? itemDirectory,
+    DateTime? createdAt,
   }) {
     return MediaItemRecord(
       id: id ?? this.id,
@@ -90,6 +93,7 @@ class MediaItemRecord {
       lineCount: lineCount ?? this.lineCount,
       result: result ?? this.result,
       itemDirectory: itemDirectory ?? this.itemDirectory,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 

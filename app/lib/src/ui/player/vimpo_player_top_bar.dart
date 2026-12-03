@@ -127,153 +127,122 @@ class VimpoPlayerTopBar extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                reverse: true,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (onOpenNetworkStream != null)
-                      IconButton(
-                        key: const Key('videoOpenStream'),
-                        tooltip: '打开网络地址',
-                        icon: Icon(
-                          Icons.wifi_tethering,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onOpenNetworkStream,
-                      ),
-                    if (onImportSubtitle != null)
-                      IconButton(
-                        tooltip: '导入字幕',
-                        icon: Icon(
-                          Icons.subtitles_outlined,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onImportSubtitle,
-                      ),
-                    if (onEncodeHardSubtitles != null)
-                      IconButton(
-                        tooltip: '压制硬字幕',
-                        icon: Icon(
-                          Icons.movie_filter_outlined,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onEncodeHardSubtitles,
-                      ),
-                    if (onExport != null)
-                      IconButton(
-                        key: const Key('playerExportButton'),
-                        tooltip: '导出字幕',
-                        icon: Icon(
-                          Icons.download_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onExport,
-                      ),
-                    if (onSaveProject != null)
-                      IconButton(
-                        key: const Key('playerSaveButton'),
-                        tooltip: '保存项目',
-                        icon: Icon(
-                          Icons.save_outlined,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onSaveProject,
-                      ),
-                    if (recentProjects.isNotEmpty)
-                      PopupMenuButton<String>(
-                        key: const Key('recentProjects'),
-                        tooltip: '最近项目',
-                        icon: Icon(
-                          Icons.history_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onSelected: onOpenRecentProject,
-                        itemBuilder: (BuildContext context) {
-                          return recentProjects.map((String path) {
-                            final String name = path.split('/').last.split('\\').last;
-                            return PopupMenuItem<String>(
-                              value: path,
-                              child: Text(name, style: const TextStyle(fontSize: 12)),
-                            );
-                          }).toList();
-                        },
-                      ),
-                    if (onDiagnostics != null)
-                      IconButton(
-                        key: const Key('performanceDiagnostics'),
-                        tooltip: '性能诊断报告',
-                        icon: Icon(
-                          Icons.speed_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onDiagnostics,
-                      ),
-                    if (historyAvailable && onHistory != null)
-                      IconButton(
-                        key: const Key('performanceHistory'),
-                        tooltip: '性能历史',
-                        icon: Icon(
-                          Icons.timeline_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onHistory,
-                      ),
-                    if (showMultiTrackEditor && onOpenMultiTrackEditor != null)
-                      IconButton(
-                        key: const Key('playerOpenEditor'),
-                        tooltip: '多轨剪辑',
-                        icon: Icon(
-                          Icons.content_cut_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onOpenMultiTrackEditor,
-                      ),
-                    if (onSettings != null)
-                      IconButton(
-                        tooltip: '设置',
-                        icon: Icon(
-                          Icons.settings_outlined,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onSettings,
-                      ),
-                    if (onShowInfo != null)
-                      IconButton(
-                        tooltip: '影片信息',
-                        icon: Icon(
-                          Icons.info_outline_rounded,
-                          size: 18,
-                          color: StudioColors.warmTextTertiary,
-                        ),
-                        onPressed: onShowInfo,
-                      ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  if (onOpenNetworkStream != null)
                     IconButton(
-                      tooltip: sidebarOpen ? '收起侧栏' : '展开侧栏',
+                      key: const Key('videoOpenStream'),
+                      tooltip: '打开网络地址',
                       icon: Icon(
-                        sidebarOpen
-                            ? Icons.view_sidebar_rounded
-                            : Icons.view_sidebar_outlined,
+                        Icons.wifi_tethering,
                         size: 18,
-                        color: sidebarOpen
-                            ? StudioColors.primary
-                            : StudioColors.warmTextTertiary,
+                        color: StudioColors.warmTextTertiary,
                       ),
-                      onPressed: onToggleSidebar,
+                      onPressed: onOpenNetworkStream,
                     ),
-                  ],
-                ),
+                  if (showMultiTrackEditor && onOpenMultiTrackEditor != null)
+                    IconButton(
+                      key: const Key('playerOpenEditor'),
+                      tooltip: '多轨剪辑',
+                      icon: Icon(
+                        Icons.content_cut_rounded,
+                        size: 18,
+                        color: StudioColors.warmTextTertiary,
+                      ),
+                      onPressed: onOpenMultiTrackEditor,
+                    ),
+                  if (onExport != null)
+                    IconButton(
+                      key: const Key('playerExportButton'),
+                      tooltip: '导出字幕',
+                      icon: Icon(
+                        Icons.download_rounded,
+                        size: 18,
+                        color: StudioColors.warmTextTertiary,
+                      ),
+                      onPressed: onExport,
+                    ),
+                  if (onSettings != null)
+                    IconButton(
+                      tooltip: '设置',
+                      icon: Icon(
+                        Icons.settings_outlined,
+                        size: 18,
+                        color: StudioColors.warmTextTertiary,
+                      ),
+                      onPressed: onSettings,
+                    ),
+                  PopupMenuButton<VoidCallback>(
+                    key: const Key('playerMoreMenu'),
+                    tooltip: '更多操作',
+                    icon: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: StudioColors.warmTextTertiary,
+                    ),
+                    onSelected: (VoidCallback action) => action(),
+                    itemBuilder: (BuildContext context) => <PopupMenuEntry<VoidCallback>>[
+                      if (onImportSubtitle != null)
+                        PopupMenuItem<VoidCallback>(
+                          value: onImportSubtitle!,
+                          child: const Row(
+                            children: <Widget>[
+                              Icon(Icons.subtitles_outlined, size: 16),
+                              SizedBox(width: 8),
+                              Text('导入字幕', style: TextStyle(fontSize: 12.5)),
+                            ],
+                          ),
+                        ),
+                      if (onEncodeHardSubtitles != null)
+                        PopupMenuItem<VoidCallback>(
+                          value: onEncodeHardSubtitles!,
+                          child: const Row(
+                            children: <Widget>[
+                              Icon(Icons.movie_filter_outlined, size: 16),
+                              SizedBox(width: 8),
+                              Text('压制硬字幕', style: TextStyle(fontSize: 12.5)),
+                            ],
+                          ),
+                        ),
+                      if (onSaveProject != null)
+                        PopupMenuItem<VoidCallback>(
+                          value: onSaveProject!,
+                          child: const Row(
+                            children: <Widget>[
+                              Icon(Icons.save_outlined, size: 16),
+                              SizedBox(width: 8),
+                              Text('保存项目', style: TextStyle(fontSize: 12.5)),
+                            ],
+                          ),
+                        ),
+                      if (onShowInfo != null)
+                        PopupMenuItem<VoidCallback>(
+                          value: onShowInfo!,
+                          child: const Row(
+                            children: <Widget>[
+                              Icon(Icons.info_outline_rounded, size: 16),
+                              SizedBox(width: 8),
+                              Text('影片信息', style: TextStyle(fontSize: 12.5)),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                  IconButton(
+                    tooltip: sidebarOpen ? '收起侧栏' : '展开侧栏',
+                    icon: Icon(
+                      sidebarOpen
+                          ? Icons.view_sidebar_rounded
+                          : Icons.view_sidebar_outlined,
+                      size: 18,
+                      color: sidebarOpen
+                          ? StudioColors.primary
+                          : StudioColors.warmTextTertiary,
+                    ),
+                    onPressed: onToggleSidebar,
+                  ),
+                ],
               ),
             ),
           ],
