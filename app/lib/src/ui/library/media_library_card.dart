@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class MediaLibraryCard extends StatefulWidget {
@@ -31,6 +32,7 @@ class MediaLibraryCard extends StatefulWidget {
 
 class _MediaLibraryCardState extends State<MediaLibraryCard> {
   bool _isHovered = false;
+  bool _isPressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -38,38 +40,110 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
 
     return MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
+      onExit: (_) => setState(() {
+        _isHovered = false;
+        _isPressed = false;
+      }),
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         onTap: widget.onTap,
+        onTapDown: (_) => setState(() => _isPressed = true),
+        onTapUp: (_) => setState(() => _isPressed = false),
+        onTapCancel: () => setState(() => _isPressed = false),
         // 桌面右键、触屏长按都弹同一份菜单（移到废纸篓等）。
         onSecondaryTapDown: (TapDownDetails details) =>
             _showContextMenu(context, details.globalPosition),
         onLongPressStart: (LongPressStartDetails details) =>
             _showContextMenu(context, details.globalPosition),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            // 16:9 封面缩略图 (带圆角与悬浮微缩放)
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    AnimatedScale(
-                      scale: _isHovered ? 1.03 : 1.0,
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOut,
-                      child: _buildCover(item),
+        child: AnimatedScale(
+          scale: _isPressed ? 0.975 : 1.0,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              // 16:9 封面缩略图 (Apple TV / Infuse 风格：悬停微缩放 + 毛玻璃播放钮)
+              AspectRatio(
+                aspectRatio: 16 / 9,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _isHovered
+                          ? StudioColors.primary.withValues(alpha: 0.6)
+                          : StudioColors.glassBorder,
+                      width: _isHovered ? 1.2 : 0.8,
                     ),
-                      Positioned(
-                        top: 6,
-                        left: 6,
-                        child: _buildBadge(item.resolution),
-                      ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(9.2),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        AnimatedScale(
+                          scale: _isHovered ? 1.03 : 1.0,
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          child: _buildCover(item),
+                        ),
+                        // 悬停居中毛玻璃播放按钮
+                        if (item.taskPhase != MediaTaskPhase.transcribing &&
+                            item.taskPhase != MediaTaskPhase.translating &&
+                            item.taskPhase != MediaTaskPhase.queued &&
+                            item.taskPhase != MediaTaskPhase.missing)
+                          Center(
+                            child: AnimatedOpacity(
+                              opacity: _isHovered ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 160),
+                              child: AppleGlassSurface(
+                                borderRadius: BorderRadius.circular(22),
+                                blurSigma: 14,
+                                padding: const EdgeInsets.all(8),
+                                child: const Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 24,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: _buildBadge(item.resolution),
+                        ),
+                        if (widget.onDelete != null)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: AnimatedOpacity(
+                              opacity: _isHovered ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 150),
+                              child: Tooltip(
+                                message: '移到废纸篓',
+                                child: AppleInteractiveSurface(
+                                  onTap: widget.onDelete,
+                                  borderRadius: BorderRadius.circular(12),
+                                  padding: const EdgeInsets.all(4),
+                                  hoverColor: Colors.black54,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.black45,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    padding: const EdgeInsets.all(3),
+                                    child: const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                     // 如果正在识别/处理，在底部显示水平进度条与状态
                     if (item.taskPhase == MediaTaskPhase.transcribing ||
                         item.taskPhase == MediaTaskPhase.translating ||
@@ -91,9 +165,10 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                       _buildMissingOverlay(),
                   ],
                 ),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 7),
+              const SizedBox(height: 7),
             // 元数据行：左侧 🔗 语言标牌（原声 / 译文），右侧行数与时长 (对齐 Vimpo 卡片行)
             Row(
               children: <Widget>[
@@ -140,6 +215,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

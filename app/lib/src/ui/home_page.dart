@@ -984,6 +984,9 @@ class _HomePageState extends State<HomePage> {
     } on FormatException catch (error) {
       _showWorkflowError(error.message);
       return;
+    } on Object catch (error) {
+      _showWorkflowError('打开文件选择器失败：$error');
+      return;
     }
     if (paths.isEmpty || !mounted) return;
     await _importPaths(paths);
@@ -1086,7 +1089,9 @@ class _HomePageState extends State<HomePage> {
     final String title = path.split('/').last.split('\\').last;
     final String shortId = LibraryItem.shortId(id).toUpperCase();
     final String folderName = '$title [$shortId]';
-    // 没配置资料库就只播放和识别，不在磁盘上落任何条目文件。
+    if (_currentLibraryPath.trim().isEmpty) {
+      _currentLibraryPath = AppSettingsRepository.defaultLibraryPath();
+    }
     final Directory? itemDir = _currentLibraryPath.isEmpty
         ? null
         : Directory(p.join(_currentLibraryPath, folderName));
@@ -1430,7 +1435,11 @@ class _HomePageState extends State<HomePage> {
         // 没有 ffmpeg 也不影响入库，只是没封面。
       }
       await _scanLibrary();
-    } catch (_) {}
+    } on Object catch (error) {
+      if (mounted) {
+        _showWorkflowError('写入影视库失败：$error');
+      }
+    }
   }
 
   Future<void> _handleCreateLibrary() async {

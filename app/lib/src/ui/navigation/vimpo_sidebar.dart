@@ -355,19 +355,13 @@ class VimpoSidebar extends StatelessWidget {
       child: Center(
         child: Tooltip(
           message: label,
-          child: InkWell(
+          child: AppleInteractiveSurface(
             borderRadius: BorderRadius.circular(8),
+            selected: isActive,
             onTap: () => onSectionChanged(section),
-            child: Container(
+            child: SizedBox(
               width: 38,
               height: 34,
-              decoration: BoxDecoration(
-                color: isActive ? StudioColors.primaryFocus : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                border: isActive
-                    ? Border.all(color: StudioColors.primaryWash, width: 0.8)
-                    : null,
-              ),
               child: Icon(
                 icon,
                 size: 16,
@@ -425,49 +419,45 @@ class VimpoSidebar extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
+      child: AppleInteractiveSurface(
+        borderRadius: BorderRadius.circular(7),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6.5),
+        selected: isActive,
         onTap: () => onSectionChanged(section),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6.5),
-          decoration: BoxDecoration(
-            color: isActive ? StudioColors.primaryFocus : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-            border: isActive
-                ? Border.all(color: StudioColors.primaryWash, width: 0.8)
-                : null,
-          ),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                icon,
-                size: 16,
-                color: isActive ? StudioColors.primaryBright : StudioColors.warmTextTertiary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                    color: isActive ? StudioColors.onPrimarySubtle : StudioColors.warmTextSecondary,
-                  ),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              icon,
+              size: 16,
+              color: isActive
+                  ? StudioColors.primaryBright
+                  : StudioColors.warmTextTertiary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                  color: isActive
+                      ? StudioColors.onPrimarySubtle
+                      : StudioColors.warmTextSecondary,
                 ),
               ),
-              if (badge != null)
-                Text(
-                  badge,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: StudioColors.warmTextQuaternary,
-                  ),
+            ),
+            if (badge != null)
+              Text(
+                badge,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: StudioColors.warmTextQuaternary,
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );

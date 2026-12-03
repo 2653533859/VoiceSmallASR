@@ -224,34 +224,33 @@ class _WallViewState extends State<WallView> {
               ),
               if (widget.extraActions != null) ...widget.extraActions!,
               const SizedBox(width: 6),
-              // [📁 本地文件] 按钮 (对应 Vimpo 规范)
-              InkWell(
+              // [+ 添加视频 / 本地文件] Apple 风格弹性胶囊按钮
+              AppleInteractiveSurface(
                 key: const Key('pickAudioFile'),
                 borderRadius: BorderRadius.circular(14),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                hoverColor: StudioColors.primary.withValues(alpha: 0.16),
+                border: Border.all(
+                  color: StudioColors.primary.withValues(alpha: 0.35),
+                  width: 0.8,
+                ),
                 onTap: widget.onImportMedia,
-                child: Container(
-                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: StudioColors.chromeFill,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: StudioColors.chromeOutlineStrong, width: 0.8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(Icons.folder_open_outlined, size: 13, color: StudioColors.warmTextSecondary),
-                      SizedBox(width: 5),
-                      Text(
-                        '本地文件',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: StudioColors.textPrimary,
-                        ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.add_rounded, size: 14, color: StudioColors.primary),
+                    const SizedBox(width: 4),
+                    Text(
+                      '添加视频',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: StudioColors.textPrimary,
                       ),
-                      Offstage(child: Text('选择音频/视频')),
-                    ],
-                  ),
+                    ),
+                    const Offstage(child: Text('本地文件')),
+                    const Offstage(child: Text('选择音频/视频')),
+                  ],
                 ),
               ),
             ],

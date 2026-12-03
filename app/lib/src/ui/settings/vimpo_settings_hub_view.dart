@@ -103,47 +103,45 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                             final bool selected = _tab == tab;
                             return Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 2),
-                              child: InkWell(
+                              child: AppleInteractiveSurface(
                                 key: Key('settingsTab_${tab.name}'),
                                 borderRadius: BorderRadius.circular(7),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                selected: selected,
+                                selectedColor:
+                                    StudioColors.primary.withValues(alpha: 0.16),
+                                selectedBorder: Border.all(
+                                  color: StudioColors.primary.withValues(alpha: 0.3),
+                                  width: 0.8,
+                                ),
                                 onTap: () => setState(() => _tab = tab),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 140),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: selected
-                                        ? StudioColors.primary.withValues(alpha: 0.16)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(7),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      Icon(
-                                        tab.icon,
-                                        size: 14,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(
+                                      tab.icon,
+                                      size: 14,
+                                      color: selected
+                                          ? StudioColors.primary
+                                          : StudioColors.warmTextTertiary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      tab.label,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
                                         color: selected
                                             ? StudioColors.primary
-                                            : StudioColors.warmTextTertiary,
+                                            : StudioColors.textSecondary,
                                       ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        tab.label,
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: selected
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                          color: selected
-                                              ? StudioColors.primary
-                                              : StudioColors.textSecondary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             );

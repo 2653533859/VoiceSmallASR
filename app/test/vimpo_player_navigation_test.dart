@@ -79,8 +79,8 @@ void main() {
     // 不应有旧款 AppBar
     expect(find.text('文件转写'), findsNothing);
 
-    // 点「本地文件」触发 _openFile
-    await tester.tap(find.text('本地文件'));
+    // 点「添加视频」触发 _openFile
+    await tester.tap(find.byKey(const Key('pickAudioFile')));
     await tester.pump();
 
     // 正在转写中
