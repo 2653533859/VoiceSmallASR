@@ -2,6 +2,7 @@
 library;
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -232,8 +233,8 @@ class _WallViewState extends State<WallView> {
             child: Row(
             children: <Widget>[
               Icon(
-                Icons.link_rounded,
-                size: 16,
+                CupertinoIcons.link,
+                size: 15,
                 color: StudioColors.warmTextFaint,
               ),
               const SizedBox(width: 8),
@@ -309,7 +310,7 @@ class _WallViewState extends State<WallView> {
                     decoration: InputDecoration(
                       hintText: '搜索影片标题…',
                       hintStyle: TextStyle(fontSize: 11.5, color: StudioColors.warmTextPlaceholder),
-                      prefixIcon: Icon(Icons.search_rounded, size: 15, color: StudioColors.warmTextFaint),
+                      prefixIcon: Icon(CupertinoIcons.search, size: 14, color: StudioColors.warmTextFaint),
                       prefixIconConstraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                       suffixIcon: _searchController.text.isEmpty
                           ? null
@@ -402,8 +403,8 @@ class _WallViewState extends State<WallView> {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Icon(
-                          Icons.swap_vert_rounded,
-                          size: 14,
+                          CupertinoIcons.arrow_up_arrow_down,
+                          size: 13,
                           color: StudioColors.primary,
                         ),
                         const SizedBox(width: 4),

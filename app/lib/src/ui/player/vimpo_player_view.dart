@@ -1283,19 +1283,23 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               ),
             ),
 
-          // 主视口区域：LayoutBuilder 拿真实可视宽度，窄窗自动收起侧栏。
+          // 主视口区域：圆角悬浮舞台 + 柔和玻璃右侧抽屉
           Expanded(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                _syncSidebarForWidth(constraints.maxWidth);
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    // 视口主体 (影院 or 工作室) + 无字幕时的轻量生成引导
-                    Expanded(
-                      child: ColoredBox(
-                        color: Colors.black,
-                        child: Stack(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  _syncSidebarForWidth(constraints.maxWidth);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      // 视口主体 (影院 or 工作室) + 无字幕时的轻量生成引导
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
                           AnimatedSwitcher(
@@ -1456,27 +1460,28 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         ],
                       ),
                       ),
+                      ),
                     ),
 
-                    // 右侧专业抽屉 (Apple Glass 磨砂抽屉：平滑展开/收起)
+                    // 右侧专业抽屉 (Apple Glass 悬浮圆角磨砂抽屉：平滑展开/收起)
                     AnimatedSize(
                       duration: const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
                       alignment: Alignment.centerLeft,
                       child: !_sidebarOpen
                           ? const SizedBox.shrink()
-                          : SizedBox(
-                              width: 340,
-                              child: AppleGlassSurface(
-                                borderRadius: BorderRadius.zero,
-                                blurSigma: 22,
-                                border: Border(
-                                  left: BorderSide(
+                          : Padding(
+                              padding: const EdgeInsets.only(left: 10),
+                              child: SizedBox(
+                                width: 330,
+                                child: AppleGlassSurface(
+                                  borderRadius: BorderRadius.circular(16),
+                                  blurSigma: 24,
+                                  border: Border.all(
                                     color: StudioColors.glassBorder,
-                                    width: 0.8,
+                                    width: 0.9,
                                   ),
-                                ),
-                                child: Column(
+                                  child: Column(
                           children: <Widget>[
                             const SizedBox(height: 10),
                             // 顶部 3-Tab 胶囊分段器
@@ -1534,9 +1539,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       ),
                         ),
                       ),
+                      ),
                   ],
                 );
               },
+            ),
             ),
           ),
         ],

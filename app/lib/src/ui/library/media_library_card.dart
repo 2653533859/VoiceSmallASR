@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -63,13 +64,13 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              // 16:9 封面缩略图 (Apple TV / Infuse 风格：悬停微缩放 + 毛玻璃播放钮)
+              // 16:9 封面缩略图 (Apple TV / Infuse 风格：柔和圆角 14 + 毛玻璃播放钮)
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 160),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: _isHovered
                           ? StudioColors.primary.withValues(alpha: 0.6)
@@ -78,7 +79,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                     ),
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9.2),
+                    borderRadius: BorderRadius.circular(13.2),
                     child: Stack(
                       fit: StackFit.expand,
                       children: <Widget>[
@@ -98,12 +99,12 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                               opacity: _isHovered ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 160),
                               child: AppleGlassSurface(
-                                borderRadius: BorderRadius.circular(22),
+                                borderRadius: BorderRadius.circular(24),
                                 blurSigma: 14,
-                                padding: const EdgeInsets.all(8),
+                                padding: const EdgeInsets.all(10),
                                 child: const Icon(
-                                  Icons.play_arrow_rounded,
-                                  size: 24,
+                                  CupertinoIcons.play_fill,
+                                  size: 20,
                                   color: Colors.white,
                                 ),
                               ),
@@ -133,10 +134,10 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                                       color: Colors.black45,
                                       borderRadius: BorderRadius.circular(10),
                                     ),
-                                    padding: const EdgeInsets.all(3),
+                                    padding: const EdgeInsets.all(4),
                                     child: const Icon(
-                                      Icons.delete_outline_rounded,
-                                      size: 13,
+                                      CupertinoIcons.trash,
+                                      size: 12,
                                       color: Colors.white,
                                     ),
                                   ),

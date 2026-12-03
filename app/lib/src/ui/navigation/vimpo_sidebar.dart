@@ -1,6 +1,8 @@
 /// macOS 原生深色持久侧边栏（对齐 Vimpo NavigationSplitView Sidebar 规范）。
 library;
 
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/ui/app.dart';
@@ -53,34 +55,35 @@ class VimpoSidebar extends StatelessWidget {
   /// 常驻消息通知中心入口（铃铛按钮）。
   final Widget? messageCenterAction;
 
+  static double get _topTrafficLightGap =>
+      defaultTargetPlatform == TargetPlatform.macOS ? 28 : 8;
+
   @override
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
+    final double panelWidth = collapsed ? 64 : 224;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
-      width: collapsed ? 56 : 220,
-      child: ClipRect(
-        child: AppleGlassSurface(
-          borderRadius: BorderRadius.zero,
-          blurSigma: 24,
-          border: Border(
-            right: BorderSide(color: StudioColors.glassBorder, width: 0.8),
-          ),
-          child: collapsed
-              ? OverflowBox(
-                  minWidth: 56,
-                  maxWidth: 56,
-                  alignment: Alignment.centerLeft,
-                  child: _buildRail(context),
-                )
-              : OverflowBox(
-                  minWidth: 220,
-                  maxWidth: 220,
-                  alignment: Alignment.centerLeft,
-                  child: _buildFull(context),
-                ),
-        ),
+      width: panelWidth + 10,
+      padding: const EdgeInsets.fromLTRB(10, 10, 0, 10),
+      child: AppleGlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        blurSigma: 26,
+        border: Border.all(color: StudioColors.glassBorder, width: 0.9),
+        child: collapsed
+            ? OverflowBox(
+                minWidth: 64,
+                maxWidth: 64,
+                alignment: Alignment.centerLeft,
+                child: _buildRail(context),
+              )
+            : OverflowBox(
+                minWidth: 224,
+                maxWidth: 224,
+                alignment: Alignment.centerLeft,
+                child: _buildFull(context),
+              ),
       ),
     );
   }
@@ -90,9 +93,10 @@ class VimpoSidebar extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        SizedBox(height: _topTrafficLightGap),
         if (onToggleCollapsed != null || messageCenterAction != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
+            padding: const EdgeInsets.fromLTRB(12, 0, 10, 6),
             child: Row(
               children: <Widget>[
                 const Spacer(),
@@ -102,68 +106,70 @@ class VimpoSidebar extends StatelessWidget {
             ),
           )
         else
-          const SizedBox(height: 12),
+          const SizedBox(height: 4),
         // 顶部资料库选择卡片
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+          child: AppleInteractiveSurface(
+            borderRadius: BorderRadius.circular(12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            hoverColor: StudioColors.glassHighlight,
+            border: Border.all(color: StudioColors.glassBorder, width: 0.8),
             onTap: onSwitchLibrary,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: StudioColors.chromeCard,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: StudioColors.primary,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Icon(
-                      Icons.movie_filter_rounded,
-                      size: 16,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          libraryName,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: StudioColors.textPrimary,
-                            letterSpacing: -0.1,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          context.ui('%1 部影片', <Object>[videoCount]),
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: StudioColors.warmTextTertiary,
-                          ),
-                        ),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[
+                        StudioColors.primaryBright,
+                        StudioColors.primary,
                       ],
                     ),
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                  Icon(
-                    Icons.unfold_more_rounded,
-                    size: 16,
-                    color: StudioColors.warmTextTertiary,
+                  child: const Icon(
+                    CupertinoIcons.play_rectangle_fill,
+                    size: 15,
+                    color: Colors.white,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        libraryName,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: StudioColors.textPrimary,
+                          letterSpacing: -0.1,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        context.ui('%1 部影片', <Object>[videoCount]),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: StudioColors.warmTextTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  CupertinoIcons.chevron_up_chevron_down,
+                  size: 13,
+                  color: StudioColors.warmTextTertiary,
+                ),
+              ],
             ),
           ),
         ),
@@ -178,7 +184,9 @@ class VimpoSidebar extends StatelessWidget {
               _buildSectionHeader(context.ui('影片')),
               _buildNavItem(
                 section: VimpoNavSection.allVideos,
-                icon: Icons.movie_outlined,
+                icon: currentSection == VimpoNavSection.allVideos
+                    ? CupertinoIcons.film_fill
+                    : CupertinoIcons.film,
                 label: context.ui('全部影片'),
                 badge: '$videoCount',
               ),
@@ -186,8 +194,8 @@ class VimpoSidebar extends StatelessWidget {
               _buildNavItem(
                 section: VimpoNavSection.nowPlaying,
                 icon: hasActiveMedia
-                    ? Icons.play_circle_filled_rounded
-                    : Icons.play_circle_outline_rounded,
+                    ? CupertinoIcons.play_circle_fill
+                    : CupertinoIcons.play_circle,
                 label: context.ui('当前播放'),
                 badge: !hasActiveMedia
                     ? context.ui('待命')
@@ -201,12 +209,16 @@ class VimpoSidebar extends StatelessWidget {
               _buildSectionHeader(context.ui('来源')),
               _buildNavItem(
                 section: VimpoNavSection.localImport,
-                icon: Icons.move_to_inbox_outlined,
+                icon: currentSection == VimpoNavSection.localImport
+                    ? CupertinoIcons.tray_arrow_down_fill
+                    : CupertinoIcons.tray_arrow_down,
                 label: context.ui('本地导入'),
               ),
               _buildNavItem(
                 section: VimpoNavSection.downloads,
-                icon: Icons.cloud_download_outlined,
+                icon: currentSection == VimpoNavSection.downloads
+                    ? CupertinoIcons.cloud_download_fill
+                    : CupertinoIcons.cloud_download,
                 label: context.ui('下载'),
               ),
 
@@ -215,7 +227,9 @@ class VimpoSidebar extends StatelessWidget {
               _buildSectionHeader(context.ui('设置')),
               _buildNavItem(
                 section: VimpoNavSection.settings,
-                icon: Icons.settings_outlined,
+                icon: currentSection == VimpoNavSection.settings
+                    ? CupertinoIcons.gear_alt_fill
+                    : CupertinoIcons.gear_alt,
                 label: context.ui('设置'),
               ),
             ],
@@ -274,29 +288,36 @@ class VimpoSidebar extends StatelessWidget {
     );
   }
 
-  /// 收纳态导轨：只留图标 + 悬浮提示，宽度 56，设置等入口依旧可达。
+  /// 收纳态导轨：只留圆润图标 + 悬浮提示，顶部避开 macOS 红绿灯。
   Widget _buildRail(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
-        const SizedBox(height: 8),
+        SizedBox(height: _topTrafficLightGap),
         _buildToggleButton(context),
         const SizedBox(height: 8),
         Tooltip(
           message: libraryName,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+          child: AppleInteractiveSurface(
+            borderRadius: BorderRadius.circular(11),
             onTap: onSwitchLibrary,
             child: Container(
-              width: 32,
-              height: 32,
+              width: 34,
+              height: 34,
               decoration: BoxDecoration(
-                color: StudioColors.primary,
-                borderRadius: BorderRadius.circular(8),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: <Color>[
+                    StudioColors.primaryBright,
+                    StudioColors.primary,
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(11),
               ),
               child: const Icon(
-                Icons.movie_filter_rounded,
-                size: 17,
+                CupertinoIcons.play_rectangle_fill,
+                size: 16,
                 color: Colors.white,
               ),
             ),
@@ -309,31 +330,39 @@ class VimpoSidebar extends StatelessWidget {
             children: <Widget>[
               _buildRailItem(
                 section: VimpoNavSection.allVideos,
-                icon: Icons.movie_outlined,
+                icon: currentSection == VimpoNavSection.allVideos
+                    ? CupertinoIcons.film_fill
+                    : CupertinoIcons.film,
                 label: context.ui('全部影片'),
               ),
               _buildRailItem(
                 section: VimpoNavSection.nowPlaying,
                 icon: hasActiveMedia
-                    ? Icons.play_circle_filled_rounded
-                    : Icons.play_circle_outline_rounded,
+                    ? CupertinoIcons.play_circle_fill
+                    : CupertinoIcons.play_circle,
                 label: context.ui('当前播放'),
               ),
               _buildRailDivider(),
               _buildRailItem(
                 section: VimpoNavSection.localImport,
-                icon: Icons.move_to_inbox_outlined,
+                icon: currentSection == VimpoNavSection.localImport
+                    ? CupertinoIcons.tray_arrow_down_fill
+                    : CupertinoIcons.tray_arrow_down,
                 label: context.ui('本地导入'),
               ),
               _buildRailItem(
                 section: VimpoNavSection.downloads,
-                icon: Icons.cloud_download_outlined,
+                icon: currentSection == VimpoNavSection.downloads
+                    ? CupertinoIcons.cloud_download_fill
+                    : CupertinoIcons.cloud_download,
                 label: context.ui('下载'),
               ),
               _buildRailDivider(),
               _buildRailItem(
                 section: VimpoNavSection.settings,
-                icon: Icons.settings_outlined,
+                icon: currentSection == VimpoNavSection.settings
+                    ? CupertinoIcons.gear_alt_fill
+                    : CupertinoIcons.gear_alt,
                 label: context.ui('设置'),
               ),
             ],
@@ -387,15 +416,20 @@ class VimpoSidebar extends StatelessWidget {
         child: Tooltip(
           message: label,
           child: AppleInteractiveSurface(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(12),
             selected: isActive,
+            selectedColor: StudioColors.primary.withValues(alpha: 0.16),
+            selectedBorder: Border.all(
+              color: StudioColors.primary.withValues(alpha: 0.28),
+              width: 0.8,
+            ),
             onTap: () => onSectionChanged(section),
             child: SizedBox(
-              width: 38,
-              height: 34,
+              width: 40,
+              height: 38,
               child: Icon(
                 icon,
-                size: 16,
+                size: 17,
                 color: isActive
                     ? StudioColors.primaryBright
                     : StudioColors.warmTextTertiary,
@@ -415,12 +449,12 @@ class VimpoSidebar extends StatelessWidget {
       tooltip: collapsed ? context.ui('展开边栏') : context.ui('收起边栏'),
       onPressed: toggle,
       icon: Icon(
-        collapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
+        CupertinoIcons.sidebar_left,
         size: 16,
-        color: StudioColors.warmTextTertiary,
+        color: collapsed ? StudioColors.primary : StudioColors.warmTextTertiary,
       ),
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
       visualDensity: VisualDensity.compact,
     );
   }
@@ -449,11 +483,16 @@ class VimpoSidebar extends StatelessWidget {
     final bool isActive = currentSection == section;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: AppleInteractiveSurface(
-        borderRadius: BorderRadius.circular(7),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6.5),
+        borderRadius: BorderRadius.circular(11),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
         selected: isActive,
+        selectedColor: StudioColors.primary.withValues(alpha: 0.16),
+        selectedBorder: Border.all(
+          color: StudioColors.primary.withValues(alpha: 0.28),
+          width: 0.8,
+        ),
         onTap: () => onSectionChanged(section),
         child: Row(
           children: <Widget>[

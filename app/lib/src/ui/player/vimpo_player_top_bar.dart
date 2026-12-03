@@ -1,6 +1,7 @@
 /// 播放器顶部 Apple Glass 工具栏：返回、标题、模式胶囊与功能入口。
 library;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -64,14 +65,13 @@ class VimpoPlayerTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AppleGlassSurface(
-      borderRadius: BorderRadius.zero,
+      margin: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+      borderRadius: BorderRadius.circular(16),
       blurSigma: 22,
-      border: Border(
-        bottom: BorderSide(color: StudioColors.glassBorder, width: 0.8),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      border: Border.all(color: StudioColors.glassBorder, width: 0.8),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: SizedBox(
-        height: 48,
+        height: 46,
         child: Row(
           children: <Widget>[
             if (onBack != null)
@@ -79,8 +79,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                 key: const Key('playerBackButton'),
                 tooltip: '返回影视库',
                 icon: Icon(
-                  Icons.arrow_back_ios_new_rounded,
-                  size: 14,
+                  CupertinoIcons.back,
+                  size: 16,
                   color: StudioColors.warmTextTertiary,
                 ),
                 onPressed: onBack,
@@ -135,8 +135,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                       key: const Key('videoOpenStream'),
                       tooltip: '打开网络地址',
                       icon: Icon(
-                        Icons.wifi_tethering,
-                        size: 18,
+                        CupertinoIcons.wifi,
+                        size: 17,
                         color: StudioColors.warmTextTertiary,
                       ),
                       onPressed: onOpenNetworkStream,
@@ -146,8 +146,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                       key: const Key('playerOpenEditor'),
                       tooltip: '多轨剪辑',
                       icon: Icon(
-                        Icons.content_cut_rounded,
-                        size: 18,
+                        CupertinoIcons.scissors,
+                        size: 17,
                         color: StudioColors.warmTextTertiary,
                       ),
                       onPressed: onOpenMultiTrackEditor,
@@ -157,8 +157,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                       key: const Key('playerExportButton'),
                       tooltip: '导出字幕',
                       icon: Icon(
-                        Icons.download_rounded,
-                        size: 18,
+                        CupertinoIcons.arrow_down_circle,
+                        size: 17,
                         color: StudioColors.warmTextTertiary,
                       ),
                       onPressed: onExport,
@@ -167,8 +167,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                     IconButton(
                       tooltip: '设置',
                       icon: Icon(
-                        Icons.settings_outlined,
-                        size: 18,
+                        CupertinoIcons.gear_alt,
+                        size: 17,
                         color: StudioColors.warmTextTertiary,
                       ),
                       onPressed: onSettings,
@@ -177,8 +177,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                     key: const Key('playerMoreMenu'),
                     tooltip: '更多操作',
                     icon: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 18,
+                      CupertinoIcons.ellipsis_circle,
+                      size: 17,
                       color: StudioColors.warmTextTertiary,
                     ),
                     onSelected: (VoidCallback action) => action(),
@@ -232,10 +232,8 @@ class VimpoPlayerTopBar extends StatelessWidget {
                   IconButton(
                     tooltip: sidebarOpen ? '收起侧栏' : '展开侧栏',
                     icon: Icon(
-                      sidebarOpen
-                          ? Icons.view_sidebar_rounded
-                          : Icons.view_sidebar_outlined,
-                      size: 18,
+                      CupertinoIcons.sidebar_right,
+                      size: 17,
                       color: sidebarOpen
                           ? StudioColors.primary
                           : StudioColors.warmTextTertiary,
