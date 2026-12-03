@@ -5,6 +5,7 @@ import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
+import 'package:vsasr_app/src/ui/player/player_session_controller.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/editor/timeline_editor_controller.dart';
 import 'package:vsasr_app/src/editor/timeline_exporter.dart';
@@ -572,5 +573,103 @@ void main() {
     expect(captured.last.hasSecondaryOverride, isFalse);
 
     controller.dispose();
+  });
+
+  testWidgets('VimpoPlayerView 支持通过 PlayerSessionController 单参数驱动',
+      (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/session_test.mp4');
+
+    final PlayerSessionController session = PlayerSessionController(
+      playback: controller,
+      videoTitle: '会话驱动测试片',
+      result: const TranscriptionResult(
+        language: 'en',
+        duration: 120.0,
+        segments: <Segment>[
+          Segment(text: 'Hello session', start: 0.0, end: 2.0, index: 0),
+        ],
+      ),
+    );
+    addTearDown(session.dispose);
+
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(session: session)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('会话驱动测试片'), findsOneWidget);
+    expect(find.text('Hello session'), findsOneWidget);
+  });
+
+  testWidgets('无字幕且提供识别回调时，舞台底部展示可关闭的边播边生成字幕提示',
+      (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+    await controller.open('/tmp/empty_sub.mp4');
+
+    bool transcribeCalled = false;
+    final PlayerSessionController session = PlayerSessionController(
+      playback: controller,
+      videoTitle: '无字幕测试片',
+      onTranscribe: () => transcribeCalled = true,
+    );
+    addTearDown(session.dispose);
+
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(session: session)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('stageGenerateSubtitles')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('stageGenerateSubtitles')));
+    expect(transcribeCalled, isTrue);
+
+    await tester.tap(find.byTooltip('关闭提示'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stageGenerateSubtitles')), findsNothing);
+  });
+
+  testWidgets('无媒体加载时展示 Apple Glass 开播引导卡片并响应快捷操作',
+      (WidgetTester tester) async {
+    final _FakeVimpoVideoBackend backend = _FakeVimpoVideoBackend();
+    final VideoPlaybackController controller =
+        VideoPlaybackController(backend: backend);
+
+    bool openLocalCalled = false;
+    bool backCalled = false;
+    final PlayerSessionController session = PlayerSessionController(
+      playback: controller,
+      onOpenLocalFile: () => openLocalCalled = true,
+      onBack: () => backCalled = true,
+    );
+    addTearDown(session.dispose);
+
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(session: session)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('准备播放'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('playerQuickOpenLocal')));
+    expect(openLocalCalled, isTrue);
+
+    await tester.tap(find.byKey(const Key('playerQuickOpenLibrary')));
+    expect(backCalled, isTrue);
   });
 }

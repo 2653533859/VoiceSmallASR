@@ -4,7 +4,7 @@ import 'package:vsasr_app/src/ui/navigation/vimpo_sidebar.dart';
 
 void main() {
   testWidgets('VimpoSidebar 渲染分类、徽标与选中高亮', (WidgetTester tester) async {
-    VimpoNavSection current = VimpoNavSection.generalSettings;
+    VimpoNavSection current = VimpoNavSection.settings;
     bool libraryClicked = false;
     bool feedbackClicked = false;
 
@@ -34,10 +34,7 @@ void main() {
     expect(find.text('全部影片'), findsOneWidget);
     expect(find.text('36'), findsOneWidget);
     expect(find.text('本地导入'), findsOneWidget);
-    expect(find.text('通用'), findsOneWidget);
-    expect(find.text('语音识别'), findsOneWidget);
-    expect(find.text('AI 服务'), findsOneWidget);
-    expect(find.text('翻译'), findsOneWidget);
+    expect(find.text('设置'), findsAtLeastNWidgets(1));
     expect(find.text('反馈问题与建议'), findsOneWidget);
 
     // 点击切换分类
@@ -77,25 +74,21 @@ void main() {
 
     // 文字条目一律隐藏。
     expect(find.text('全部影片'), findsNothing);
-    expect(find.text('通用'), findsNothing);
-    expect(find.text('语音识别'), findsNothing);
+    expect(find.text('设置'), findsNothing);
     expect(find.text('反馈问题与建议'), findsNothing);
 
-    // 但每个入口都还在（悬浮提示可辨），设置分组一个不少。
+    // 但每个入口都还在（悬浮提示可辨），设置入口可达。
     expect(find.byTooltip('全部影片'), findsOneWidget);
     expect(find.byTooltip('本地导入'), findsOneWidget);
     expect(find.byTooltip('下载'), findsOneWidget);
-    expect(find.byTooltip('通用'), findsOneWidget);
-    expect(find.byTooltip('语音识别'), findsOneWidget);
-    expect(find.byTooltip('AI 服务'), findsOneWidget);
-    expect(find.byTooltip('翻译'), findsOneWidget);
+    expect(find.byTooltip('设置'), findsOneWidget);
     expect(find.byTooltip('反馈问题与建议'), findsOneWidget);
     expect(find.byTooltip('展开边栏'), findsOneWidget);
 
     // 点导轨条目仍能切换分区。
-    await tester.tap(find.byTooltip('通用'));
+    await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    expect(current, VimpoNavSection.generalSettings);
+    expect(current, VimpoNavSection.settings);
 
     // 点展开按钮触发回调。
     await tester.tap(find.byTooltip('展开边栏'));

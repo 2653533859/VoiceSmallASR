@@ -143,14 +143,23 @@ void main() {
     await tester.pump();
     await tester.pump();
 
+    final Finder sidebarSettingsText = find.descendant(
+      of: find.byType(VimpoSidebar),
+      matching: find.text('设置'),
+    );
+    final Finder sidebarSettingsTooltip = find.descendant(
+      of: find.byType(VimpoSidebar),
+      matching: find.byTooltip('设置'),
+    );
+
     // 侧栏没有消失，只是收成图标导轨：文字条目隐藏、入口带悬浮提示仍在。
     expect(find.byType(VimpoSidebar), findsOneWidget);
-    expect(find.text('通用'), findsNothing);
-    expect(find.byTooltip('通用'), findsOneWidget);
+    expect(sidebarSettingsText, findsNothing);
+    expect(sidebarSettingsTooltip, findsOneWidget);
     expect(find.byTooltip('展开边栏'), findsOneWidget);
 
-    // 设置入口仍然可达：点导轨上的「通用」直接进入设置页。
-    await tester.tap(find.byTooltip('通用'));
+    // 设置入口仍然可达：点导轨上的「设置」直接进入设置中心。
+    await tester.tap(sidebarSettingsTooltip);
     await tester.pumpAndSettle();
     expect(find.byType(VimpoGeneralSettingsView), findsOneWidget);
 
@@ -158,8 +167,7 @@ void main() {
     tester.view.physicalSize = const Size(1000, 800);
     await tester.pump();
     await tester.pump();
-    expect(find.text('通用'), findsOneWidget);
-    expect(find.text('语音识别'), findsOneWidget);
+    expect(sidebarSettingsText, findsAtLeastNWidgets(1));
     expect(find.byTooltip('收起边栏'), findsOneWidget);
   });
 
@@ -182,20 +190,29 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('通用'), findsOneWidget);
+    final Finder sidebarSettingsText = find.descendant(
+      of: find.byType(VimpoSidebar),
+      matching: find.text('设置'),
+    );
+    final Finder sidebarSettingsTooltip = find.descendant(
+      of: find.byType(VimpoSidebar),
+      matching: find.byTooltip('设置'),
+    );
+
+    expect(sidebarSettingsText, findsAtLeastNWidgets(1));
     expect(find.byTooltip('收起边栏'), findsOneWidget);
 
     // 手动收起：变成图标导轨，入口还在。
     await tester.tap(find.byTooltip('收起边栏'));
     await tester.pump();
-    expect(find.text('通用'), findsNothing);
-    expect(find.byTooltip('通用'), findsOneWidget);
+    expect(sidebarSettingsText, findsNothing);
+    expect(sidebarSettingsTooltip, findsOneWidget);
     expect(find.byTooltip('展开边栏'), findsOneWidget);
 
     // 再展开：恢复完整侧栏。
     await tester.tap(find.byTooltip('展开边栏'));
     await tester.pump();
-    expect(find.text('通用'), findsOneWidget);
+    expect(sidebarSettingsText, findsAtLeastNWidgets(1));
     expect(find.byTooltip('收起边栏'), findsOneWidget);
   });
 }

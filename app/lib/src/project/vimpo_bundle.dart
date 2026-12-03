@@ -8,6 +8,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
@@ -199,9 +200,18 @@ Future<VsasrProject> loadVimpoBundle(Directory bundleDir) async {
   }
 
   final String primaryLang = originalTrack?.languageCode ?? 'auto';
+  // item.json 的 duration 来自容器探测，实测普遍比原版 Vimpo（Whisper）字幕的末条
+  // 短 0.1～0.9 秒。照抄会让载入的项目自带「第 N 条字幕超出音频时长」，自动保存
+  // 直接失败、用户以为字幕坏了。字幕时间轴不会真的长过媒体，探测值偏短只是容器
+  // 舍入，因此取两者较大值，保证载入结果自洽。
+  final double lastSegmentEnd = originalSegments.isEmpty
+      ? 0.0
+      : originalSegments
+            .map((Segment segment) => segment.end)
+            .reduce(math.max);
   final TranscriptionResult result = TranscriptionResult(
     language: primaryLang,
-    duration: metadata.duration,
+    duration: math.max(metadata.duration, lastSegmentEnd),
     segments: originalSegments,
   );
 
@@ -210,6 +220,20 @@ Future<VsasrProject> loadVimpoBundle(Directory bundleDir) async {
     config: AsrConfig(language: primaryLang),
     result: result,
   );
+}
+
+String _sanitizeSegment(String raw, {required String fallback}) {
+  final String cleaned = raw
+      .trim()
+      .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_')
+      .replaceAll('..', '_');
+  return cleaned.isEmpty ? fallback : cleaned;
+}
+
+Future<void> _writeTextAtomically(File target, String content) async {
+  final File temp = File('${target.path}.tmp');
+  await temp.writeAsString(content, flush: true);
+  await temp.rename(target.path);
 }
 
 /// 将当前的识别、翻译与媒体结果导出为 Vimpo 规范的 .vimpo 目录工程包。
@@ -221,16 +245,30 @@ Future<Directory> exportVimpoBundle({
   String? translationProvider = 'custom',
   String? translationModel = 'gemini-3.5-flash-lite',
 }) async {
-  final String dirName = bundleName.endsWith('.vimpo') ? bundleName : '$bundleName.vimpo';
+  final String safeBase = _sanitizeSegment(
+    bundleName.endsWith('.vimpo')
+        ? bundleName.substring(0, bundleName.length - '.vimpo'.length)
+        : bundleName,
+    fallback: 'project',
+  );
+  final String dirName = '$safeBase.vimpo';
   final Directory bundleDir = Directory(p.join(targetParentDir.path, dirName));
   if (!await bundleDir.exists()) {
     await bundleDir.create(recursive: true);
   }
 
   final String nowIso = DateTime.now().toUtc().toIso8601String();
-  final String origLang = project.result.language.isEmpty ? 'ja' : project.result.language;
+  // 语言未知时写 'auto'（与库内原文字幕的命名口径一致），不要兜底成日语：
+  // 那会把未标注语言的识别结果一律标成日语，用户会以为英文被识别成了日语。
+  final String origLang = _sanitizeSegment(
+    project.result.language,
+    fallback: 'auto',
+  );
   final String origFileName = 'video.$origLang.srt';
-  final String targetLangCode = targetLanguage ?? 'zh-Hans';
+  final String targetLangCode = _sanitizeSegment(
+    targetLanguage ?? 'zh-Hans',
+    fallback: 'zh-Hans',
+  );
   final String transFileName = 'video.$targetLangCode.srt';
 
   final List<VimpoSubtitleMetadata> subtitleTracks = <VimpoSubtitleMetadata>[];
@@ -238,7 +276,7 @@ Future<Directory> exportVimpoBundle({
   // 1. 写出原文字幕
   final String origSrt = renderSubtitles(project.result, 'srt', bilingual: false);
   final File origFile = File(p.join(bundleDir.path, origFileName));
-  await origFile.writeAsString(origSrt);
+  await _writeTextAtomically(origFile, origSrt);
   subtitleTracks.add(
     VimpoSubtitleMetadata(
       fileName: origFileName,
@@ -267,7 +305,7 @@ Future<Directory> exportVimpoBundle({
     final TranscriptionResult transResult = project.result.copyWith(segments: transOnlySegments);
     final String transSrt = renderSubtitles(transResult, 'srt', bilingual: false);
     final File transFile = File(p.join(bundleDir.path, transFileName));
-    await transFile.writeAsString(transSrt);
+    await _writeTextAtomically(transFile, transSrt);
 
     subtitleTracks.add(
       VimpoSubtitleMetadata(
@@ -297,7 +335,10 @@ Future<Directory> exportVimpoBundle({
     subtitles: subtitleTracks,
   );
   final File itemJsonFile = File(p.join(bundleDir.path, 'item.json'));
-  await itemJsonFile.writeAsString(const JsonEncoder.withIndent('  ').convert(itemMeta.toJson()));
+  await _writeTextAtomically(
+    itemJsonFile,
+    const JsonEncoder.withIndent('  ').convert(itemMeta.toJson()),
+  );
 
   // 4. 写出 library.json 保证能被当成独立 Library 打开
   final File libraryJsonFile = File(p.join(bundleDir.path, 'library.json'));
@@ -306,7 +347,10 @@ Future<Directory> exportVimpoBundle({
     'format': 1,
     'id': 'LIB-${DateTime.now().millisecondsSinceEpoch.toRadixString(16).toUpperCase()}',
   };
-  await libraryJsonFile.writeAsString(const JsonEncoder.withIndent('  ').convert(libMeta));
+  await _writeTextAtomically(
+    libraryJsonFile,
+    const JsonEncoder.withIndent('  ').convert(libMeta),
+  );
 
   return bundleDir;
 }

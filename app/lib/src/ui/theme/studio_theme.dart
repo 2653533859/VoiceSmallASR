@@ -174,6 +174,13 @@ abstract final class StudioColors {
   static Color warmTextFaint = _darkWarmTextFaint;
   static Color warmTextPlaceholder = _darkWarmTextPlaceholder;
 
+  // Apple Glass 毛玻璃层次色（随明暗切换）
+  static Color glassSurface = const Color(0xB81E1C1A);
+  static Color glassElevated = const Color(0xD6262320);
+  static Color glassHighlight = const Color(0x14FFFFFF);
+  static Color glassBorder = const Color(0x1FFFFFFF);
+  static Color glassSidebar = const Color(0xCC161412);
+
   /// 按当前明暗与强调色整体刷新语义色。必须在构造 MaterialApp 之前调用，
   /// 否则命令式取值（[StudioColors] 的公开字段）会落后于 Material 主题一帧。
   ///
@@ -249,6 +256,17 @@ abstract final class StudioColors {
     warmTextFaint = isDark ? _darkWarmTextFaint : _lightWarmTextFaint;
     warmTextPlaceholder =
         isDark ? _darkWarmTextPlaceholder : _lightWarmTextPlaceholder;
+
+    glassSurface =
+        isDark ? const Color(0xB81E1C1A) : const Color(0xC8FFFFFF);
+    glassElevated =
+        isDark ? const Color(0xD6262320) : const Color(0xEBFFFFFF);
+    glassHighlight =
+        isDark ? const Color(0x14FFFFFF) : const Color(0x70FFFFFF);
+    glassBorder =
+        isDark ? const Color(0x1FFFFFFF) : const Color(0x16000000);
+    glassSidebar =
+        isDark ? const Color(0xCC161412) : const Color(0xD4F3F0EB);
   }
 }
 

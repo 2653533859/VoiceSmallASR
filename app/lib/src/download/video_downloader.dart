@@ -174,6 +174,7 @@ class YtDlpDownloader implements VideoDownloader {
       if (options.cookiesSource == CookiesSource.file &&
           options.cookiesFile != null)
         ...<String>['--cookies', options.cookiesFile!],
+      '--',
       url,
     ];
   }
@@ -190,12 +191,19 @@ class YtDlpDownloader implements VideoDownloader {
     void Function(DownloadProgressState state)? onProgress,
     bool Function()? isCancelled,
   }) async {
-    if (url.trim().isEmpty) {
+    final String trimmedUrl = url.trim();
+    if (trimmedUrl.isEmpty) {
       throw const DownloadException('链接不能为空');
+    }
+    final Uri? parsedUri = Uri.tryParse(trimmedUrl);
+    if (parsedUri == null ||
+        (parsedUri.scheme != 'http' && parsedUri.scheme != 'https') ||
+        parsedUri.host.isEmpty) {
+      throw const DownloadException('仅支持 http/https 视频链接');
     }
     final String template = outputTemplate(outputDirectory);
     final List<String> arguments = buildArguments(
-      url: url.trim(),
+      url: trimmedUrl,
       options: options,
       outputTemplate: template,
     );

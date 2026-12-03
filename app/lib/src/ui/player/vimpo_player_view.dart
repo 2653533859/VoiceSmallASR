@@ -23,22 +23,28 @@ import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/ui/player/audio_waveform.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/video/audio_peaks.dart';
-import 'package:vsasr_app/src/video/media_source.dart';
 import 'package:vsasr_app/src/video/remote_refill.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
 import 'package:vsasr_app/src/editor/timeline_editor_controller.dart';
 import 'package:vsasr_app/src/ui/editor/editor_page.dart';
+import 'package:vsasr_app/src/ui/player/player_session_controller.dart';
+import 'package:vsasr_app/src/ui/player/vimpo_player_dialogs.dart';
+import 'package:vsasr_app/src/ui/player/vimpo_player_top_bar.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/video/watermark.dart';
 
-enum VimpoPlayerMode { cinema, studio }
+export 'package:vsasr_app/src/ui/player/vimpo_player_top_bar.dart'
+    show VimpoPlayerMode;
+
 enum VimpoSidebarTab { transcript, clips, style }
 
 class VimpoPlayerView extends StatefulWidget {
   const VimpoPlayerView({
     super.key,
-    required this.controller,
+    this.session,
+    this.controller,
     this.result,
-    required this.videoTitle,
+    this.videoTitle = '当前影片',
     this.initialMode = VimpoPlayerMode.cinema,
     this.initialSubtitleStyle,
     this.loadSubtitleStyle,
@@ -46,6 +52,7 @@ class VimpoPlayerView extends StatefulWidget {
     this.sourceLanguage = '日本語',
     this.targetLanguage = '简体中文',
     this.onBack,
+    this.onOpenLocalFile,
     this.onTimingChanged,
     this.onTranslate,
     this.onExport,
@@ -79,9 +86,11 @@ class VimpoPlayerView extends StatefulWidget {
     this.watermarkFontFile = '',
     this.onOpenNetworkStream,
     this.shouldFullscreenOnOpen,
-  });
+  }) : assert(session != null || controller != null,
+            'Either session or controller must be provided');
 
-  final VideoPlaybackController controller;
+  final PlayerSessionController? session;
+  final VideoPlaybackController? controller;
   final TranscriptionResult? result;
   final String videoTitle;
   final VimpoPlayerMode initialMode;
@@ -99,6 +108,7 @@ class VimpoPlayerView extends StatefulWidget {
   final String sourceLanguage;
   final String targetLanguage;
   final VoidCallback? onBack;
+  final VoidCallback? onOpenLocalFile;
   final void Function(int index, double start, double end)? onTimingChanged;
   final VoidCallback? onTranslate;
   final VoidCallback? onExport;
@@ -168,6 +178,83 @@ class VimpoPlayerView extends StatefulWidget {
 
 class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   late VimpoPlayerMode _mode = widget.initialMode;
+
+  VideoPlaybackController get _controller =>
+      widget.session?.playback ?? widget.controller!;
+  String get _videoTitle => widget.session?.videoTitle ?? widget.videoTitle;
+  TranscriptionResult? get _result => widget.session?.result ?? widget.result;
+  bool get _isTranscribing =>
+      widget.session?.isTranscribing ?? widget.isTranscribing;
+  double? get _progress => widget.session?.progress ?? widget.progress;
+  String get _statusText => widget.session?.statusText ?? widget.statusText;
+  String get _sourceLanguage =>
+      widget.session?.sourceLanguage ?? widget.sourceLanguage;
+  String get _targetLanguage =>
+      widget.session?.targetLanguage ?? widget.targetLanguage;
+  String? get _itemDirectory =>
+      widget.session?.itemDirectory ?? widget.itemDirectory;
+  List<LibraryClip> get _clips => widget.session?.clips ?? widget.clips;
+  RemoteSourceRef? get _sessionRemoteSource =>
+      widget.session?.remoteSource ?? widget.remoteSource;
+  String? get _ytDlpPath => widget.session?.ytDlpPath ?? widget.ytDlpPath;
+  DirectUrlResolver? get _directUrlResolver =>
+      widget.session?.directUrlResolver ?? widget.directUrlResolver;
+  Future<AudioPeaks> Function(String path)? get _audioPeaksLoader =>
+      widget.session?.audioPeaksLoader ?? widget.audioPeaksLoader;
+  TimelineEditorController? get _editor =>
+      widget.session?.editor ?? widget.editor;
+  WatermarkSettings get _watermark =>
+      widget.session?.watermark ?? widget.watermark;
+  String get _watermarkFontFile =>
+      widget.session?.watermarkFontFile ?? widget.watermarkFontFile;
+  bool get _historyAvailable =>
+      widget.session?.historyAvailable ?? widget.historyAvailable;
+  List<String> get _recentProjects =>
+      widget.session?.recentProjects ?? widget.recentProjects;
+  VoidCallback? get _onBack => widget.session?.onBack ?? widget.onBack;
+  VoidCallback? get _onOpenLocalFile =>
+      widget.session?.onOpenLocalFile ?? widget.onOpenLocalFile;
+  void Function(int index, double start, double end)? get _onTimingChanged =>
+      widget.session?.onTimingChanged ?? widget.onTimingChanged;
+  VoidCallback? get _onTranscribe =>
+      widget.session?.onTranscribe ?? widget.onTranscribe;
+  VoidCallback? get _onTranslate =>
+      widget.session?.onTranslate ?? widget.onTranslate;
+  VoidCallback? get _onExport => widget.session?.onExport ?? widget.onExport;
+  VoidCallback? get _onSaveProject =>
+      widget.session?.onSaveProject ?? widget.onSaveProject;
+  VoidCallback? get _onDiagnostics =>
+      widget.session?.onDiagnostics ?? widget.onDiagnostics;
+  VoidCallback? get _onHistory => widget.session?.onHistory ?? widget.onHistory;
+  ValueChanged<String>? get _onOpenRecentProject =>
+      widget.session?.onOpenRecentProject ?? widget.onOpenRecentProject;
+  VoidCallback? get _onSettings =>
+      widget.session?.onSettings ?? widget.onSettings;
+  ValueChanged<LibraryClip>? get _onSaveClip =>
+      widget.session?.onSaveClip ?? widget.onSaveClip;
+  Future<HighlightSuggestions> Function(TranscriptionResult, Duration)?
+  get _onSuggestHighlights =>
+      widget.session?.onSuggestHighlights ?? widget.onSuggestHighlights;
+  void Function(int index)? get _onRetranslateSegment =>
+      widget.session?.onRetranslateSegment ?? widget.onRetranslateSegment;
+  VoidCallback? get _onImportSubtitle =>
+      widget.session?.onImportSubtitle ?? widget.onImportSubtitle;
+  VoidCallback? get _onEncodeHardSubtitles =>
+      widget.session?.onEncodeHardSubtitles ?? widget.onEncodeHardSubtitles;
+  ValueChanged<RemoteSourceRef>? get _onRemoteSourceChanged =>
+      widget.session?.onRemoteSourceChanged ?? widget.onRemoteSourceChanged;
+  Future<String?> Function()? get _pickEditorSourceFile =>
+      widget.session?.pickEditorSourceFile ?? widget.pickEditorSourceFile;
+  Future<String?> Function(String suggestedName)? get _pickEditorExportPath =>
+      widget.session?.pickEditorExportPath ?? widget.pickEditorExportPath;
+  ValueChanged<String>? get _onOpenNetworkStream =>
+      widget.session?.onOpenNetworkStream ?? widget.onOpenNetworkStream;
+  Future<bool> Function(String mediaPath)? get _shouldFullscreenOnOpen =>
+      widget.session?.shouldFullscreenOnOpen ?? widget.shouldFullscreenOnOpen;
+  Future<SubtitleStyle> Function()? get _loadSubtitleStyle =>
+      widget.session?.loadSubtitleStyle ?? widget.loadSubtitleStyle;
+  ValueChanged<SubtitleStyle>? get _onSubtitleStyleChanged =>
+      widget.session?.onSubtitleStyleChanged ?? widget.onSubtitleStyleChanged;
   bool _sidebarOpen = true;
 
   /// 当前字幕叠加样式；初值来自参数，随后被持久化样式覆盖。
@@ -230,19 +317,27 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// 当前媒体的网页来源。解析出的新直链也会更新到这份副本上。
   RemoteSourceRef? _remoteSource;
+  RemoteSourceRef? _lastSessionRemoteSource;
+  TranscriptionResult? _lastSessionResult;
+  String? _lastVideoPath;
   bool _refillingPicture = false;
   String? _refillError;
 
   /// 自动续播的闸门：一段播放里最多自动重解析两次。
   final RefillGuard _refillGuard = RefillGuard();
   StreamSubscription<String>? _playbackErrorSubscription;
+  bool _dismissedCaptionPrompt = false;
 
   @override
   void initState() {
     super.initState();
-    _remoteSource = widget.remoteSource;
-    widget.controller.addListener(_onPlaybackUpdate);
-    _playbackErrorSubscription = widget.controller.playbackErrors.listen(
+    _remoteSource = _sessionRemoteSource;
+    _lastSessionRemoteSource = _sessionRemoteSource;
+    _lastSessionResult = _result;
+    _lastVideoPath = _controller.filePath;
+    widget.session?.addListener(_onSessionUpdate);
+    _controller.addListener(_onPlaybackUpdate);
+    _playbackErrorSubscription = _controller.playbackErrors.listen(
       _onPlaybackError,
     );
     _clipMarker.addListener(_onMarkerUpdate);
@@ -254,30 +349,57 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _onVideoChanged();
   }
 
-  @override
-  void didUpdateWidget(covariant VimpoPlayerView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // 不能拿 oldWidget.controller.filePath 比：父级复用同一个控制器实例，
-    // 两边读到的是同一个当前值，永远相等。换媒体由 _maybeLoadFrames 按记录的路径判断。
-    if (!identical(oldWidget.controller, widget.controller)) {
-      oldWidget.controller.removeListener(_onPlaybackUpdate);
-      widget.controller.addListener(_onPlaybackUpdate);
-      unawaited(_playbackErrorSubscription?.cancel());
-      _playbackErrorSubscription = widget.controller.playbackErrors.listen(
-        _onPlaybackError,
-      );
-    }
-    if (widget.remoteSource != oldWidget.remoteSource) {
-      _remoteSource = widget.remoteSource;
+  void _syncSessionChanges() {
+    final RemoteSourceRef? nextRemote = _sessionRemoteSource;
+    if (nextRemote != _lastSessionRemoteSource) {
+      _lastSessionRemoteSource = nextRemote;
+      _remoteSource = nextRemote;
       _refillGuard.reset();
-      if (mounted) setState(() => _refillError = null);
+      _refillError = null;
     }
-    if (!identical(widget.result, oldWidget.result)) {
+    final TranscriptionResult? nextResult = _result;
+    if (!identical(nextResult, _lastSessionResult)) {
+      _lastSessionResult = nextResult;
       // 换了稿子（重转写/切媒体），旧的 AI 建议作废。
       _clipSuggestions = null;
       _clipSuggestError = null;
       _clipSuggestLoading = false;
     }
+    final String? nextPath = _controller.filePath;
+    if (nextPath != _lastVideoPath) {
+      _lastVideoPath = nextPath;
+      _dismissedCaptionPrompt = false;
+    }
+  }
+
+  void _onSessionUpdate() {
+    if (!mounted) return;
+    setState(() {
+      _syncSessionChanges();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant VimpoPlayerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.session, widget.session)) {
+      oldWidget.session?.removeListener(_onSessionUpdate);
+      widget.session?.addListener(_onSessionUpdate);
+    }
+    final VideoPlaybackController prevPlayback =
+        oldWidget.session?.playback ?? oldWidget.controller!;
+    final VideoPlaybackController nextPlayback = _controller;
+    // 不能拿 prevPlayback.filePath 比：父级复用同一个控制器实例，
+    // 两边读到的是同一个当前值，永远相等。换媒体由 _maybeLoadFrames 按记录的路径判断。
+    if (!identical(prevPlayback, nextPlayback)) {
+      prevPlayback.removeListener(_onPlaybackUpdate);
+      nextPlayback.addListener(_onPlaybackUpdate);
+      unawaited(_playbackErrorSubscription?.cancel());
+      _playbackErrorSubscription = nextPlayback.playbackErrors.listen(
+        _onPlaybackError,
+      );
+    }
+    _syncSessionChanges();
     _maybeLoadFrames();
     _onVideoChanged();
   }
@@ -287,7 +409,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _peaksGeneration++;
     HardwareKeyboard.instance.removeHandler(_onPlayerKeyEvent);
     _styleSaveDebounce?.cancel();
-    widget.controller.removeListener(_onPlaybackUpdate);
+    widget.session?.removeListener(_onSessionUpdate);
+    _controller.removeListener(_onPlaybackUpdate);
     unawaited(_playbackErrorSubscription?.cancel());
     _clipMarker.removeListener(_onMarkerUpdate);
     _clipMarker.dispose();
@@ -301,7 +424,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// ⌘B / Ctrl+B 与「存为片段」按钮共用：把当前区间存成片段。
   void _saveClipFromMarker() {
-    final ValueChanged<LibraryClip>? save = widget.onSaveClip;
+    final ValueChanged<LibraryClip>? save = _onSaveClip;
     if (save == null) {
       _showMarkerToast('当前播放未关联资料库，片段无法保存');
       return;
@@ -318,7 +441,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// I 键：在当前位置打入点；位置晚于已设的出点时视为重新划区间。
   void _setClipInPoint() {
-    final Duration position = widget.controller.position;
+    final Duration position = _controller.position;
     final Duration? outPoint = _clipMarker.markOut;
     if (outPoint != null && position >= outPoint) {
       _clipMarker.clear();
@@ -330,7 +453,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// O 键：在当前位置打出点；位置早于已设的入点时视为重新划区间。
   void _setClipOutPoint() {
-    final Duration position = widget.controller.position;
+    final Duration position = _controller.position;
     final Duration? inPoint = _clipMarker.markIn;
     if (inPoint != null && position <= inPoint) {
       _clipMarker.clear();
@@ -357,8 +480,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   /// 时长必须等后端报上来：open() 刚返回时 duration 还是 0，按 0 抽出来的帧
   /// 间隔退化成 1 秒、只覆盖片头，而且会被写进缓存反复复用。
   void _maybeLoadFrames() {
-    final String? dir = widget.itemDirectory;
-    final String? video = widget.controller.filePath;
+    final String? dir = _itemDirectory;
+    final String? video = _controller.filePath;
     if (dir == null || video == null) {
       if (_framesRequestedVideo != null) {
         _framesRequestedDirectory = null;
@@ -370,10 +493,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (dir == _framesRequestedDirectory && video == _framesRequestedVideo) return;
     // 媒体换了：先把上一部的缩略图清掉，再等时长就绪。
     _clearFrames();
-    if (widget.controller.duration <= Duration.zero) return;
+    if (_controller.duration <= Duration.zero) return;
     _framesRequestedDirectory = dir;
     _framesRequestedVideo = video;
-    unawaited(_loadFrames(dir, video, widget.controller.duration));
+    unawaited(_loadFrames(dir, video, _controller.duration));
   }
 
   /// 换媒体或抽帧失败时清掉旧帧，不让上一部片子的缩略图留在时间轴上。
@@ -408,8 +531,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (!mounted) return;
     _maybeLoadFrames();
     _onVideoChanged();
-    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
-    final Segment? current = activeSegment(segments, widget.controller.position);
+    final List<Segment> segments = _result?.segments ?? const <Segment>[];
+    final Segment? current = activeSegment(segments, _controller.position);
     if (current != null && current.index != _lastActiveIndex) {
       _lastActiveIndex = current.index;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -435,7 +558,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   /// 挂在控制器监听上而不是各个打开入口：打开媒体有资料库跳转、
   /// 拖入文件等好多条路径，只有控制器是它们的共同终点。
   void _onVideoChanged() {
-    final String? path = widget.controller.filePath;
+    final String? path = _controller.filePath;
     if (path == _peaksPath) return;
     _peaksPath = path;
     _peaksGeneration++;
@@ -447,7 +570,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       _peaksLoading = false;
       _refillError = null;
     });
-    if (path == null || widget.controller.isRemote || !isAudioOnlyFile(path)) {
+    if (path == null || _controller.isRemote || !isAudioOnlyFile(path)) {
       return;
     }
     final AudioPeaks? cached = _peakCache.read(path);
@@ -462,7 +585,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final int generation = ++_peaksGeneration;
     setState(() => _peaksLoading = true);
     final Future<AudioPeaks> Function(String path) loader =
-        widget.audioPeaksLoader ?? loadAudioPeaks;
+        _audioPeaksLoader ?? loadAudioPeaks;
     final AudioPeaks peaks;
     try {
       peaks = await loader(path);
@@ -487,7 +610,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (!mounted) return;
     final RefillNeed? need = refillNeedForPlaybackError(message);
     if (need == null) return;
-    if (!widget.controller.usingPictureOverride) {
+    if (!_controller.usingPictureOverride) {
       // 本地文件报 4xx 之类，重解析直链也救不了，如实说明。
       setState(() => _refillError = message);
       return;
@@ -501,9 +624,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// 可用的直链解析器。没注入替身时按 yt-dlp 路径现造一个。
   DirectUrlResolver? get _resolver {
-    final DirectUrlResolver? injected = widget.directUrlResolver;
+    final DirectUrlResolver? injected = _directUrlResolver;
     if (injected != null) return injected;
-    final String executable = (widget.ytDlpPath ?? '').trim();
+    final String executable = (_ytDlpPath ?? '').trim();
     if (executable.isEmpty) return null;
     return DirectUrlResolver(executable: executable);
   }
@@ -535,18 +658,18 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         withPicture: true,
       );
       if (!mounted) return;
-      final bool ok = await widget.controller.usePictureOverride(
+      final bool ok = await _controller.usePictureOverride(
         resolved.directUrl,
       );
       if (!mounted) return;
       if (!ok) {
         setState(() {
-          _refillError = widget.controller.errorText ?? context.ui('画面打不开');
+          _refillError = _controller.errorText ?? context.ui('画面打不开');
         });
         return;
       }
       _remoteSource = resolved;
-      widget.onRemoteSourceChanged?.call(resolved);
+      _onRemoteSourceChanged?.call(resolved);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _refillError = '$error');
@@ -557,12 +680,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   /// 切回本地文件：只有声音时画面收起来，声音仍是本地音轨。
   Future<void> _useLocalPicture() async {
-    final bool ok = await widget.controller.usePictureOverride(null);
+    final bool ok = await _controller.usePictureOverride(null);
     if (!mounted) return;
     setState(() {
       _refillError = ok
           ? null
-          : (widget.controller.errorText ?? context.ui('切回本地失败'));
+          : (_controller.errorText ?? context.ui('切回本地失败'));
     });
   }
 
@@ -571,7 +694,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final String? pageUrl = await showDialog<String>(
       context: context,
       builder: (BuildContext context) =>
-          _RemoteSourceDialog(initialValue: _remoteSource?.pageUrl ?? ''),
+          RemoteSourceDialog(initialValue: _remoteSource?.pageUrl ?? ''),
     );
     if (pageUrl == null || !mounted) return;
     final RemoteSourceRef next = RemoteSourceRef(pageUrl: pageUrl);
@@ -579,14 +702,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       _remoteSource = next;
       _refillError = null;
     });
-    widget.onRemoteSourceChanged?.call(next);
+    _onRemoteSourceChanged?.call(next);
   }
 
   /// 波形下面那行小字：说明只有声音，以及波形画到哪。
   String _waveformHint() {
     if (_peaksLoading) return context.ui('只有声音 · 正在生成波形…');
     if (_peaks.isEmpty) return context.ui('只有声音，没有画面');
-    final Duration total = widget.controller.duration;
+    final Duration total = _controller.duration;
     if (total > Duration.zero &&
         _peaks.covered < total - const Duration(seconds: 2)) {
       return context.ui('只有声音 · 波形只画了前 %1', <Object>[
@@ -705,10 +828,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   Future<void> _openNetworkStream() async {
     final String? url = await showDialog<String>(
       context: context,
-      builder: (BuildContext context) => const _NetworkStreamDialog(),
+      builder: (BuildContext context) => const NetworkStreamDialog(),
     );
     if (url == null || !mounted) return;
-    widget.onOpenNetworkStream?.call(url);
+    _onOpenNetworkStream?.call(url);
   }
 
   String _formatSeconds(double seconds) {
@@ -730,15 +853,15 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   void _toggleSpeed() {
-    final double cur = widget.controller.rate;
+    final double cur = _controller.rate;
     final double next = cur >= 2.0 ? 1.0 : (cur == 1.0 ? 1.25 : (cur == 1.25 ? 1.5 : 2.0));
-    unawaited(widget.controller.setRate(next));
+    unawaited(_controller.setRate(next));
   }
 
   /// 按档位表步进播放速度（键盘 < / >，对标 Vimpo）；已在两端时不再变。
   void _adjustSpeed(int direction) {
     const List<double> steps = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-    final double current = widget.controller.rate;
+    final double current = _controller.rate;
     int index = 0;
     for (int i = 1; i < steps.length; i++) {
       if ((steps[i] - current).abs() < (steps[index] - current).abs()) {
@@ -747,12 +870,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
     final int next = index + direction;
     if (next < 0 || next >= steps.length) return;
-    unawaited(widget.controller.setRate(steps[next]));
+    unawaited(_controller.setRate(steps[next]));
   }
 
   /// 读取持久化的字幕样式并覆盖初值；读不到就保持现状，不打断播放。
   Future<void> _hydrateSubtitleStyle() async {
-    final Future<SubtitleStyle> Function()? loader = widget.loadSubtitleStyle;
+    final Future<SubtitleStyle> Function()? loader = _loadSubtitleStyle;
     if (loader == null) return;
     try {
       final SubtitleStyle style = await loader();
@@ -767,7 +890,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   void _updateSubtitleStyle(SubtitleStyle next) {
     if (next == _subtitleStyle) return;
     setState(() => _subtitleStyle = next);
-    final ValueChanged<SubtitleStyle>? save = widget.onSubtitleStyleChanged;
+    final ValueChanged<SubtitleStyle>? save = _onSubtitleStyleChanged;
     if (save == null) return;
     _styleSaveDebounce?.cancel();
     _styleSaveDebounce = Timer(const Duration(milliseconds: 400), () {
@@ -778,7 +901,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   /// 打开多轨剪辑页。剪辑不再占播放器的一个模式，改从工作室的工具栏
   /// 进入；推一个自带返回栏的路由，播放器本体留在下面。
   void _openMultiTrackEditor() {
-    final TimelineEditorController? editor = widget.editor;
+    final TimelineEditorController? editor = _editor;
     if (editor == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -817,10 +940,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 Expanded(
                   child: EditorPage(
                     controller: editor,
-                    pickSourceFile: widget.pickEditorSourceFile,
-                    pickExportPath: widget.pickEditorExportPath,
-                    watermark: widget.watermark,
-                    watermarkFontFile: widget.watermarkFontFile,
+                    pickSourceFile: _pickEditorSourceFile,
+                    pickExportPath: _pickEditorExportPath,
+                    watermark: _watermark,
+                    watermarkFontFile: _watermarkFontFile,
                   ),
                 ),
               ],
@@ -852,8 +975,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   void _requestAutoFullscreen(String? path) {
     _pendingAutoFullscreenPath = null;
     final Future<bool> Function(String mediaPath)? decide =
-        widget.shouldFullscreenOnOpen;
-    if (path == null || decide == null || widget.controller.isLocalAudioOnly) {
+        _shouldFullscreenOnOpen;
+    if (path == null || decide == null || _controller.isLocalAudioOnly) {
       return;
     }
     unawaited(() async {
@@ -863,7 +986,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       } on Object {
         enter = false;
       }
-      if (!enter || !mounted || widget.controller.filePath != path) return;
+      if (!enter || !mounted || _controller.filePath != path) return;
       _pendingAutoFullscreenPath = path;
       _tryAutoFullscreen();
     }());
@@ -875,7 +998,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (path == null || _isFullscreen || _fullscreenToggle == null) return;
     _pendingAutoFullscreenPath = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _isFullscreen || widget.controller.filePath != path) {
+      if (!mounted || _isFullscreen || _controller.filePath != path) {
         return;
       }
       unawaited(_toggleFullscreen());
@@ -909,7 +1032,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       if (route != null && !route.isCurrent) return false;
     }
 
-    final VideoPlaybackController controller = widget.controller;
+    final VideoPlaybackController controller = _controller;
     final bool shift = HardwareKeyboard.instance.isShiftPressed;
     final LogicalKeyboardKey key = event.logicalKey;
 
@@ -993,7 +1116,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   void _copyAllTranscript() {
-    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
+    final List<Segment> segments = _result?.segments ?? const <Segment>[];
     final String fullText = segments.map((Segment s) {
       final String trans = s.translation ?? '';
       return trans.isNotEmpty ? '${s.text}\n$trans' : s.text;
@@ -1006,188 +1129,70 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   @override
   Widget build(BuildContext context) {
-    final double currentSec = widget.controller.position.inMicroseconds / 1000000.0;
-    final double totalSec = widget.controller.duration.inMicroseconds / 1000000.0;
-    final List<Segment> segments = widget.result?.segments ?? const <Segment>[];
-    final Segment? current = activeSegment(segments, widget.controller.position);
+    final double currentSec = _controller.position.inMicroseconds / 1000000.0;
+    final double totalSec = _controller.duration.inMicroseconds / 1000000.0;
+    final List<Segment> segments = _result?.segments ?? const <Segment>[];
+    final Segment? current = activeSegment(segments, _controller.position);
     return Scaffold(
       backgroundColor: Colors.black,
       body: Column(
         children: <Widget>[
-          // 顶部标题与模式胶囊栏
-          Container(
-            height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            color: StudioColors.background,
-            child: Row(
-              children: <Widget>[
-                if (widget.onBack != null)
-                  IconButton(
-                    key: const Key('playerBackButton'),
-                    tooltip: '返回影视库',
-                    icon: Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: StudioColors.warmTextTertiary),
-                    onPressed: widget.onBack,
-                  ),
-                Expanded(
-                  child: Text(
-                    widget.videoTitle,
+          // 顶部 Apple Glass 工具栏
+          VimpoPlayerTopBar(
+            videoTitle: _videoTitle,
+            mode: _mode,
+            onModeChanged: (VimpoPlayerMode m) => setState(() => _mode = m),
+            sidebarOpen: _sidebarOpen,
+            onToggleSidebar: () => setState(() {
+              _sidebarOpen = !_sidebarOpen;
+              _sidebarAutoCollapsed = false;
+            }),
+            totalSeconds: totalSec,
+            segmentCount: _result?.length ?? 0,
+            sourceLanguage: _sourceLanguage,
+            targetLanguage: _targetLanguage,
+            onBack: _onBack,
+            onOpenNetworkStream:
+                _onOpenNetworkStream == null ? null : _openNetworkStream,
+            onImportSubtitle: _onImportSubtitle,
+            onEncodeHardSubtitles: _onEncodeHardSubtitles,
+            onExport: _onExport,
+            onSaveProject: _onSaveProject,
+            recentProjects: _recentProjects,
+            onOpenRecentProject: _onOpenRecentProject,
+            onDiagnostics: _onDiagnostics,
+            historyAvailable: _historyAvailable,
+            onHistory: _onHistory,
+            showMultiTrackEditor:
+                _editor != null && _mode == VimpoPlayerMode.studio,
+            onOpenMultiTrackEditor: _openMultiTrackEditor,
+            onSettings: _onSettings,
+            onShowInfo: () {
+              showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: StudioColors.chromeCard,
+                  title: Text(
+                    '影片信息',
                     style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
                       color: StudioColors.textPrimary,
+                      fontSize: 14,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                // 居中模式胶囊：[ 影院 | 工作室 ]
-                Container(
-                  height: 32,
-                  padding: const EdgeInsets.all(2.5),
-                  decoration: BoxDecoration(
-                    color: StudioColors.chromeFill,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: StudioColors.chromeOutlineStrong, width: 0.8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      _buildModePill(
-                        mode: VimpoPlayerMode.cinema,
-                        label: '影院',
-                        icon: Icons.movie_outlined,
-                      ),
-                      _buildModePill(
-                        mode: VimpoPlayerMode.studio,
-                        label: '工作室',
-                        icon: Icons.tune_rounded,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    reverse: true,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (widget.onOpenNetworkStream != null)
-                          IconButton(
-                            key: const Key('videoOpenStream'),
-                            tooltip: '打开网络地址',
-                            icon: Icon(Icons.wifi_tethering, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: _openNetworkStream,
-                          ),
-                        if (widget.onImportSubtitle != null)
-                          IconButton(
-                            tooltip: '导入字幕',
-                            icon: Icon(Icons.subtitles_outlined, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onImportSubtitle,
-                          ),
-                        if (widget.onEncodeHardSubtitles != null)
-                          IconButton(
-                            tooltip: '压制硬字幕',
-                            icon: Icon(Icons.movie_filter_outlined, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onEncodeHardSubtitles,
-                          ),
-                        if (widget.onExport != null)
-                          IconButton(
-                            key: const Key('playerExportButton'),
-                            tooltip: '导出字幕',
-                            icon: Icon(Icons.download_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onExport,
-                          ),
-                        if (widget.onSaveProject != null)
-                          IconButton(
-                            key: const Key('playerSaveButton'),
-                            tooltip: '保存项目',
-                            icon: Icon(Icons.save_outlined, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onSaveProject,
-                          ),
-                        if (widget.recentProjects.isNotEmpty)
-                          PopupMenuButton<String>(
-                            key: const Key('recentProjects'),
-                            tooltip: '最近项目',
-                            icon: Icon(Icons.history_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                            onSelected: widget.onOpenRecentProject,
-                            itemBuilder: (BuildContext context) {
-                              return widget.recentProjects.map((String path) {
-                                final String name = path.split('/').last.split('\\').last;
-                                return PopupMenuItem<String>(
-                                  value: path,
-                                  child: Text(name, style: const TextStyle(fontSize: 12)),
-                                );
-                              }).toList();
-                            },
-                          ),
-                        if (widget.onDiagnostics != null)
-                          IconButton(
-                            key: const Key('performanceDiagnostics'),
-                            tooltip: '性能诊断报告',
-                            icon: Icon(Icons.speed_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onDiagnostics,
-                          ),
-                        if (widget.historyAvailable && widget.onHistory != null)
-                          IconButton(
-                            key: const Key('performanceHistory'),
-                            tooltip: '性能历史',
-                            icon: Icon(Icons.timeline_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onHistory,
-                          ),
-                        if (widget.editor != null && _mode == VimpoPlayerMode.studio)
-                          IconButton(
-                            key: const Key('playerOpenEditor'),
-                            tooltip: '多轨剪辑',
-                            icon: Icon(Icons.content_cut_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: _openMultiTrackEditor,
-                          ),
-                        if (widget.onSettings != null)
-                          IconButton(
-                            tooltip: '设置',
-                            icon: Icon(Icons.settings_outlined, size: 18, color: StudioColors.warmTextTertiary),
-                            onPressed: widget.onSettings,
-                          ),
-                        IconButton(
-                          tooltip: '影片信息',
-                          icon: Icon(Icons.info_outline_rounded, size: 18, color: StudioColors.warmTextTertiary),
-                          onPressed: () {
-                            showDialog<void>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                backgroundColor: StudioColors.chromeCard,
-                                title: Text('影片信息', style: TextStyle(color: StudioColors.textPrimary, fontSize: 14)),
-                                content: Text(
-                                  '标题: ${widget.videoTitle}\n时长: ${_formatSeconds(totalSec)}\n字幕: ${widget.result?.length ?? 0} 句\n语言: ${widget.sourceLanguage} → ${widget.targetLanguage}',
-                                  style: TextStyle(color: StudioColors.warmTextTertiary, fontSize: 12),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                        IconButton(
-                          tooltip: _sidebarOpen ? '收起侧栏' : '展开侧栏',
-                          icon: Icon(
-                            _sidebarOpen ? Icons.view_sidebar_rounded : Icons.view_sidebar_outlined,
-                            size: 18,
-                            color: _sidebarOpen ? StudioColors.primary : StudioColors.warmTextTertiary,
-                          ),
-                          onPressed: () => setState(() {
-                            _sidebarOpen = !_sidebarOpen;
-                            _sidebarAutoCollapsed = false;
-                          }),
-                        ),
-                      ],
+                  content: Text(
+                    '标题: $_videoTitle\n时长: ${_formatSeconds(totalSec)}\n字幕: ${_result?.length ?? 0} 句\n语言: $_sourceLanguage → $_targetLanguage',
+                    style: TextStyle(
+                      color: StudioColors.warmTextTertiary,
+                      fontSize: 12,
                     ),
                   ),
                 ),
-              ],
-            ),
+              );
+            },
           ),
 
           // 网络串流的说明条：需要本地文件的能力（抽帧、片段、字幕缓存、识别）都不可用
-          if (widget.controller.isRemote)
+          if (_controller.isRemote)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1208,24 +1213,175 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    // 视口主体 (影院 or 工作室)
+                    // 视口主体 (影院 or 工作室) + 无字幕时的轻量生成引导
                     Expanded(
-                      child: _mode == VimpoPlayerMode.cinema
-                          ? _buildCinemaSurface(current, currentSec, totalSec)
-                          : _buildStudioSurface(current, currentSec, totalSec),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          _mode == VimpoPlayerMode.cinema
+                              ? _buildCinemaSurface(current, currentSec, totalSec)
+                              : _buildStudioSurface(current, currentSec, totalSec),
+                          if (_controller.filePath == null &&
+                              _result == null &&
+                              (_onOpenLocalFile != null ||
+                                  _onOpenNetworkStream != null ||
+                                  _onBack != null))
+                            Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 420),
+                                child: AppleGlassSurface(
+                                  borderRadius: BorderRadius.circular(18),
+                                  padding: const EdgeInsets.all(24),
+                                  blurSigma: 24,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.play_circle_outline_rounded,
+                                        size: 40,
+                                        color: StudioColors.primary,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        '准备播放',
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                          color: StudioColors.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '打开本地音视频、输入网络地址，或从片库选择影片',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: StudioColors.warmTextTertiary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 18),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        alignment: WrapAlignment.center,
+                                        children: <Widget>[
+                                          if (_onOpenLocalFile != null)
+                                            FilledButton.icon(
+                                              key: const Key('playerQuickOpenLocal'),
+                                              onPressed: _onOpenLocalFile,
+                                              icon: const Icon(Icons.folder_open_rounded, size: 15),
+                                              label: const Text('打开本地文件'),
+                                            ),
+                                          if (_onOpenNetworkStream != null)
+                                            OutlinedButton.icon(
+                                              key: const Key('playerQuickOpenStream'),
+                                              onPressed: _openNetworkStream,
+                                              icon: const Icon(Icons.wifi_tethering, size: 15),
+                                              label: const Text('网络地址'),
+                                            ),
+                                          if (_onBack != null)
+                                            OutlinedButton.icon(
+                                              key: const Key('playerQuickOpenLibrary'),
+                                              onPressed: _onBack,
+                                              icon: const Icon(Icons.video_library_outlined, size: 15),
+                                              label: const Text('浏览片库'),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_mode == VimpoPlayerMode.cinema &&
+                              segments.isEmpty &&
+                              _onTranscribe != null &&
+                              !_isTranscribing &&
+                              !_dismissedCaptionPrompt)
+                            Positioned(
+                              left: 20,
+                              right: 20,
+                              bottom: 72,
+                              child: Center(
+                                child: AppleGlassSurface(
+                                  borderRadius: BorderRadius.circular(20),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  blurSigma: 20,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 14,
+                                        color: StudioColors.primary,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '当前影片暂无字幕',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: StudioColors.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      FilledButton(
+                                        key: const Key('stageGenerateSubtitles'),
+                                        style: FilledButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 6,
+                                          ),
+                                        ),
+                                        onPressed: _onTranscribe,
+                                        child: const Text(
+                                          '边播边生成字幕',
+                                          style: TextStyle(fontSize: 11.5),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 24,
+                                          minHeight: 24,
+                                        ),
+                                        tooltip: '关闭提示',
+                                        icon: Icon(
+                                          Icons.close_rounded,
+                                          size: 14,
+                                          color: StudioColors.warmTextTertiary,
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _dismissedCaptionPrompt = true,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
 
-                    // 右侧专业抽屉 (文稿 / 精彩片段 / 字幕样式)
+                    // 右侧专业抽屉 (Apple Glass 磨砂抽屉：文稿 / 精彩片段 / 字幕样式)
                     if (_sidebarOpen)
-                      Container(
+                      SizedBox(
                         width: 340,
-                        decoration: BoxDecoration(
-                          color: StudioColors.chromePanel,
+                        child: AppleGlassSurface(
+                          borderRadius: BorderRadius.zero,
+                          blurSigma: 22,
                           border: Border(
-                            left: BorderSide(color: StudioColors.chromeFill, width: 1),
+                            left: BorderSide(
+                              color: StudioColors.glassBorder,
+                              width: 0.8,
+                            ),
                           ),
-                        ),
-                        child: Column(
+                          child: Column(
                           children: <Widget>[
                             const SizedBox(height: 10),
                             // 顶部 3-Tab 胶囊分段器
@@ -1250,12 +1406,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             const SizedBox(height: 10),
 
                             // 只有声音，或正在用联网画面：给出画面来源条。
-                            if (widget.controller.filePath != null &&
-                                (widget.controller.isLocalAudioOnly ||
-                                    widget.controller.usingPictureOverride))
+                            if (_controller.filePath != null &&
+                                (_controller.isLocalAudioOnly ||
+                                    _controller.usingPictureOverride))
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                                child: _buildPictureSourceBar(widget.controller),
+                                child: _buildPictureSourceBar(_controller),
                               ),
 
                             // 内容呈现区
@@ -1268,6 +1424,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             ),
                           ],
                         ),
+                      ),
                       ),
                   ],
                 );
@@ -1304,35 +1461,6 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
   }
 
-  Widget _buildModePill({
-    required VimpoPlayerMode mode,
-    required String label,
-    required IconData icon,
-  }) {
-    final bool active = _mode == mode;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => setState(() => _mode = mode),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOut,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        decoration: BoxDecoration(
-          color: active ? StudioColors.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: active ? StudioColors.onPrimary : StudioColors.warmTextTertiary,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildSidebarTabPill(VimpoSidebarTab tab, String label) {
     final bool active = _activeTab == tab;
     return Expanded(
@@ -1365,7 +1493,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       children: <Widget>[
         // 底层视频画面与字幕
         VideoSurface(
-          controller: widget.controller,
+          controller: _controller,
           current: current,
           style: _effectiveSubtitleStyle,
           displayMode: _subtitleDisplayMode,
@@ -1373,15 +1501,15 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           onFullscreenReady: _onFullscreenReady,
           // 只有声音、且还没联网补上画面时才铺波形；补上画面后
           // 波形让位，别挡住真正的画面。
-          backdrop: widget.controller.isLocalAudioOnly &&
-                  !widget.controller.usingPictureOverride
+          backdrop: _controller.isLocalAudioOnly &&
+                  !_controller.usingPictureOverride
               ? AudioWaveform(
                   peaks: _peaks,
-                  position: widget.controller.position,
-                  duration: widget.controller.duration,
+                  position: _controller.position,
+                  duration: _controller.duration,
                   loading: _peaksLoading,
                   onSeek: (Duration target) =>
-                      unawaited(widget.controller.seek(target)),
+                      unawaited(_controller.seek(target)),
                   hint: _waveformHint(),
                 )
               : null,
@@ -1389,11 +1517,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         ),
 
         // 居中大播放按钮 (暂停状态时可见)
-        if (!widget.controller.playing)
+        if (!_controller.playing)
           Center(
             child: InkWell(
               borderRadius: BorderRadius.circular(36),
-              onTap: () => unawaited(widget.controller.playOrPause()),
+              onTap: () => unawaited(_controller.playOrPause()),
               child: Container(
                 width: 72,
                 height: 72,
@@ -1430,21 +1558,21 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 children: <Widget>[
                   IconButton(
                     icon: Icon(
-                      widget.controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      _controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                       color: Colors.white,
                       size: 20,
                     ),
-                    onPressed: () => unawaited(widget.controller.playOrPause()),
+                    onPressed: () => unawaited(_controller.playOrPause()),
                   ),
                   IconButton(
                     tooltip: '上一帧 ([)',
                     icon: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 18),
-                    onPressed: () => unawaited(widget.controller.stepFrames(-1)),
+                    onPressed: () => unawaited(_controller.stepFrames(-1)),
                   ),
                   IconButton(
                     tooltip: '下一帧 (])',
                     icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 18),
-                    onPressed: () => unawaited(widget.controller.stepFrames(1)),
+                    onPressed: () => unawaited(_controller.stepFrames(1)),
                   ),
                   const SizedBox(width: 4),
                   Text(
@@ -1460,11 +1588,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   SizedBox(
                     width: 200,
                     child: HighlightScrubber(
-                      duration: widget.controller.duration,
-                      position: widget.controller.position,
-                      clips: widget.clips,
+                      duration: _controller.duration,
+                      position: _controller.position,
+                      clips: _clips,
                       padding: const EdgeInsets.symmetric(horizontal: 4),
-                      onSeek: (Duration pos) => unawaited(widget.controller.seek(pos)),
+                      onSeek: (Duration pos) => unawaited(_controller.seek(pos)),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1509,7 +1637,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
-                        '${widget.controller.rate.toStringAsFixed(widget.controller.rate == 1.0 ? 0 : 2)}x',
+                        '${_controller.rate.toStringAsFixed(_controller.rate == 1.0 ? 0 : 2)}x',
                         style: const TextStyle(fontSize: 11, color: Color(0xFFEDEDED), fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -1536,7 +1664,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         // 上部视频监视
         Expanded(
           child: VideoSurface(
-            controller: widget.controller,
+            controller: _controller,
             current: current,
             style: _effectiveSubtitleStyle,
             displayMode: _subtitleDisplayMode,
@@ -1544,15 +1672,15 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             onFullscreenReady: _onFullscreenReady,
             // 只有声音、且还没联网补上画面时才铺波形；补上画面后
             // 波形让位，别挡住真正的画面。
-            backdrop: widget.controller.isLocalAudioOnly &&
-                    !widget.controller.usingPictureOverride
+            backdrop: _controller.isLocalAudioOnly &&
+                    !_controller.usingPictureOverride
                 ? AudioWaveform(
                     peaks: _peaks,
-                    position: widget.controller.position,
-                    duration: widget.controller.duration,
+                    position: _controller.position,
+                    duration: _controller.duration,
                     loading: _peaksLoading,
                     onSeek: (Duration target) =>
-                        unawaited(widget.controller.seek(target)),
+                        unawaited(_controller.seek(target)),
                     hint: _waveformHint(),
                   )
                 : null,
@@ -1571,24 +1699,24 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             ),
           ),
           child: FrameTimeline(
-            duration: widget.controller.duration,
-            position: widget.controller.position,
+            duration: _controller.duration,
+            position: _controller.position,
             frames: _frames,
             framesDirectory: _framesDirectory,
-            clips: widget.clips,
+            clips: _clips,
             markIn: _clipMarker.markIn,
             markOut: _clipMarker.markOut,
             frameHeight: 48,
-            onSeek: (Duration pos) => unawaited(widget.controller.seek(pos)),
+            onSeek: (Duration pos) => unawaited(_controller.seek(pos)),
           ),
         ),
         // 下部常驻多轨时间轴
         StudioTimeline(
-          controller: widget.controller,
-          segments: widget.result?.segments ?? const <Segment>[],
+          controller: _controller,
+          segments: _result?.segments ?? const <Segment>[],
           duration: totalSec,
-          onSeek: (Duration pos) => unawaited(widget.controller.seek(pos)),
-          onTimingChanged: widget.onTimingChanged,
+          onSeek: (Duration pos) => unawaited(_controller.seek(pos)),
+          onTimingChanged: _onTimingChanged,
           inPoint: _clipMarker.markIn != null
               ? _clipMarker.markIn!.inMicroseconds / 1000000.0
               : null,
@@ -1613,7 +1741,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Widget _buildTranscriptTabContent() {
-    final double totalSec = widget.controller.duration.inMicroseconds / 1000000.0;
+    final double totalSec = _controller.duration.inMicroseconds / 1000000.0;
     return Column(
       children: <Widget>[
         // 工具栏：语言对标牌、快捷翻译、导出、保存与复制
@@ -1632,7 +1760,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   border: Border.all(color: StudioColors.chromeOutlineStrong, width: 0.8),
                 ),
                 child: Text(
-                  '${widget.targetLanguage} · ${widget.sourceLanguage}',
+                  '$_targetLanguage · $_sourceLanguage',
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
@@ -1640,7 +1768,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                 ),
               ),
-              if (widget.onTranslate != null)
+              if (_onTranslate != null)
                 TextButton.icon(
                   key: const Key('translateSubtitle'),
                   style: TextButton.styleFrom(
@@ -1649,9 +1777,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                   icon: Icon(Icons.translate_rounded, size: 12, color: StudioColors.primary),
                   label: Text('翻译为中文', style: TextStyle(fontSize: 11, color: StudioColors.primary)),
-                  onPressed: widget.onTranslate,
+                  onPressed: _onTranslate,
                 ),
-              if (widget.onExport != null)
+              if (_onExport != null)
                 TextButton.icon(
                   key: const Key('exportSubtitle'),
                   style: TextButton.styleFrom(
@@ -1660,9 +1788,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                   icon: Icon(Icons.file_upload_outlined, size: 12, color: StudioColors.warmTextTertiary),
                   label: Text('导出字幕', style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
-                  onPressed: widget.onExport,
+                  onPressed: _onExport,
                 ),
-              if (widget.onSaveProject != null)
+              if (_onSaveProject != null)
                 TextButton.icon(
                   key: const Key('saveProject'),
                   style: TextButton.styleFrom(
@@ -1671,7 +1799,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                   icon: Icon(Icons.save_outlined, size: 12, color: StudioColors.warmTextTertiary),
                   label: Text('保存项目', style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
-                  onPressed: widget.onSaveProject,
+                  onPressed: _onSaveProject,
                 ),
               IconButton(
                 tooltip: '复制完整字幕文稿',
@@ -1684,8 +1812,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         Divider(color: StudioColors.chromeFill, height: 1),
         // 逐字稿行列表 (左侧时间码，右侧上译文下原文)
         // 已有字幕时后台重识别不隐藏列表，只在底部状态行提示识别中。
-        if (widget.isTranscribing &&
-            (widget.result == null || widget.result!.segments.isEmpty))
+        if (_isTranscribing &&
+            (_result == null || _result!.segments.isEmpty))
           Expanded(
             child: Center(
               child: Column(
@@ -1701,21 +1829,21 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    widget.progress != null
-                        ? '语音识别中 ${(widget.progress! * 100).toInt()}%'
+                    _progress != null
+                        ? '语音识别中 ${(_progress! * 100).toInt()}%'
                         : '正在进行离线语音识别…',
                     style: TextStyle(fontSize: 12, color: StudioColors.textPrimary, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    widget.statusText.trim().isNotEmpty ? widget.statusText : '稍候片刻，字幕将自动同步呈现',
+                    _statusText.trim().isNotEmpty ? _statusText : '稍候片刻，字幕将自动同步呈现',
                     style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextTertiary),
                   ),
                 ],
               ),
             ),
           )
-        else if (widget.result == null || widget.result!.segments.isEmpty)
+        else if (_result == null || _result!.segments.isEmpty)
           Expanded(
             child: Center(
               child: Column(
@@ -1724,10 +1852,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   Icon(Icons.subtitles_off_outlined, size: 36, color: StudioColors.warmTextPlaceholder),
                   const SizedBox(height: 10),
                   Text('当前视频暂无字幕分段', style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary)),
-                  if (widget.onTranscribe != null) ...<Widget>[
+                  if (_onTranscribe != null) ...<Widget>[
                     const SizedBox(height: 14),
                     OutlinedButton.icon(
-                      onPressed: widget.onTranscribe,
+                      onPressed: _onTranscribe,
                       icon: Icon(Icons.transcribe_rounded, size: 14, color: StudioColors.primary),
                       label: Text('开始识别字幕', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                       style: OutlinedButton.styleFrom(
@@ -1745,10 +1873,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             child: ListView.separated(
               controller: _transcriptScroll,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              itemCount: widget.result!.segments.length,
+              itemCount: _result!.segments.length,
               separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (BuildContext context, int index) {
-                final Segment s = widget.result!.segments[index];
+                final Segment s = _result!.segments[index];
               final bool isActive = index == _lastActiveIndex;
               final String timecode = _formatSeconds(s.start);
               final String trans = s.translation ?? '';
@@ -1756,7 +1884,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               return InkWell(
                 borderRadius: BorderRadius.circular(6),
                 onTap: () {
-                  unawaited(widget.controller.seek(
+                  unawaited(_controller.seek(
                     Duration(microseconds: (s.start * 1000000).round()),
                   ));
                 },
@@ -1868,7 +1996,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                               }
                             },
                           ),
-                          if (widget.onRetranslateSegment != null)
+                          if (_onRetranslateSegment != null)
                             IconButton(
                               tooltip: '单句重新翻译',
                               iconSize: 15,
@@ -1878,7 +2006,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                               ),
                               padding: EdgeInsets.zero,
                               icon: Icon(Icons.refresh_rounded, color: StudioColors.warmTextPlaceholder),
-                              onPressed: () => widget.onRetranslateSegment?.call(index),
+                              onPressed: () => _onRetranslateSegment?.call(index),
                             ),
                         ],
                       ),
@@ -1901,16 +2029,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '${widget.result?.segments.length ?? 0} 段　音频 ${(widget.result != null && widget.result!.duration > 0 ? widget.result!.duration : totalSec).toStringAsFixed(2)}s',
+                      '${_result?.segments.length ?? 0} 段　音频 ${(_result != null && _result!.duration > 0 ? _result!.duration : totalSec).toStringAsFixed(2)}s',
                       style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextFaint, fontFamily: 'monospace'),
                     ),
                     Text(
-                      widget.statusText.trim().isNotEmpty
-                          ? widget.statusText
-                          : (widget.isTranscribing
+                      _statusText.trim().isNotEmpty
+                          ? _statusText
+                          : (_isTranscribing
                               ? '识别中…'
-                              : (widget.result != null
-                                  ? '识别完成：${widget.result!.segments.length} 段'
+                              : (_result != null
+                                  ? '识别完成：${_result!.segments.length} 段'
                                   : '就绪')),
                       style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextTertiary),
                     ),
@@ -1925,7 +2053,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Widget _buildClipsTabContent() {
-    final List<LibraryClip> clips = widget.clips;
+    final List<LibraryClip> clips = _clips;
     final Duration? markIn = _clipMarker.markIn;
     final Duration? markOut = _clipMarker.markOut;
 
@@ -1986,14 +2114,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           ),
                           trailing: Icon(Icons.play_circle_outline_rounded, size: 20, color: StudioColors.primary),
                           onTap: () {
-                            unawaited(widget.controller.seek(clip.start));
+                            unawaited(_controller.seek(clip.start));
                           },
                         ),
                       ),
                     );
                   },
                 )
-              : (widget.result?.segments.isNotEmpty ?? false)
+              : (_result?.segments.isNotEmpty ?? false)
                   ? _buildHighlightSuggestionList()
                   : Center(
                       child: Text('暂无片段标记', style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary)),
@@ -2005,15 +2133,15 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   Future<void> _generateClipSuggestions() async {
     final Future<HighlightSuggestions> Function(TranscriptionResult, Duration)?
-        suggest = widget.onSuggestHighlights;
-    final TranscriptionResult? result = widget.result;
+        suggest = _onSuggestHighlights;
+    final TranscriptionResult? result = _result;
     if (suggest == null || result == null || result.segments.isEmpty) return;
     if (_clipSuggestLoading) return;
     setState(() {
       _clipSuggestLoading = true;
       _clipSuggestError = null;
     });
-    final Duration videoDuration = widget.controller.duration;
+    final Duration videoDuration = _controller.duration;
     final Duration total = videoDuration > Duration.zero
         ? videoDuration
         : Duration(milliseconds: (result.duration * 1000).round());
@@ -2046,7 +2174,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             foregroundColor: StudioColors.onPrimary,
             minimumSize: const Size.fromHeight(34),
           ),
-          onPressed: widget.onSuggestHighlights == null || _clipSuggestLoading
+          onPressed: _onSuggestHighlights == null || _clipSuggestLoading
               ? null
               : () => unawaited(_generateClipSuggestions()),
           icon: const Icon(Icons.auto_awesome_rounded, size: 15),
@@ -2057,7 +2185,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         ),
       ),
     ];
-    if (widget.onSuggestHighlights == null) {
+    if (_onSuggestHighlights == null) {
       children.add(
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2144,10 +2272,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     color: StudioColors.primary,
                   ),
                   onPressed: () =>
-                      widget.onSaveClip?.call(suggestion.toClip()),
+                      _onSaveClip?.call(suggestion.toClip()),
                 ),
                 onTap: () =>
-                    unawaited(widget.controller.seek(suggestion.start)),
+                    unawaited(_controller.seek(suggestion.start)),
               ),
             ),
           ),
@@ -2422,138 +2550,6 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       contentPadding: EdgeInsets.zero,
       activeTrackColor: StudioColors.primary,
       onChanged: onChanged,
-    );
-  }
-}
-
-/// 填「来源网页」的对话框：早年入库的条目没有记录来源，补上才能联网补画面。
-class _RemoteSourceDialog extends StatefulWidget {
-  const _RemoteSourceDialog({required this.initialValue});
-
-  final String initialValue;
-
-  @override
-  State<_RemoteSourceDialog> createState() => _RemoteSourceDialogState();
-}
-
-class _RemoteSourceDialogState extends State<_RemoteSourceDialog> {
-  late final TextEditingController _controller = TextEditingController(
-    text: widget.initialValue,
-  );
-  String? _errorText;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final String value = _controller.text.trim();
-    if (!isNetworkMediaSource(value)) {
-      setState(
-        () => _errorText = context.ui('请填完整网页地址，要以 http:// 或 https:// 开头'),
-      );
-      return;
-    }
-    Navigator.of(context).pop(value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(context.ui('来源网页')),
-      content: TextField(
-        key: const Key('videoRemoteSourceUrl'),
-        controller: _controller,
-        autofocus: true,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: TextInputType.url,
-        decoration: InputDecoration(
-          labelText: context.ui('原始视频页面'),
-          helperText: context.ui('联网补画面时用它重新解析直链，直链本身会过期'),
-          helperMaxLines: 2,
-          errorText: _errorText,
-          border: const OutlineInputBorder(),
-        ),
-        onSubmitted: (_) => _submit(),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(context.ui('取消')),
-        ),
-        FilledButton(
-          key: const Key('saveRemoteSource'),
-          onPressed: _submit,
-          child: Text(context.ui('保存')),
-        ),
-      ],
-    );
-  }
-}
-
-/// 打开网络地址对话框：校验 http/https，返回 trimmed 后的地址。
-class _NetworkStreamDialog extends StatefulWidget {
-  const _NetworkStreamDialog();
-
-  @override
-  State<_NetworkStreamDialog> createState() => _NetworkStreamDialogState();
-}
-
-class _NetworkStreamDialogState extends State<_NetworkStreamDialog> {
-  late final TextEditingController _controller = TextEditingController();
-  String? _errorText;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final String value = _controller.text.trim();
-    final Uri? uri = Uri.tryParse(value);
-    final String? scheme = uri?.scheme.toLowerCase();
-    if (!isNetworkMediaSource(value)) {
-      setState(() {
-        _errorText = scheme == null || scheme.isEmpty
-            ? '请填完整的地址，要以 http:// 或 https:// 开头'
-            : '暂不支持 $scheme:// 地址';
-      });
-      return;
-    }
-    Navigator.of(context).pop(value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('打开网络地址'),
-      content: TextField(
-        key: const Key('videoStreamUrl'),
-        controller: _controller,
-        autofocus: true,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: TextInputType.url,
-        decoration: InputDecoration(
-          labelText: '视频地址',
-          helperText: '支持 mp4 直链与 m3u8（HLS）',
-          helperMaxLines: 2,
-          errorText: _errorText,
-          border: const OutlineInputBorder(),
-        ),
-        onSubmitted: (_) => _submit(),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(onPressed: _submit, child: const Text('播放')),
-      ],
     );
   }
 }

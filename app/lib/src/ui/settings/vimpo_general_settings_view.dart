@@ -16,6 +16,7 @@ import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/feedback_dialog.dart';
+import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/update/update_checker.dart';
 import 'package:vsasr_app/src/update/update_installer.dart';
@@ -400,102 +401,137 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: StudioColors.background,
-      child: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-        children: <Widget>[
+    return SettingsCenteredBody(
+      children: <Widget>[
           // 分组 0: 外观与全局主题
-          _buildGroupHeader('外观与全局主题'),
-          _buildSettingsCard(
+          SettingsSectionHeader('外观与全局主题'),
+          SettingsCard(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Text('主题模式', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                  const Spacer(),
-                  SegmentedButton<ThemeMode>(
-                    segments: const <ButtonSegment<ThemeMode>>[
-                      ButtonSegment<ThemeMode>(value: ThemeMode.dark, label: Text('深色', style: TextStyle(fontSize: 11))),
-                      ButtonSegment<ThemeMode>(value: ThemeMode.light, label: Text('浅色', style: TextStyle(fontSize: 11))),
-                      ButtonSegment<ThemeMode>(value: ThemeMode.system, label: Text('跟随系统', style: TextStyle(fontSize: 11))),
-                    ],
-                    selected: <ThemeMode>{AppThemeScope.maybeOf(context)?.themeMode ?? ThemeMode.dark},
-                    onSelectionChanged: (Set<ThemeMode> sel) {
-                      final scope = AppThemeScope.maybeOf(context);
-                      if (scope != null) {
-                        scope.setTheme(sel.first, scope.themeAccent);
-                      }
-                    },
-                  ),
-                ],
+              Text(
+                '外观模式',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: StudioColors.textPrimary,
+                ),
               ),
-              Divider(color: StudioColors.chromeFill, height: 20),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('全局主题强调色', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: AppThemeAccent.values.map((AppThemeAccent accent) {
-                      final bool active = (AppThemeScope.maybeOf(context)?.themeAccent ?? AppThemeAccent.amber) == accent;
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(16),
-                        onTap: () {
-                          final scope = AppThemeScope.maybeOf(context);
-                          if (scope != null) {
-                            scope.setTheme(scope.themeMode, accent);
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: active ? accent.primary.withValues(alpha: 0.15) : StudioColors.chromeFill,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: active ? accent.primary : StudioColors.inputBorder,
-                              width: active ? 1.5 : 0.8,
-                            ),
+              const SizedBox(height: 12),
+              Builder(
+                builder: (BuildContext context) {
+                  final AppThemeScope? scope = AppThemeScope.maybeOf(context);
+                  final ThemeMode currentMode = scope?.themeMode ?? ThemeMode.dark;
+                  final AppThemeAccent currentAccent =
+                      scope?.themeAccent ?? AppThemeAccent.amber;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          _buildThemeModeTile(
+                            mode: ThemeMode.dark,
+                            label: '深色',
+                            selected: currentMode == ThemeMode.dark,
+                            accent: currentAccent,
+                            onTap: () => scope?.setTheme(ThemeMode.dark, currentAccent),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          const SizedBox(width: 12),
+                          _buildThemeModeTile(
+                            mode: ThemeMode.light,
+                            label: '浅色',
+                            selected: currentMode == ThemeMode.light,
+                            accent: currentAccent,
+                            onTap: () => scope?.setTheme(ThemeMode.light, currentAccent),
+                          ),
+                          const SizedBox(width: 12),
+                          _buildThemeModeTile(
+                            mode: ThemeMode.system,
+                            label: '跟随系统',
+                            selected: currentMode == ThemeMode.system,
+                            accent: currentAccent,
+                            onTap: () => scope?.setTheme(ThemeMode.system, currentAccent),
+                          ),
+                        ],
+                      ),
+                      Divider(color: StudioColors.glassBorder, height: 26),
+                      Row(
+                        children: <Widget>[
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Container(
-                                width: 12,
-                                height: 12,
-                                decoration: BoxDecoration(
-                                  color: accent.primary,
-                                  shape: BoxShape.circle,
+                              Text(
+                                '主题强调色',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: StudioColors.textPrimary,
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(height: 2),
                               Text(
-                                accent.label,
+                                currentAccent.label,
                                 style: TextStyle(
                                   fontSize: 11.5,
-                                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                                  color: active ? StudioColors.textPrimary : StudioColors.warmTextTertiary,
+                                  color: StudioColors.warmTextTertiary,
                                 ),
                               ),
-                              if (active) ...<Widget>[
-                                const SizedBox(width: 4),
-                                Icon(Icons.check_rounded, size: 12, color: accent.primary),
-                              ],
                             ],
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ],
+                          const Spacer(),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            children: AppThemeAccent.values.map((AppThemeAccent accent) {
+                              final bool active = currentAccent == accent;
+                              return Tooltip(
+                                message: accent.label,
+                                child: InkWell(
+                                  key: Key('themeAccent_${accent.name}'),
+                                  borderRadius: BorderRadius.circular(18),
+                                  onTap: () => scope?.setTheme(currentMode, accent),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    width: 28,
+                                    height: 28,
+                                    padding: const EdgeInsets.all(2.5),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: active
+                                            ? accent.primary
+                                            : StudioColors.glassBorder,
+                                        width: active ? 2.0 : 1.0,
+                                      ),
+                                    ),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: accent.primary,
+                                      ),
+                                      child: active
+                                          ? const Icon(
+                                              Icons.check_rounded,
+                                              size: 13,
+                                              color: Colors.white,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
           const SizedBox(height: 24),
           // 分组 1: 资料库
-          _buildGroupHeader('资料库'),
-          _buildSettingsCard(
+          SettingsSectionHeader('资料库'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -550,8 +586,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
           const SizedBox(height: 24),
           // 分组 2: 语言
-          _buildGroupHeader('语言'),
-          _buildSettingsCard(
+          SettingsSectionHeader('语言'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -573,8 +609,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
           const SizedBox(height: 24),
           // 分组 3: 更新
-          _buildGroupHeader('更新'),
-          _buildSettingsCard(
+          SettingsSectionHeader('更新'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -650,8 +686,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
           const SizedBox(height: 24),
           // 分组 4: 播放
-          _buildGroupHeader('播放'),
-          _buildSettingsCard(
+          SettingsSectionHeader('播放'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -679,8 +715,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
           const SizedBox(height: 24),
           // 分组 5: 组件
-          _buildGroupHeader('组件'),
-          _buildSettingsCard(
+          SettingsSectionHeader('组件'),
+          SettingsCard(
             children: <Widget>[
               // yt-dlp 行
               Row(
@@ -779,8 +815,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
 
           const SizedBox(height: 24),
           // 分组 6: 网络
-          _buildGroupHeader('网络'),
-          _buildSettingsCard(
+          SettingsSectionHeader('网络'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -816,8 +852,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
           ),
           const SizedBox(height: 24),
           // 分组 8: 诊断与反馈
-          _buildGroupHeader('诊断与反馈'),
-          _buildSettingsCard(
+          SettingsSectionHeader('诊断与反馈'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -905,9 +941,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
               ),
             ],
           ),
-          const SizedBox(height: 32),
-        ],
-      ),
+          const SizedBox(height: 16),
+      ],
     );
   }
 
@@ -1006,31 +1041,94 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     );
   }
 
-  Widget _buildGroupHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: StudioColors.warmTextTertiary,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSettingsCard({required List<Widget> children}) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: StudioColors.surfaceSubtle,
+  Widget _buildThemeModeTile({
+    required ThemeMode mode,
+    required String label,
+    required bool selected,
+    required AppThemeAccent accent,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        key: Key('themeMode_${mode.name}'),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.primary.withValues(alpha: 0.12)
+                : StudioColors.chromeFill.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? accent.primary : StudioColors.glassBorder,
+              width: selected ? 1.5 : 0.8,
+            ),
+          ),
+          child: Column(
+            children: <Widget>[
+              // 微型窗口明暗缩略图
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  height: 36,
+                  child: Row(
+                    children: <Widget>[
+                      if (mode != ThemeMode.light)
+                        Expanded(
+                          child: Container(
+                            color: const Color(0xFF181614),
+                            padding: const EdgeInsets.all(5),
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Container(
+                                width: 14,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: accent.primary,
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (mode != ThemeMode.dark)
+                        Expanded(
+                          child: Container(
+                            color: const Color(0xFFF5F3EF),
+                            padding: const EdgeInsets.all(5),
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Container(
+                                width: 14,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: accent.primary,
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected
+                      ? StudioColors.textPrimary
+                      : StudioColors.warmTextTertiary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

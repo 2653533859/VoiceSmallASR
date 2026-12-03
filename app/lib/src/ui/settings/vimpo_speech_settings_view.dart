@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/asr_model_picker.dart';
+import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
@@ -87,11 +88,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: StudioColors.background,
-      child: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-        children: <Widget>[
+    return SettingsCenteredBody(
+      children: <Widget>[
           Text(
             '语音识别',
             style: TextStyle(
@@ -109,8 +107,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
           const SizedBox(height: 24),
 
           // 分组 1: 当前模型与下载
-          _buildGroupHeader('模型管理'),
-          _buildSettingsCard(
+          SettingsSectionHeader('模型管理'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -192,8 +190,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
             ],
           ),
           // 分组 2: 识别参数
-          _buildGroupHeader('识别与分句参数'),
-          _buildSettingsCard(
+          SettingsSectionHeader('识别与分句参数'),
+          SettingsCard(
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -264,7 +262,7 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
             ],
           ),
           const SizedBox(height: 20),
-          _buildGroupHeader('可选模型矩阵 (Whisper Large-v3 Turbo & SenseVoice)'),
+          SettingsSectionHeader('可选模型矩阵 (Whisper Large-v3 Turbo & SenseVoice)'),
           AsrModelPicker(
             controller: widget.controller,
             onChanged: () {
@@ -272,30 +270,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
               setState(() {});
             },
           ),
-        ],
-      ),
+      ],
     );
   }
 
-  Widget _buildGroupHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8, left: 4),
-      child: Text(
-        title,
-        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StudioColors.warmTextQuaternary, letterSpacing: 0.3),
-      ),
-    );
-  }
-
-  Widget _buildSettingsCard({required List<Widget> children}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: StudioColors.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: StudioColors.chromeFill, width: 0.8),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
-    );
-  }
 }

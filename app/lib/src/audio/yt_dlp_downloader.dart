@@ -71,6 +71,13 @@ class YtDlpDownloader {
     void Function(YtDlpProgress progress)? onProgress,
     bool Function()? isCancelled,
   }) async {
+    final String trimmedUrl = url.trim();
+    final Uri? parsedUri = Uri.tryParse(trimmedUrl);
+    if (parsedUri == null ||
+        (parsedUri.scheme != 'http' && parsedUri.scheme != 'https') ||
+        parsedUri.host.isEmpty) {
+      throw ArgumentError.value(url, 'url', '仅支持 http/https 视频链接');
+    }
     final String? exe = await resolveExecutable();
     if (exe == null) {
       throw const FileSystemException('系统中未安装 yt-dlp，请使用 brew install yt-dlp 或配置路径');
@@ -94,7 +101,8 @@ class YtDlpDownloader {
       '-o',
       p.join(outputDirectory.path, '%(title)s.%(ext)s'),
       '--newline',
-      url,
+      '--',
+      trimmedUrl,
     ];
 
     final Process process = await Process.start(exe, args);

@@ -258,6 +258,8 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
           brightness: Brightness.dark,
         ),
         themeMode: _themeMode,
+        themeAnimationDuration: const Duration(milliseconds: 220),
+        themeAnimationCurve: Curves.easeOutCubic,
         home: switch (_onboardingDone) {
           // 完成标记没读到前先垫一块中性底色：直接构造主界面会让更新检查、
           // 恢复队列这些首帧工作先跑一遍，引导结束后再跑一遍。

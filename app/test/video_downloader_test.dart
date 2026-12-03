@@ -75,6 +75,7 @@ void main() {
       expect(args, contains('--no-playlist'));
       expect(args[args.indexOf('-f') + 1], 'bv*+ba/b');
       expect(args[args.indexOf('-o') + 1], '/out/%(title)s.%(ext)s');
+      expect(args[args.length - 2], '--');
       expect(args.last, 'https://example.com/watch?v=1');
     });
 
@@ -159,6 +160,17 @@ void main() {
       );
 
       expect(args, isNot(contains('--no-playlist')));
+    });
+    test('拒绝非 http/https 协议的链接', () async {
+      final YtDlpDownloader downloader = YtDlpDownloader(executable: 'yt-dlp');
+      expect(
+        () => downloader.download(
+          url: '--exec=touch /tmp/pwned',
+          options: const DownloadOptions(),
+          outputDirectory: Directory.systemTemp.path,
+        ),
+        throwsA(isA<DownloadException>()),
+      );
     });
   });
 

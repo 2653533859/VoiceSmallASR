@@ -1,10 +1,13 @@
 /// Vimpo 1:1 像素级「AI 服务」设置面板（专注第三方自定义 OpenAI-Compatible 服务）。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
+import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class VimpoAiSettingsView extends StatefulWidget {
@@ -27,6 +30,10 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
 
   bool _obscureApiKey = true;
   bool _isTesting = false;
+  bool _sessionOnly = false;
+  bool _saving = false;
+  bool _saved = false;
+  Timer? _saveTimer;
   String? _testResult;
   bool? _testSuccess;
 
@@ -38,10 +45,27 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
 
   @override
   void dispose() {
+    if (_saveTimer?.isActive ?? false) {
+      _saveTimer?.cancel();
+      unawaited(_saveSettings());
+    } else {
+      _saveTimer?.cancel();
+    }
     _endpointController.dispose();
     _apiKeyController.dispose();
     _modelController.dispose();
     super.dispose();
+  }
+
+  void _scheduleAutoSave() {
+    _saveTimer?.cancel();
+    setState(() {
+      _saving = true;
+      _saved = false;
+    });
+    _saveTimer = Timer(const Duration(milliseconds: 350), () {
+      unawaited(_saveSettings());
+    });
   }
 
   Future<void> _loadSettings() async {
@@ -52,11 +76,14 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
       _endpointController.text = settings.endpoint.isNotEmpty ? settings.endpoint : 'https://api.deepseek.com/v1';
       _modelController.text = settings.model.isNotEmpty ? settings.model : 'deepseek-chat';
       if (key != null) _apiKeyController.text = key;
+      _sessionOnly = _repo.translationSecrets.sessionOnly;
     });
   }
 
   Future<void> _saveSettings() async {
-    final key = _apiKeyController.text.trim();
+    final String key = _apiKeyController.text.trim();
+    final String endpoint = _endpointController.text.trim();
+    final String model = _modelController.text.trim();
     if (key.isNotEmpty) {
       await _repo.translationSecrets.saveApiKey(key);
     } else {
@@ -65,8 +92,8 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
 
     final current = await _repo.loadTranslationApiSettings();
     final updated = TranslationApiSettings(
-      endpoint: _endpointController.text.trim(),
-      model: _modelController.text.trim(),
+      endpoint: endpoint,
+      model: model,
       targetLanguage: current.targetLanguage,
       glossary: current.glossary,
       contextWindowSize: current.contextWindowSize,
@@ -78,9 +105,11 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
     );
     await _repo.saveTranslationApiSettings(updated);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('AI 服务配置已安全保存')),
-      );
+      setState(() {
+        _sessionOnly = _repo.translationSecrets.sessionOnly;
+        _saving = false;
+        _saved = true;
+      });
     }
   }
 
@@ -144,15 +173,13 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
       _endpointController.text = endpoint;
       _modelController.text = model;
     });
+    unawaited(_saveSettings());
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: StudioColors.background,
-      child: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-        children: <Widget>[
+    return SettingsCenteredBody(
+      children: <Widget>[
           Text(
             'AI 服务',
             style: TextStyle(
@@ -167,10 +194,33 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
             '配置第三方自定义 OpenAI Compatible 服务商（如 DeepSeek、OpenAI、SiliconFlow、Ollama 等），用于智能字幕翻译与上下文连贯生成。',
             style: TextStyle(fontSize: 12.5, color: StudioColors.warmTextQuaternary),
           ),
+          if (_sessionOnly) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+              ),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.warning_amber_rounded, size: 16, color: Colors.amber),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '当前环境无法访问系统钥匙串，API Key 仅在本次会话中保留，重启后需重新填写。',
+                      style: TextStyle(fontSize: 12, color: Colors.amber),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 24),
 
           // 常用预设快捷填入
-          _buildGroupHeader('服务商快捷预设'),
+          const SettingsSectionHeader('服务商快捷预设'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -184,8 +234,8 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
           const SizedBox(height: 20),
 
           // 分组: API 参数
-          _buildGroupHeader('OpenAI 兼容接口配置'),
-          _buildSettingsCard(
+          const SettingsSectionHeader('OpenAI 兼容接口配置'),
+          SettingsCard(
             children: <Widget>[
               // Base URL
               Column(
@@ -195,6 +245,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                   const SizedBox(height: 6),
                   TextField(
                     controller: _endpointController,
+                    onChanged: (_) => _scheduleAutoSave(),
                     style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
                     decoration: InputDecoration(
                       filled: true,
@@ -218,6 +269,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                   TextField(
                     controller: _apiKeyController,
                     obscureText: _obscureApiKey,
+                    onChanged: (_) => _scheduleAutoSave(),
                     style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
                     decoration: InputDecoration(
                       filled: true,
@@ -244,6 +296,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                   const SizedBox(height: 6),
                   TextField(
                     controller: _modelController,
+                    onChanged: (_) => _scheduleAutoSave(),
                     style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
                     decoration: InputDecoration(
                       filled: true,
@@ -258,7 +311,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
               ),
               const SizedBox(height: 16),
 
-              // 底部操作栏：测试连接 + 保存
+              // 底部操作栏：测试连接 + 自动保存状态
               Row(
                 children: <Widget>[
                   OutlinedButton.icon(
@@ -273,16 +326,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                     onPressed: _isTesting ? null : _testConnection,
                   ),
                   const Spacer(),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: StudioColors.primary,
-                      foregroundColor: StudioColors.onPrimary,
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                    ),
-                    icon: const Icon(Icons.check_rounded, size: 14),
-                    label: const Text('保存配置', style: TextStyle(fontWeight: FontWeight.w700)),
-                    onPressed: _saveSettings,
-                  ),
+                  SettingsSaveStatusPill(saving: _saving, saved: _saved),
                 ],
               ),
 
@@ -306,8 +350,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
               ],
             ],
           ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -317,28 +360,6 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
       side: BorderSide(color: StudioColors.chromeOutline, width: 0.8),
       label: Text(label, style: TextStyle(fontSize: 11, color: StudioColors.warmTextSecondary)),
       onPressed: () => _applyPreset(label, endpoint, model),
-    );
-  }
-
-  Widget _buildGroupHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8, left: 4),
-      child: Text(
-        title,
-        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: StudioColors.warmTextQuaternary, letterSpacing: 0.3),
-      ),
-    );
-  }
-
-  Widget _buildSettingsCard({required List<Widget> children}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: StudioColors.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: StudioColors.chromeFill, width: 0.8),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
     );
   }
 }

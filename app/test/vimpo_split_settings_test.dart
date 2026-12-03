@@ -9,6 +9,7 @@ import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_translate_settings_view.dart';
+import 'package:vsasr_app/src/ui/settings/vimpo_settings_hub_view.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'support/fake_asr.dart';
 
@@ -77,7 +78,42 @@ void main() {
     expect(find.text('API Key'), findsOneWidget);
     expect(find.text('Model Name'), findsOneWidget);
     expect(find.text('测试连接'), findsOneWidget);
-    expect(find.text('保存配置'), findsOneWidget);
+    expect(find.text('保存配置'), findsNothing);
+
+    await tester.tap(find.text('DeepSeek (推荐高性价比)'));
+    await tester.pumpAndSettle();
+    expect(find.text('已自动保存'), findsOneWidget);
+  });
+
+  testWidgets('VimpoAiSettingsView 输入后防抖自动保存，切页销毁前立即落盘不丢失',
+      (WidgetTester tester) async {
+    final AppSettingsRepository repository = createRepo();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoAiSettingsView(repository: repository),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder modelField = find.widgetWithText(TextField, 'deepseek-chat');
+    await tester.enterText(modelField, 'gpt-4.1-mini');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    final TranslationApiSettings saved =
+        await repository.loadTranslationApiSettings();
+    expect(saved.model, 'gpt-4.1-mini');
+
+    // 在 350ms 防抖未触发前卸载组件，dispose 应同步刷新落盘。
+    await tester.enterText(modelField, 'claude-3-7-sonnet');
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    await tester.pumpAndSettle();
+
+    final TranslationApiSettings flushed =
+        await repository.loadTranslationApiSettings();
+    expect(flushed.model, 'claude-3-7-sonnet');
   });
 
   testWidgets('VimpoTranslateSettingsView 渲染目标语言、Prompt 与术语表', (WidgetTester tester) async {
@@ -108,12 +144,11 @@ void main() {
     expect(find.text('固定专有名词术语表 (Glossary)'), findsOneWidget);
     expect(find.text('高级请求选项'), findsOneWidget);
     expect(find.text('自定义请求头（可选）'), findsOneWidget);
-    expect(find.text('保存翻译设置'), findsOneWidget);
+    expect(find.text('保存翻译设置'), findsNothing);
   });
 
   testWidgets('VimpoTranslateSettingsView 未改动的默认提示词不落成自定义 Prompt',
       (WidgetTester tester) async {
-    // 视口调高，保证「保存翻译设置」按钮在构建与滚动范围内。
     tester.view.physicalSize = const Size(1200, 2600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -129,15 +164,53 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('保存翻译设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('保存翻译设置'));
+    await tester.tap(find.text('恢复默认 Prompt'));
     await tester.pumpAndSettle();
 
     // 未改动默认文案时不应把它落成自定义提示词，否则会盖住内置模板兜底。
     final TranslationApiSettings saved =
         await repository.loadTranslationApiSettings();
     expect(saved.customPrompt, isEmpty);
+  });
+
+  testWidgets('VimpoSettingsHubView 支持分段页签切换 4 个设置分区',
+      (WidgetTester tester) async {
+    writeFakeModel(workspace.path);
+    final controller = TranscribeController(
+      decoder: FakeDecoder(),
+      models: ModelManager(root: workspace.path),
+      launch: ({
+        required AsrConfig config,
+        required bool allowDownload,
+        required ModelProgress onModelProgress,
+      }) async => FakeTranscriber(),
+    );
+    await controller.refreshModel();
+    addTearDown(controller.shutdown);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoSettingsHubView(
+            controller: controller,
+            repository: createRepo(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('settingsTab_speech')));
+    await tester.pumpAndSettle();
+    expect(find.text('模型管理'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('settingsTab_ai')));
+    await tester.pumpAndSettle();
+    expect(find.text('服务商快捷预设'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('settingsTab_translate')));
+    await tester.pumpAndSettle();
+    expect(find.text('翻译目标语言'), findsOneWidget);
   });
 }
 

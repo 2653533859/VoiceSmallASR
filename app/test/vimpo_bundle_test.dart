@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
+import 'package:vsasr_app/src/subtitles/subtitles.dart';
 
 void main() {
   late Directory tempDir;
@@ -93,4 +96,97 @@ void main() {
     expect(loaded.result.segments.first.text, isNotEmpty);
     expect(loaded.result.segments.first.translation, isNotEmpty);
   });
+  test('原文语言未知时导出 video.auto.srt，而不是 video.ja.srt', () async {
+    const TranscriptionResult unknownLang = TranscriptionResult(
+      language: '',
+      duration: 30.0,
+      segments: <Segment>[
+        Segment(text: 'Hello world', start: 0.0, end: 2.0, index: 0),
+      ],
+    );
+
+    final VsasrProject project = VsasrProject(
+      mediaPath: null,
+      config: AsrConfig(),
+      result: unknownLang,
+    );
+
+    final Directory bundleDir = await exportVimpoBundle(
+      targetParentDir: tempDir,
+      bundleName: 'UnknownLang',
+      project: project,
+    );
+
+    expect(File('${bundleDir.path}/video.auto.srt').existsSync(), isTrue);
+    expect(File('${bundleDir.path}/video.ja.srt').existsSync(), isFalse);
+  });
+
+  test('item.json 的 duration 短于字幕末条时，载入后按字幕末条补齐', () async {
+    // 真实库里 24/86 个条目的 duration 比字幕末条短 0.1～0.9 秒（容器探测值偏短），
+    // 照抄会让载入的项目在上限 1e-6 的校验下被判「字幕超出音频时长」，自动保存失败。
+    final Directory bundle = Directory(p.join(tempDir.path, 'ShortDuration.vimpo'))
+      ..createSync(recursive: true);
+    File(p.join(bundle.path, 'video.ja.srt')).writeAsStringSync(
+      '1\n'
+      '00:00:00,000 --> 00:00:02,000\n'
+      'こんにちは\n'
+      '\n'
+      '2\n'
+      '00:00:02,000 --> 00:00:03,500\n'
+      '世界\n'
+      '\n',
+    );
+    File(p.join(bundle.path, 'item.json')).writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'id': 'FF18A3B0-0000-0000-0000-000000000000',
+        'title': 'ShortDuration',
+        'duration': 3.0, // 容器探测值比字幕末条（3.5s）短
+        'linkedVideo': '',
+        'playbackPosition': 0.0,
+        'subtitles': <Object?>[
+          <String, Object?>{
+            'fileName': 'video.ja.srt',
+            'isOriginal': true,
+            'languageCode': 'ja',
+            'lineCount': 2,
+            'origin': 'recognized',
+            'source': <String, Object?>{},
+            'updatedAt': '2026-11-04T00:00:00Z',
+          },
+        ],
+      }),
+    );
+
+    final VsasrProject loaded = await loadVimpoBundle(bundle);
+
+    expect(loaded.result.segments.last.end, 3.5);
+    expect(loaded.result.duration, 3.5);
+    // 载入结果必须能通过自动保存前的同一条校验。
+    expect(
+      () => ensureValidSubtitleTimeline(
+        loaded.result.segments,
+        duration: loaded.result.duration,
+      ),
+      returnsNormally,
+    );
+  });
+
+  test('导出 bundleName 含路径遍历字符时被清洗并留在目标目录内', () async {
+    const TranscriptionResult res = TranscriptionResult(
+      language: 'en',
+      duration: 5.0,
+      segments: <Segment>[
+        Segment(text: 'Hi', start: 0.0, end: 1.0, index: 0),
+      ],
+    );
+    final Directory bundleDir = await exportVimpoBundle(
+      targetParentDir: tempDir,
+      bundleName: '../../evil/name',
+      project: VsasrProject(mediaPath: null, config: AsrConfig(), result: res),
+    );
+    expect(p.isWithin(tempDir.path, bundleDir.path), isTrue);
+    expect(p.basename(bundleDir.path).contains('..'), isFalse);
+    expect(File(p.join(bundleDir.path, 'item.json')).existsSync(), isTrue);
+  });
+
 }

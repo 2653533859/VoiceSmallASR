@@ -3,6 +3,8 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
+import 'package:vsasr_app/src/ui/app.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 enum VimpoNavSection {
@@ -10,10 +12,7 @@ enum VimpoNavSection {
   nowPlaying, // 影片 -> 当前播放
   localImport, // 来源 -> 本地导入
   downloads, // 来源 -> 下载
-  generalSettings, // 设置 -> 通用
-  speechSettings, // 设置 -> 语音识别
-  aiSettings, // 设置 -> AI 服务
-  translateSettings, // 设置 -> 翻译
+  settings, // 设置 -> 统一设置中心
 }
 
 class VimpoSidebar extends StatelessWidget {
@@ -52,15 +51,17 @@ class VimpoSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    AppThemeScope.maybeOf(context);
+    return SizedBox(
       width: collapsed ? 56 : 220,
-      decoration: BoxDecoration(
-        color: StudioColors.chromePanel,
+      child: AppleGlassSurface(
+        borderRadius: BorderRadius.zero,
+        blurSigma: 24,
         border: Border(
-          right: BorderSide(color: StudioColors.chromeFill, width: 1),
+          right: BorderSide(color: StudioColors.glassBorder, width: 0.8),
         ),
+        child: collapsed ? _buildRail(context) : _buildFull(context),
       ),
-      child: collapsed ? _buildRail(context) : _buildFull(context),
     );
   }
 
@@ -155,17 +156,19 @@ class VimpoSidebar extends StatelessWidget {
                 label: context.ui('全部影片'),
                 badge: '$videoCount',
               ),
-              if (hasActiveMedia) ...<Widget>[
-                const SizedBox(height: 3),
-                _buildNavItem(
-                  section: VimpoNavSection.nowPlaying,
-                  icon: Icons.play_circle_filled_rounded,
-                  label: context.ui('当前播放'),
-                  badge: isTranscribing
-                      ? context.ui('转写中')
-                      : (isPlaying ? context.ui('播放中') : context.ui('就绪')),
-                ),
-              ],
+              const SizedBox(height: 3),
+              _buildNavItem(
+                section: VimpoNavSection.nowPlaying,
+                icon: hasActiveMedia
+                    ? Icons.play_circle_filled_rounded
+                    : Icons.play_circle_outline_rounded,
+                label: context.ui('当前播放'),
+                badge: !hasActiveMedia
+                    ? context.ui('待命')
+                    : (isTranscribing
+                        ? context.ui('转写中')
+                        : (isPlaying ? context.ui('播放中') : context.ui('就绪'))),
+              ),
 
               const SizedBox(height: 12),
               // 分组：来源
@@ -185,24 +188,9 @@ class VimpoSidebar extends StatelessWidget {
               // 分组：设置
               _buildSectionHeader(context.ui('设置')),
               _buildNavItem(
-                section: VimpoNavSection.generalSettings,
+                section: VimpoNavSection.settings,
                 icon: Icons.settings_outlined,
-                label: context.ui('通用'),
-              ),
-              _buildNavItem(
-                section: VimpoNavSection.speechSettings,
-                icon: Icons.graphic_eq_rounded,
-                label: context.ui('语音识别'),
-              ),
-              _buildNavItem(
-                section: VimpoNavSection.aiSettings,
-                icon: Icons.auto_awesome_outlined,
-                label: context.ui('AI 服务'),
-              ),
-              _buildNavItem(
-                section: VimpoNavSection.translateSettings,
-                icon: Icons.translate_rounded,
-                label: context.ui('翻译'),
+                label: context.ui('设置'),
               ),
             ],
           ),
@@ -298,12 +286,13 @@ class VimpoSidebar extends StatelessWidget {
                 icon: Icons.movie_outlined,
                 label: context.ui('全部影片'),
               ),
-              if (hasActiveMedia)
-                _buildRailItem(
-                  section: VimpoNavSection.nowPlaying,
-                  icon: Icons.play_circle_filled_rounded,
-                  label: context.ui('当前播放'),
-                ),
+              _buildRailItem(
+                section: VimpoNavSection.nowPlaying,
+                icon: hasActiveMedia
+                    ? Icons.play_circle_filled_rounded
+                    : Icons.play_circle_outline_rounded,
+                label: context.ui('当前播放'),
+              ),
               _buildRailDivider(),
               _buildRailItem(
                 section: VimpoNavSection.localImport,
@@ -317,24 +306,9 @@ class VimpoSidebar extends StatelessWidget {
               ),
               _buildRailDivider(),
               _buildRailItem(
-                section: VimpoNavSection.generalSettings,
+                section: VimpoNavSection.settings,
                 icon: Icons.settings_outlined,
-                label: context.ui('通用'),
-              ),
-              _buildRailItem(
-                section: VimpoNavSection.speechSettings,
-                icon: Icons.graphic_eq_rounded,
-                label: context.ui('语音识别'),
-              ),
-              _buildRailItem(
-                section: VimpoNavSection.aiSettings,
-                icon: Icons.auto_awesome_outlined,
-                label: context.ui('AI 服务'),
-              ),
-              _buildRailItem(
-                section: VimpoNavSection.translateSettings,
-                icon: Icons.translate_rounded,
-                label: context.ui('翻译'),
+                label: context.ui('设置'),
               ),
             ],
           ),

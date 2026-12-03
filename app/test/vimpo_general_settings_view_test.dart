@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
+import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 /// 探测替身：PATH 里有 ffmpeg（只认 `-version`），没有 yt-dlp。
 class _FakeToolRunner implements ToolProcessRunner {
@@ -55,7 +57,7 @@ void main() {
     expect(find.text('外观与全局主题'), findsOneWidget);
     expect(find.text('深色'), findsOneWidget);
     expect(find.text('暖曜琥珀'), findsOneWidget);
-    expect(find.text('极光冰蓝'), findsOneWidget);
+    expect(find.byTooltip('极光冰蓝'), findsOneWidget);
 
     // 检查资料库分组
     expect(find.text('资料库'), findsOneWidget);
@@ -108,5 +110,45 @@ void main() {
 
     await tester.tap(find.text('重新检测'));
     expect(redetectClicked, isTrue);
+  });
+
+  testWidgets('点击外观模式卡片与强调色圆点回调 AppThemeScope.setTheme',
+      (WidgetTester tester) async {
+    ThemeMode mode = ThemeMode.dark;
+    AppThemeAccent accent = AppThemeAccent.amber;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return AppThemeScope(
+                themeMode: mode,
+                themeAccent: accent,
+                setTheme: (ThemeMode nextMode, AppThemeAccent nextAccent) {
+                  setState(() {
+                    mode = nextMode;
+                    accent = nextAccent;
+                  });
+                },
+                child: const VimpoGeneralSettingsView(
+                  currentLibraryPath: '',
+                  currentVersion: '1.0.0',
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('themeMode_light')));
+    await tester.pumpAndSettle();
+    expect(mode, ThemeMode.light);
+
+    await tester.tap(find.byKey(const Key('themeAccent_blue')));
+    await tester.pumpAndSettle();
+    expect(accent, AppThemeAccent.blue);
   });
 }

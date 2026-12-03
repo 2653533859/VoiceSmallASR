@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/library/media_library_card.dart';
+import 'package:vsasr_app/src/ui/app.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 /// 影视墙网格的内边距与列间距（与 Vimpo 卡片墙一致）。
@@ -62,8 +64,20 @@ class WallView extends StatefulWidget {
   State<WallView> createState() => _WallViewState();
 }
 
+enum _WallSubtitleFilter {
+  all('全部'),
+  none('待识别'),
+  original('原文字幕'),
+  bilingual('双语字幕');
+
+  const _WallSubtitleFilter(this.label);
+  final String label;
+}
+
 class _WallViewState extends State<WallView> {
   late final TextEditingController _linkController = TextEditingController();
+  late final TextEditingController _searchController = TextEditingController();
+  _WallSubtitleFilter _filter = _WallSubtitleFilter.all;
 
   /// 是否有文件正拖在影视墙上方：为真时铺一层「松开导入」的提示。
   bool _dragging = false;
@@ -78,7 +92,26 @@ class _WallViewState extends State<WallView> {
   @override
   void dispose() {
     _linkController.dispose();
+    _searchController.dispose();
     super.dispose();
+  }
+
+  List<MediaItemRecord> get _filteredItems {
+    final String q = _searchController.text.trim().toLowerCase();
+    return widget.items.where((MediaItemRecord item) {
+      if (q.isNotEmpty && !item.title.toLowerCase().contains(q)) {
+        return false;
+      }
+      return switch (_filter) {
+        _WallSubtitleFilter.all => true,
+        _WallSubtitleFilter.none => item.subtitleState == SubtitleState.none,
+        _WallSubtitleFilter.original =>
+          item.subtitleState == SubtitleState.recognizedOnly ||
+              item.subtitleState == SubtitleState.embeddedOnly,
+        _WallSubtitleFilter.bilingual =>
+          item.subtitleState == SubtitleState.bilingual,
+      };
+    }).toList();
   }
 
   void _handleLinkSubmit(String url) {
@@ -99,6 +132,7 @@ class _WallViewState extends State<WallView> {
 
   @override
   Widget build(BuildContext context) {
+    AppThemeScope.maybeOf(context);
     final Widget content = _buildContent(context);
     if (widget.onDropMedia == null) return content;
     return DropTarget(
@@ -149,20 +183,18 @@ class _WallViewState extends State<WallView> {
   }
 
   Widget _buildContent(BuildContext context) {
+    final List<MediaItemRecord> visible = _filteredItems;
     return Column(
       children: <Widget>[
-        // 顶部工具栏：链接输入与快速导入 (LinkField + Import Actions)
-        // 顶部 Vimpo 胶囊栏 (1:1 像素级复刻 Image #2 真实 Vimpo 规范)
-        Container(
+        // 顶部工具栏：链接输入与快速导入 (Apple Glass 悬浮胶囊)
+        AppleGlassSurface(
           margin: const EdgeInsets.fromLTRB(24, 16, 24, 12),
-          height: 42,
           padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: StudioColors.surface,
-            borderRadius: BorderRadius.circular(21),
-            border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
-          ),
-          child: Row(
+          borderRadius: BorderRadius.circular(21),
+          blurSigma: 20,
+          child: SizedBox(
+            height: 42,
+            child: Row(
             children: <Widget>[
               Icon(
                 Icons.link_rounded,
@@ -223,36 +255,106 @@ class _WallViewState extends State<WallView> {
                 ),
               ),
             ],
+            ),
           ),
         ),
+        // 搜索与状态筛选栏（有影片时展示）
+        if (widget.items.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 200,
+                  height: 30,
+                  child: TextField(
+                    key: const Key('wallSearchField'),
+                    controller: _searchController,
+                    onChanged: (_) => setState(() {}),
+                    style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: '搜索影片标题…',
+                      hintStyle: TextStyle(fontSize: 11.5, color: StudioColors.warmTextPlaceholder),
+                      prefixIcon: Icon(Icons.search_rounded, size: 15, color: StudioColors.warmTextFaint),
+                      prefixIconConstraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              padding: EdgeInsets.zero,
+                              icon: Icon(Icons.close_rounded, size: 14, color: StudioColors.warmTextFaint),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {});
+                              },
+                            ),
+                      filled: true,
+                      fillColor: StudioColors.surface,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(15),
+                        borderSide: BorderSide(color: StudioColors.chromeOutline, width: 0.8),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(15),
+                        borderSide: BorderSide(color: StudioColors.chromeOutline, width: 0.8),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _WallSubtitleFilter.values.map((_WallSubtitleFilter f) {
+                        final bool selected = _filter == f;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(f.label, style: const TextStyle(fontSize: 11)),
+                            selected: selected,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _filter = f),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         // 媒体卡片网格
         Expanded(
           child: widget.items.isEmpty
               ? _buildEmptyState()
-              : LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints constraints) {
-                    return GridView.builder(
-                      padding: const EdgeInsets.all(kWallGridPadding),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: wallColumnCount(constraints.maxWidth),
-                        childAspectRatio: 16 / 13,
-                        crossAxisSpacing: kWallGridSpacing,
-                        mainAxisSpacing: 20,
-                      ),
-                      itemCount: widget.items.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final MediaItemRecord item = widget.items[index];
-                        return MediaLibraryCard(
-                          item: item,
-                          onTap: () => widget.onOpenMedia(item),
-                          onDelete: widget.onDeleteMedia == null
-                              ? null
-                              : () => widget.onDeleteMedia!(item),
+              : visible.isEmpty
+                  ? _buildNoMatchState()
+                  : LayoutBuilder(
+                      builder: (BuildContext context, BoxConstraints constraints) {
+                        return GridView.builder(
+                          padding: const EdgeInsets.all(kWallGridPadding),
+                          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: wallColumnCount(constraints.maxWidth),
+                            childAspectRatio: 16 / 13,
+                            crossAxisSpacing: kWallGridSpacing,
+                            mainAxisSpacing: 20,
+                          ),
+                          itemCount: visible.length,
+                          itemBuilder: (BuildContext context, int index) {
+                            final MediaItemRecord item = visible[index];
+                            return MediaLibraryCard(
+                              item: item,
+                              onTap: () => widget.onOpenMedia(item),
+                              onDelete: widget.onDeleteMedia == null
+                                  ? null
+                                  : () => widget.onDeleteMedia!(item),
+                            );
+                          },
                         );
                       },
-                    );
-                  },
-                ),
+                    ),
         ),
         // 底部状态栏
         Container(
@@ -269,7 +371,9 @@ class _WallViewState extends State<WallView> {
               // 库名由用户命名、长度不定，包 Expanded 并省略，窄窗不右溢。
               Expanded(
                 child: Text(
-                  '${widget.libraryTitle} · ${widget.items.length} 部影片',
+                  visible.length == widget.items.length
+                      ? '${widget.libraryTitle} · ${widget.items.length} 部影片'
+                      : '${widget.libraryTitle} · ${visible.length} / ${widget.items.length} 部影片',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -283,6 +387,30 @@ class _WallViewState extends State<WallView> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildNoMatchState() {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.filter_list_off_rounded, size: 36, color: StudioColors.textMuted),
+          const SizedBox(height: 10),
+          Text(
+            '没有符合当前筛选条件的影片',
+            style: TextStyle(fontSize: 13, color: StudioColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          TextButton(
+            onPressed: () {
+              _searchController.clear();
+              setState(() => _filter = _WallSubtitleFilter.all);
+            },
+            child: const Text('清除筛选'),
+          ),
+        ],
+      ),
     );
   }
 
