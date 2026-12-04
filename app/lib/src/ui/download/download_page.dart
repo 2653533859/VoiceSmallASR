@@ -154,7 +154,6 @@ class _DownloadPageState extends State<DownloadPage> {
       margin: const EdgeInsets.fromLTRB(20, 16, 20, 0),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       borderRadius: BorderRadius.circular(StudioRadius.xl),
-      blurSigma: 20,
       child: Row(
         children: <Widget>[
           Icon(
@@ -220,7 +219,6 @@ class _DownloadPageState extends State<DownloadPage> {
       margin: const EdgeInsets.fromLTRB(20, 12, 20, 4),
       padding: const EdgeInsets.all(14),
       borderRadius: BorderRadius.circular(StudioRadius.xl),
-      blurSigma: 20,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

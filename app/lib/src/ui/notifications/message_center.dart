@@ -158,7 +158,7 @@ class _MessageCenterDialog extends StatelessWidget {
         child: AppleGlassSurface(
           borderRadius: BorderRadius.circular(StudioRadius.xl),
           elevated: true,
-          blurSigma: 26,
+          blurSigma: 12,
           padding: const EdgeInsets.all(16),
           child: ListenableBuilder(
             listenable: center,

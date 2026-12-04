@@ -65,7 +65,6 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
         // 顶部居中分段页签栏（Apple Glass 磨砂顶栏）
         AppleGlassSurface(
           borderRadius: BorderRadius.zero,
-          blurSigma: 24,
           border: Border(
             bottom: BorderSide(color: StudioColors.glassBorder, width: 0.8),
           ),

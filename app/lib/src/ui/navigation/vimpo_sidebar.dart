@@ -62,28 +62,29 @@ class VimpoSidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
     final double panelWidth = collapsed ? 64 : 224;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      width: panelWidth + 10,
-      padding: const EdgeInsets.fromLTRB(10, 10, 0, 10),
-      child: AppleGlassSurface(
-        borderRadius: BorderRadius.circular(StudioRadius.panel),
-        blurSigma: 26,
-        border: Border.all(color: StudioColors.glassBorder, width: 0.9),
-        child: collapsed
-            ? OverflowBox(
-                minWidth: 64,
-                maxWidth: 64,
-                alignment: Alignment.centerLeft,
-                child: _buildRail(context),
-              )
-            : OverflowBox(
-                minWidth: 224,
-                maxWidth: 224,
-                alignment: Alignment.centerLeft,
-                child: _buildFull(context),
-              ),
+    return RepaintBoundary(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        width: panelWidth + 10,
+        padding: const EdgeInsets.fromLTRB(10, 10, 0, 10),
+        child: AppleGlassSurface(
+          borderRadius: BorderRadius.circular(StudioRadius.panel),
+          border: Border.all(color: StudioColors.glassBorder, width: 0.9),
+          child: collapsed
+              ? OverflowBox(
+                  minWidth: 64,
+                  maxWidth: 64,
+                  alignment: Alignment.centerLeft,
+                  child: _buildRail(context),
+                )
+              : OverflowBox(
+                  minWidth: 224,
+                  maxWidth: 224,
+                  alignment: Alignment.centerLeft,
+                  child: _buildFull(context),
+                ),
+        ),
       ),
     );
   }

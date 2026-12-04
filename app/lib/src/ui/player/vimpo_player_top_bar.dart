@@ -67,7 +67,6 @@ class VimpoPlayerTopBar extends StatelessWidget {
     return AppleGlassSurface(
       margin: const EdgeInsets.fromLTRB(10, 10, 10, 0),
       borderRadius: BorderRadius.circular(16),
-      blurSigma: 22,
       border: Border.all(color: StudioColors.glassBorder, width: 0.8),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: SizedBox(

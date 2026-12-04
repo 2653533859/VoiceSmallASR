@@ -14,7 +14,7 @@ class AppleGlassSurface extends StatelessWidget {
     this.borderRadius = const BorderRadius.all(Radius.circular(14)),
     this.padding,
     this.margin,
-    this.blurSigma = 22.0,
+    this.blurSigma = 0.0,
     this.elevated = false,
     this.border,
   });
@@ -29,6 +29,7 @@ class AppleGlassSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color fill = elevated
         ? StudioColors.glassElevated
         : StudioColors.glassSurface;
@@ -48,16 +49,29 @@ class AppleGlassSurface extends StatelessWidget {
             fill,
           ],
         ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
+            blurRadius: elevated ? 18 : 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: child,
     );
 
     if (blurSigma > 0) {
-      body = ClipRRect(
-        borderRadius: borderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-          child: body,
+      final double effectiveSigma = blurSigma.clamp(0.0, 12.0);
+      body = RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: borderRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: effectiveSigma,
+              sigmaY: effectiveSigma,
+            ),
+            child: body,
+          ),
         ),
       );
     }

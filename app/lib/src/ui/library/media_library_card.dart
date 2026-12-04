@@ -39,7 +39,8 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
   Widget build(BuildContext context) {
     final MediaItemRecord item = widget.item;
 
-    return MouseRegion(
+    return RepaintBoundary(
+      child: MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
       onExit: (_) => setState(() {
         _isHovered = false;
@@ -98,10 +99,16 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                             child: AnimatedOpacity(
                               opacity: _isHovered ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 160),
-                              child: AppleGlassSurface(
-                                borderRadius: BorderRadius.circular(24),
-                                blurSigma: 14,
+                              child: Container(
                                 padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.56),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.28),
+                                    width: 0.8,
+                                  ),
+                                ),
                                 child: const Icon(
                                   CupertinoIcons.play_fill,
                                   size: 20,
@@ -218,6 +225,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
           ],
         ),
         ),
+      ),
       ),
     );
   }
@@ -375,6 +383,8 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       return Image.file(
         File(item.coverPath!),
         fit: BoxFit.cover,
+        cacheWidth: 480,
+        filterQuality: FilterQuality.medium,
       );
     }
     // 默认深黑灰色占位色块 (对齐 Vimpo SONE-614 无封面样式)

@@ -227,7 +227,6 @@ class _WallViewState extends State<WallView> {
           margin: const EdgeInsets.fromLTRB(kWallGridPadding, 16, kWallGridPadding, 12),
           padding: const EdgeInsets.symmetric(horizontal: 14),
           borderRadius: BorderRadius.circular(21),
-          blurSigma: 20,
           child: SizedBox(
             height: 42,
             child: Row(
@@ -301,7 +300,6 @@ class _WallViewState extends State<WallView> {
               children: <Widget>[
                 AppleGlassSurface(
                   borderRadius: BorderRadius.circular(StudioRadius.xl),
-                  blurSigma: 14,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: SizedBox(
                     width: 196,
@@ -360,7 +358,6 @@ class _WallViewState extends State<WallView> {
                     scrollDirection: Axis.horizontal,
                     child: AppleGlassSurface(
                       borderRadius: BorderRadius.circular(StudioRadius.xl),
-                      blurSigma: 14,
                       padding: const EdgeInsets.all(3),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -431,7 +428,6 @@ class _WallViewState extends State<WallView> {
                   },
                   child: AppleGlassSurface(
                     borderRadius: BorderRadius.circular(StudioRadius.xl),
-                    blurSigma: 14,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,

@@ -3334,6 +3334,11 @@ class _HomePageState extends State<HomePage> {
                     VimpoSidebar(
                       currentSection: _navSection,
                       onSectionChanged: (VimpoNavSection s) {
+                        if (_navSection == VimpoNavSection.nowPlaying &&
+                            s != VimpoNavSection.nowPlaying &&
+                            _video.playing) {
+                          unawaited(_video.pause());
+                        }
                         setState(() => _navSection = s);
                       },
                       videoCount: _scannedLibraryItems.isNotEmpty

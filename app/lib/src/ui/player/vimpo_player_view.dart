@@ -1296,8 +1296,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     children: <Widget>[
                       // 视口主体 (影院 or 工作室) + 无字幕时的轻量生成引导
                       Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
+                        child: RepaintBoundary(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
                           child: ColoredBox(
                             color: Colors.black,
                             child: Stack(
@@ -1326,7 +1327,6 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 child: AppleGlassSurface(
                                   borderRadius: BorderRadius.circular(18),
                                   padding: const EdgeInsets.all(24),
-                                  blurSigma: 24,
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
@@ -1403,7 +1403,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                     horizontal: 14,
                                     vertical: 8,
                                   ),
-                                  blurSigma: 20,
+                                  blurSigma: 10,
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
@@ -1462,6 +1462,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       ),
                       ),
                       ),
+                        ),
                     ),
 
                     // 右侧专业抽屉 (Apple Glass 悬浮圆角磨砂抽屉：平滑展开/收起)
@@ -1477,7 +1478,6 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 width: 330,
                                 child: AppleGlassSurface(
                                   borderRadius: BorderRadius.circular(16),
-                                  blurSigma: 24,
                                   border: Border.all(
                                     color: StudioColors.glassBorder,
                                     width: 0.9,
@@ -1659,7 +1659,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 child: Center(
                   child: AppleGlassSurface(
                     borderRadius: BorderRadius.circular(20),
-                    blurSigma: 20,
+                    blurSigma: 10,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 8,
