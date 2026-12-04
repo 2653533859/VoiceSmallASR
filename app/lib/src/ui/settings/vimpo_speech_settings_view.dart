@@ -1,11 +1,13 @@
 /// Vimpo 1:1 像素级「语音识别」专属设置面板。
 library;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/asr_model_picker.dart';
 import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
@@ -120,7 +122,7 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: StudioColors.inputBorder, width: 0.8),
                     ),
-                    child: Icon(Icons.psychology_outlined, size: 20, color: StudioColors.primary),
+                    child: Icon(CupertinoIcons.waveform, size: 20, color: StudioColors.primary),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -153,7 +155,7 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                             height: 12,
                             child: CircularProgressIndicator(strokeWidth: 1.5, color: StudioColors.primary),
                           )
-                        : Icon(Icons.download_rounded, size: 14, color: StudioColors.primary),
+                        : Icon(CupertinoIcons.arrow_down_circle, size: 14, color: StudioColors.primary),
                     label: Text(_isDownloading ? '正在下载…' : (widget.controller.modelReady ? '重新下载' : '下载模型')),
                     onPressed: _isDownloading ? null : _handleDownloadModel,
                   ),
@@ -170,11 +172,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                   runSpacing: 4,
                   children: <Widget>[
                     Text('下载镜像源', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                    DropdownButton<String>(
+                    AppleDropdown<String>(
                       value: _selectedSource,
-                      dropdownColor: StudioColors.chromeCard,
-                      underline: const SizedBox.shrink(),
-                      style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                       items: const <String>[
                         'GitHub 官方源',
                         '国内镜像 (ghfast.top)',
@@ -197,11 +196,8 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView> {
                 children: <Widget>[
                   Text('默认语音语言', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
-                  DropdownButton<String>(
+                  AppleDropdown<String>(
                     value: _language,
-                    dropdownColor: StudioColors.chromeCard,
-                    underline: const SizedBox.shrink(),
-                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: const <Map<String, String>>[
                       <String, String>{'code': 'auto', 'label': '自动识别'},
                       <String, String>{'code': 'zh', 'label': '中文（普通话）'},

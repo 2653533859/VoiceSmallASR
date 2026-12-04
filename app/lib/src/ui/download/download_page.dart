@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import 'package:vsasr_app/src/download/browser_cookies.dart';
@@ -14,6 +15,7 @@ import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/settings/ui_language_pages.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class DownloadPage extends StatefulWidget {
@@ -137,9 +139,7 @@ class _DownloadPageState extends State<DownloadPage> {
     return Column(
       children: <Widget>[
         _buildToolBar(strings),
-        Divider(height: 1, color: StudioColors.border),
         _buildComposer(strings),
-        Divider(height: 1, color: StudioColors.border),
         Expanded(child: _buildTaskList(strings)),
       ],
     );
@@ -150,13 +150,17 @@ class _DownloadPageState extends State<DownloadPage> {
     final bool ready = _controller.toolsReady;
     final bool busy = _controller.checkingTools || _controller.deploying;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      color: StudioColors.surface,
+    return AppleGlassSurface(
+      margin: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      borderRadius: BorderRadius.circular(StudioRadius.xl),
+      blurSigma: 20,
       child: Row(
         children: <Widget>[
           Icon(
-            ready ? Icons.check_circle_outline : Icons.warning_amber_outlined,
+            ready
+                ? CupertinoIcons.checkmark_circle
+                : CupertinoIcons.exclamationmark_triangle,
             size: 18,
             color: ready ? StudioColors.success : StudioColors.warning,
           ),
@@ -197,13 +201,13 @@ class _DownloadPageState extends State<DownloadPage> {
           else if (!ready)
             OutlinedButton.icon(
               onPressed: () => _controller.deployTools(),
-              icon: const Icon(Icons.download_outlined, size: 16),
+              icon: const Icon(CupertinoIcons.arrow_down_circle, size: 16),
               label: Text(strings.downloadDeployYtDlp),
             )
           else
             IconButton(
               tooltip: strings.downloadRecheck,
-              icon: const Icon(Icons.refresh_outlined, size: 18),
+              icon: const Icon(CupertinoIcons.arrow_clockwise, size: 17),
               onPressed: () => _controller.checkTools(),
             ),
         ],
@@ -212,9 +216,11 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   Widget _buildComposer(AppStrings strings) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      color: StudioColors.surface,
+    return AppleGlassSurface(
+      margin: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      padding: const EdgeInsets.all(14),
+      borderRadius: BorderRadius.circular(StudioRadius.xl),
+      blurSigma: 20,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -227,7 +233,7 @@ class _DownloadPageState extends State<DownloadPage> {
                   decoration: InputDecoration(
                     hintText: strings.downloadUrlHint,
                     isDense: true,
-                    prefixIcon: const Icon(Icons.link, size: 18),
+                    prefixIcon: const Icon(CupertinoIcons.link, size: 16),
                   ),
                   onSubmitted: (_) => _enqueue(),
                 ),
@@ -235,14 +241,14 @@ class _DownloadPageState extends State<DownloadPage> {
               const SizedBox(width: 10),
               FilledButton.icon(
                 onPressed: _enqueue,
-                icon: const Icon(Icons.add, size: 18),
+                icon: const Icon(CupertinoIcons.plus, size: 16),
                 label: Text(strings.downloadEnqueue),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 10,
+            spacing: 12,
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
@@ -257,19 +263,38 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   Widget _segmentedFormat(AppStrings strings) {
-    return SegmentedButton<DownloadFormat>(
-      segments: <ButtonSegment<DownloadFormat>>[
-        for (final DownloadFormat format in DownloadFormat.values)
-          ButtonSegment<DownloadFormat>(
-            value: format,
-            label: Text(format.labelIn(strings)),
-          ),
-      ],
-      selected: <DownloadFormat>{_options.format},
-      onSelectionChanged: (Set<DownloadFormat> next) {
-        setState(() => _options = _options.copyWith(format: next.first));
-      },
-      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+    return AppleGlassSurface(
+      borderRadius: BorderRadius.circular(StudioRadius.xl),
+      blurSigma: 0,
+      padding: const EdgeInsets.all(3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: DownloadFormat.values.map((DownloadFormat format) {
+          final bool selected = _options.format == format;
+          return AppleInteractiveSurface(
+            borderRadius: BorderRadius.circular(StudioRadius.md),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            selected: selected,
+            selectedColor: StudioColors.primary.withValues(alpha: 0.16),
+            selectedBorder: Border.all(
+              color: StudioColors.primary.withValues(alpha: 0.3),
+              width: 0.8,
+            ),
+            onTap: () =>
+                setState(() => _options = _options.copyWith(format: format)),
+            child: Text(
+              format.labelIn(strings),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected
+                    ? StudioColors.primary
+                    : StudioColors.textSecondary,
+              ),
+            ),
+          );
+        }).toList(),
+      ),
     );
   }
 
@@ -320,11 +345,9 @@ class _DownloadPageState extends State<DownloadPage> {
               strings.downloadLoginMethod,
               style: const TextStyle(fontSize: 12),
             ),
-            DropdownButton<CookiesSource>(
-              key: const Key('downloadCookiesSource'),
+            AppleDropdown<CookiesSource>(
+              dropdownKey: const Key('downloadCookiesSource'),
               value: _options.cookiesSource,
-              isDense: true,
-              style: const TextStyle(fontSize: 12),
               items: <DropdownMenuItem<CookiesSource>>[
                 for (final CookiesSource source in CookiesSource.values)
                   DropdownMenuItem<CookiesSource>(
@@ -348,11 +371,9 @@ class _DownloadPageState extends State<DownloadPage> {
             ),
             if (_options.cookiesSource == CookiesSource.browser &&
                 !probing) ...<Widget>[
-              DropdownButton<BrowserKind>(
-                key: const Key('downloadCookiesBrowser'),
+              AppleDropdown<BrowserKind>(
+                dropdownKey: const Key('downloadCookiesBrowser'),
                 value: selected,
-                isDense: true,
-                style: const TextStyle(fontSize: 12),
                 items: <DropdownMenuItem<BrowserKind>>[
                   for (final BrowserKind kind in BrowserKind.values)
                     DropdownMenuItem<BrowserKind>(
@@ -406,7 +427,7 @@ class _DownloadPageState extends State<DownloadPage> {
             TextButton.icon(
               key: const Key('downloadOpenFullDiskAccess'),
               onPressed: () => unawaited(openFullDiskAccessSettings()),
-              icon: const Icon(Icons.settings_outlined, size: 14),
+              icon: const Icon(CupertinoIcons.gear_alt, size: 14),
               label: Text(
                 strings.downloadOpenFullDiskAccess,
                 style: const TextStyle(fontSize: 11),
@@ -462,7 +483,7 @@ class _DownloadPageState extends State<DownloadPage> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Icon(
-                Icons.download_for_offline_outlined,
+                CupertinoIcons.cloud_download,
                 size: 40,
                 color: StudioColors.textPlaceholder,
               ),
@@ -490,9 +511,9 @@ class _DownloadPageState extends State<DownloadPage> {
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
       itemCount: tasks.length,
-      separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 10),
+      separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 12),
       itemBuilder: (BuildContext context, int index) =>
           _buildTaskCard(tasks[index], strings),
     );
@@ -501,101 +522,96 @@ class _DownloadPageState extends State<DownloadPage> {
   Widget _buildTaskCard(DownloadTask task, AppStrings strings) {
     final bool active =
         !task.status.isFinished && task.status != DownloadTaskStatus.queued;
-    return Card(
-      color: StudioColors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: StudioColors.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    task.title ?? task.url,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
+    return AppleGlassSurface(
+      borderRadius: BorderRadius.circular(StudioRadius.lg),
+      blurSigma: 0,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  task.title ?? task.url,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-                const SizedBox(width: 8),
-                _statusChip(task.status, strings),
-                if (!task.status.isFinished)
-                  IconButton(
-                    tooltip: strings.downloadCancel,
-                    icon: const Icon(Icons.close, size: 16),
-                    onPressed: () => _controller.cancel(task.id),
-                  )
-                else
-                  IconButton(
-                    tooltip: strings.downloadRemove,
-                    icon: const Icon(Icons.delete_outline, size: 16),
-                    onPressed: () => _controller.remove(task.id),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (active || task.status == DownloadTaskStatus.done)
-              LinearProgressIndicator(
-                value: task.status == DownloadTaskStatus.done
-                    ? 1
-                    : (task.percent <= 0 ? null : task.percent),
-                minHeight: 4,
-                color: StudioColors.primary,
-                backgroundColor: StudioColors.timelineTrack,
               ),
-            if (task.error != null) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                task.error!,
-                style: TextStyle(fontSize: 12, color: StudioColors.error),
-              ),
+              const SizedBox(width: 8),
+              _statusChip(task.status, strings),
+              if (!task.status.isFinished)
+                IconButton(
+                  tooltip: strings.downloadCancel,
+                  icon: const Icon(CupertinoIcons.xmark, size: 15),
+                  onPressed: () => _controller.cancel(task.id),
+                )
+              else
+                IconButton(
+                  tooltip: strings.downloadRemove,
+                  icon: const Icon(CupertinoIcons.trash, size: 15),
+                  onPressed: () => _controller.remove(task.id),
+                ),
             ],
-            if (task.note != null) ...<Widget>[
-              const SizedBox(height: 4),
+          ),
+          const SizedBox(height: 8),
+          if (active || task.status == DownloadTaskStatus.done)
+            LinearProgressIndicator(
+              value: task.status == DownloadTaskStatus.done
+                  ? 1
+                  : (task.percent <= 0 ? null : task.percent),
+              minHeight: 4,
+              color: StudioColors.primary,
+              backgroundColor: StudioColors.timelineTrack,
+            ),
+          if (task.error != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              task.error!,
+              style: TextStyle(fontSize: 12, color: StudioColors.error),
+            ),
+          ],
+          if (task.note != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              task.note!,
+              style: TextStyle(
+                fontSize: 11,
+                color: StudioColors.textMuted,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
               Text(
-                task.note!,
+                _detailOf(task, strings),
                 style: TextStyle(
                   fontSize: 11,
                   color: StudioColors.textMuted,
                 ),
               ),
-            ],
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                Text(
-                  _detailOf(task, strings),
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: StudioColors.textMuted,
-                  ),
+              const Spacer(),
+              if (task.status == DownloadTaskStatus.failed)
+                TextButton(
+                  onPressed: () => _controller.retry(task.id),
+                  child: Text(strings.downloadRetry),
                 ),
-                const Spacer(),
-                if (task.status == DownloadTaskStatus.failed)
-                  TextButton(
-                    onPressed: () => _controller.retry(task.id),
-                    child: Text(strings.downloadRetry),
-                  ),
-                if (task.status == DownloadTaskStatus.done &&
-                    task.libraryItemId != null &&
-                    widget.onOpenLibraryItem != null)
-                  TextButton(
-                    onPressed: () =>
-                        widget.onOpenLibraryItem!(task.libraryItemId!),
-                    child: Text(strings.downloadShowInLibrary),
-                  ),
-              ],
-            ),
-          ],
-        ),
+              if (task.status == DownloadTaskStatus.done &&
+                  task.libraryItemId != null &&
+                  widget.onOpenLibraryItem != null)
+                TextButton(
+                  onPressed: () =>
+                      widget.onOpenLibraryItem!(task.libraryItemId!),
+                  child: Text(strings.downloadShowInLibrary),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -610,12 +626,12 @@ class _DownloadPageState extends State<DownloadPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(10),
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(StudioRadius.xs),
       ),
       child: Text(
         status.labelIn(strings),
-        style: TextStyle(fontSize: 11, color: color),
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
       ),
     );
   }

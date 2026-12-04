@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -70,17 +71,12 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: StudioColors.chromeCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: StudioColors.chromeOutlineStrong, width: 0.8),
-      ),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
       actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
       title: Row(
         children: <Widget>[
-          Icon(Icons.create_new_folder_outlined, color: StudioColors.primary, size: 20),
+          Icon(CupertinoIcons.folder_open, color: StudioColors.primary, size: 20),
           SizedBox(width: 8),
           Text(
             '新建影视库',
@@ -163,7 +159,7 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
               ),
               child: Row(
                 children: <Widget>[
-                  Icon(Icons.info_outline_rounded, size: 14, color: StudioColors.warmTextTertiary),
+                  Icon(CupertinoIcons.info_circle, size: 14, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -103,17 +104,12 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
     final String info = _getFileInfo();
 
     return AlertDialog(
-      backgroundColor: StudioColors.chromeCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: StudioColors.chromeOutlineStrong, width: 0.8),
-      ),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
       actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
       title: Row(
         children: <Widget>[
-          Icon(Icons.video_library_rounded, color: StudioColors.primary, size: 20),
+          Icon(CupertinoIcons.film, color: StudioColors.primary, size: 20),
           SizedBox(width: 8),
           Text(
             _isBatch ? '批量导入视频至影视库' : '导入视频至影视库',
@@ -141,7 +137,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
               ),
               child: Row(
                 children: <Widget>[
-                  Icon(Icons.movie_outlined, size: 16, color: StudioColors.warmTextTertiary),
+                  Icon(CupertinoIcons.film, size: 16, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -169,7 +165,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             // 选项 1: 在原位置关联 (Reference)
             _buildStrategyCard(
               strategy: MediaImportStrategy.link,
-              icon: Icons.link_rounded,
+              icon: CupertinoIcons.link,
               title: '在原位置关联 (Reference) · 推荐',
               subtitle: '不复制视频文件，仅在影视库条目中记录路径。极速导入且零硬盘占用；移动或删除原视频需重新定位。',
             ),
@@ -178,7 +174,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             // 选项 2: 拷贝迁移至资料库 (Copy to Library)
             _buildStrategyCard(
               strategy: MediaImportStrategy.copy,
-              icon: Icons.content_copy_rounded,
+              icon: CupertinoIcons.doc_on_doc,
               title: '拷贝迁移至影视库 (Copy to Library)',
               subtitle: '将视频完整复制到影视库条目文件夹中。影视库自包含，移动整个资料库包时不丢失视频。',
             ),

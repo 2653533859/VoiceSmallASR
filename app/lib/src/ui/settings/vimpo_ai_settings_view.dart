@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
@@ -199,18 +200,18 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: Colors.amber.withValues(alpha: 0.12),
+                color: StudioColors.warningSubtle,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+                border: Border.all(color: StudioColors.warning.withValues(alpha: 0.35)),
               ),
-              child: const Row(
+              child: Row(
                 children: <Widget>[
-                  Icon(Icons.warning_amber_rounded, size: 16, color: Colors.amber),
-                  SizedBox(width: 8),
+                  Icon(CupertinoIcons.exclamationmark_triangle, size: 16, color: StudioColors.warningText),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '当前环境无法访问系统钥匙串，API Key 仅在本次会话中保留，重启后需重新填写。',
-                      style: TextStyle(fontSize: 12, color: Colors.amber),
+                      style: TextStyle(fontSize: 12, color: StudioColors.warningText),
                     ),
                   ),
                 ],
@@ -279,7 +280,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: StudioColors.inputBorder)),
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       suffixIcon: IconButton(
-                        icon: Icon(_obscureApiKey ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 16, color: StudioColors.warmTextQuaternary),
+                        icon: Icon(_obscureApiKey ? CupertinoIcons.eye_slash : CupertinoIcons.eye, size: 16, color: StudioColors.warmTextQuaternary),
                         onPressed: () => setState(() => _obscureApiKey = !_obscureApiKey),
                       ),
                     ),
@@ -321,7 +322,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                     ),
                     icon: _isTesting
                         ? SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5, color: StudioColors.primary))
-                        : Icon(Icons.bolt_rounded, size: 14, color: StudioColors.primary),
+                        : Icon(CupertinoIcons.bolt, size: 14, color: StudioColors.primary),
                     label: Text(_isTesting ? '正在测试…' : '测试连接'),
                     onPressed: _isTesting ? null : _testConnection,
                   ),
@@ -336,7 +337,7 @@ class _VimpoAiSettingsViewState extends State<VimpoAiSettingsView> {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
                     color: _testSuccess == true ? StudioColors.successSubtle : StudioColors.errorSubtle,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(StudioRadius.sm),
                     border: Border.all(color: _testSuccess == true ? StudioColors.success : StudioColors.error, width: 0.8),
                   ),
                   child: Text(

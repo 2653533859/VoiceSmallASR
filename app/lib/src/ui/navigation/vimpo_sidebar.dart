@@ -56,7 +56,7 @@ class VimpoSidebar extends StatelessWidget {
   final Widget? messageCenterAction;
 
   static double get _topTrafficLightGap =>
-      defaultTargetPlatform == TargetPlatform.macOS ? 28 : 8;
+      defaultTargetPlatform == TargetPlatform.macOS ? 36 : 8;
 
   @override
   Widget build(BuildContext context) {
@@ -68,7 +68,7 @@ class VimpoSidebar extends StatelessWidget {
       width: panelWidth + 10,
       padding: const EdgeInsets.fromLTRB(10, 10, 0, 10),
       child: AppleGlassSurface(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(StudioRadius.panel),
         blurSigma: 26,
         border: Border.all(color: StudioColors.glassBorder, width: 0.9),
         child: collapsed
@@ -111,7 +111,7 @@ class VimpoSidebar extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: AppleInteractiveSurface(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(StudioRadius.md),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             hoverColor: StudioColors.glassHighlight,
             border: Border.all(color: StudioColors.glassBorder, width: 0.8),
@@ -146,7 +146,7 @@ class VimpoSidebar extends StatelessWidget {
                       Text(
                         libraryName,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: FontWeight.w700,
                           color: StudioColors.textPrimary,
                           letterSpacing: -0.1,
@@ -157,7 +157,7 @@ class VimpoSidebar extends StatelessWidget {
                       Text(
                         context.ui('%1 部影片', <Object>[videoCount]),
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11,
                           color: StudioColors.warmTextTertiary,
                         ),
                       ),
@@ -238,49 +238,44 @@ class VimpoSidebar extends StatelessWidget {
 
         // 底部固定卡片：反馈问题与建议
         Padding(
-          padding: EdgeInsets.all(12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+          padding: const EdgeInsets.all(12),
+          child: AppleInteractiveSurface(
+            borderRadius: BorderRadius.circular(StudioRadius.md),
+            padding: const EdgeInsets.all(10),
+            hoverColor: StudioColors.glassHighlight,
+            border: Border.all(color: StudioColors.glassBorder, width: 0.8),
             onTap: onFeedback,
-            child: Container(
-              padding: EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: StudioColors.chromeCard,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: StudioColors.chromeOutline, width: 0.8),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    Icons.chat_bubble_outline_rounded,
-                    size: 16,
-                    color: StudioColors.primary,
-                  ),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          context.ui('反馈问题与建议'),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: StudioColors.textPrimary,
-                          ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  CupertinoIcons.chat_bubble_text,
+                  size: 16,
+                  color: StudioColors.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        context.ui('反馈问题与建议'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: StudioColors.textPrimary,
                         ),
-                        Text(
-                          context.ui('直接写给开发者'),
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: StudioColors.warmTextTertiary,
-                          ),
+                      ),
+                      Text(
+                        context.ui('直接写给开发者'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: StudioColors.warmTextTertiary,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -299,7 +294,7 @@ class VimpoSidebar extends StatelessWidget {
         Tooltip(
           message: libraryName,
           child: AppleInteractiveSurface(
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(StudioRadius.md),
             onTap: onSwitchLibrary,
             child: Container(
               width: 34,
@@ -377,16 +372,14 @@ class VimpoSidebar extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: 12),
           child: Tooltip(
             message: context.ui('反馈问题与建议'),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(8),
+            child: AppleInteractiveSurface(
+              borderRadius: BorderRadius.circular(StudioRadius.md),
+              padding: const EdgeInsets.all(8),
               onTap: onFeedback,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 17,
-                  color: StudioColors.primary,
-                ),
+              child: Icon(
+                CupertinoIcons.chat_bubble_text,
+                size: 17,
+                color: StudioColors.primary,
               ),
             ),
           ),
@@ -399,7 +392,7 @@ class VimpoSidebar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Center(
-        child: Container(width: 20, height: 1, color: StudioColors.chromeOutline),
+        child: Container(width: 20, height: 1, color: StudioColors.glassBorder),
       ),
     );
   }
@@ -416,7 +409,7 @@ class VimpoSidebar extends StatelessWidget {
         child: Tooltip(
           message: label,
           child: AppleInteractiveSurface(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(StudioRadius.md),
             selected: isActive,
             selectedColor: StudioColors.primary.withValues(alpha: 0.16),
             selectedBorder: Border.all(
@@ -465,7 +458,7 @@ class VimpoSidebar extends StatelessWidget {
       child: Text(
         title,
         style: TextStyle(
-          fontSize: 10.5,
+          fontSize: 11,
           fontWeight: FontWeight.w700,
           color: StudioColors.warmTextPlaceholder,
           letterSpacing: 0.2,
@@ -485,7 +478,7 @@ class VimpoSidebar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: AppleInteractiveSurface(
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(StudioRadius.md),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
         selected: isActive,
         selectedColor: StudioColors.primary.withValues(alpha: 0.16),

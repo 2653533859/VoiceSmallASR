@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
@@ -774,7 +775,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             Row(
               children: <Widget>[
                 Icon(
-                  online ? Icons.cloud_done_outlined : Icons.graphic_eq,
+                  online ? CupertinoIcons.cloud_fill : CupertinoIcons.waveform,
                   size: 16,
                   color: StudioColors.textMuted,
                 ),
@@ -907,7 +908,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       VideoSubtitleDisplayMode.translation => '纯译文',
       VideoSubtitleDisplayMode.off => '字幕关闭',
     };
-    _showOsd(Icons.subtitles_rounded, label);
+    _showOsd(CupertinoIcons.captions_bubble, label);
   }
 
   /// 按档位表步进播放速度（键盘 < / >，对标 Vimpo）；已在两端时不再变。
@@ -925,7 +926,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final double rate = steps[next];
     unawaited(_controller.setRate(rate));
     _showOsd(
-      Icons.speed_rounded,
+      CupertinoIcons.speedometer,
       '${rate.toStringAsFixed(rate == 1.0 || rate == 2.0 ? 0 : 2)}x',
     );
   }
@@ -977,7 +978,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         key: const Key('multitrackBackButton'),
                         tooltip: '返回播放器',
                         icon: Icon(
-                          Icons.arrow_back_ios_new_rounded,
+                          CupertinoIcons.chevron_back,
                           size: 14,
                           color: StudioColors.warmTextTertiary,
                         ),
@@ -1100,23 +1101,23 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (key == LogicalKeyboardKey.arrowLeft) {
       final int delta = shift ? -30 : -5;
       unawaited(seekBy(delta));
-      _showOsd(Icons.fast_rewind_rounded, '${delta}s');
+      _showOsd(CupertinoIcons.gobackward_10, '${delta}s');
       return true;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
       final int delta = shift ? 30 : 5;
       unawaited(seekBy(delta));
-      _showOsd(Icons.fast_forward_rounded, '+${delta}s');
+      _showOsd(CupertinoIcons.goforward_10, '+${delta}s');
       return true;
     }
     if (key == LogicalKeyboardKey.keyJ) {
       unawaited(seekBy(-10));
-      _showOsd(Icons.fast_rewind_rounded, '-10s');
+      _showOsd(CupertinoIcons.gobackward_10, '-10s');
       return true;
     }
     if (key == LogicalKeyboardKey.keyL) {
       unawaited(seekBy(10));
-      _showOsd(Icons.fast_forward_rounded, '+10s');
+      _showOsd(CupertinoIcons.goforward_10, '+10s');
       return true;
     }
     if (key == LogicalKeyboardKey.bracketLeft) {
@@ -1129,13 +1130,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
     if (key == LogicalKeyboardKey.arrowUp) {
       unawaited(controller.adjustVolume(5));
-      _showOsd(Icons.volume_up_rounded, '音量 ${controller.volume.round()}%');
+      _showOsd(CupertinoIcons.speaker_2_fill, '音量 ${controller.volume.round()}%');
       return true;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
       unawaited(controller.adjustVolume(-5));
       _showOsd(
-        controller.volume <= 0 ? Icons.volume_off_rounded : Icons.volume_down_rounded,
+        controller.volume <= 0 ? CupertinoIcons.speaker_slash_fill : CupertinoIcons.speaker_1_fill,
         controller.volume <= 0 ? '静音' : '音量 ${controller.volume.round()}%',
       );
       return true;
@@ -1146,7 +1147,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       final bool willPlay = !controller.playing;
       unawaited(controller.playOrPause());
       _showOsd(
-        willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded,
+        willPlay ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
         willPlay ? '播放' : '暂停',
       );
       return true;
@@ -1155,7 +1156,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       final bool willMute = !controller.muted;
       unawaited(controller.toggleMute());
       _showOsd(
-        willMute ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+        willMute ? CupertinoIcons.speaker_slash_fill : CupertinoIcons.speaker_2_fill,
         willMute ? '静音' : '音量 ${controller.volume.round()}%',
       );
       return true;
@@ -1330,7 +1331,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
                                       Icon(
-                                        Icons.play_circle_outline_rounded,
+                                        CupertinoIcons.play_circle,
                                         size: 40,
                                         color: StudioColors.primary,
                                       ),
@@ -1362,21 +1363,21 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                             FilledButton.icon(
                                               key: const Key('playerQuickOpenLocal'),
                                               onPressed: _onOpenLocalFile,
-                                              icon: const Icon(Icons.folder_open_rounded, size: 15),
+                                              icon: const Icon(CupertinoIcons.folder_open, size: 15),
                                               label: const Text('打开本地文件'),
                                             ),
                                           if (_onOpenNetworkStream != null)
                                             OutlinedButton.icon(
                                               key: const Key('playerQuickOpenStream'),
                                               onPressed: _openNetworkStream,
-                                              icon: const Icon(Icons.wifi_tethering, size: 15),
+                                              icon: const Icon(CupertinoIcons.wifi, size: 15),
                                               label: const Text('网络地址'),
                                             ),
                                           if (_onBack != null)
                                             OutlinedButton.icon(
                                               key: const Key('playerQuickOpenLibrary'),
                                               onPressed: _onBack,
-                                              icon: const Icon(Icons.video_library_outlined, size: 15),
+                                              icon: const Icon(CupertinoIcons.film, size: 15),
                                               label: const Text('浏览片库'),
                                             ),
                                         ],
@@ -1407,7 +1408,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
                                       Icon(
-                                        Icons.auto_awesome_rounded,
+                                        CupertinoIcons.sparkles,
                                         size: 14,
                                         color: StudioColors.primary,
                                       ),
@@ -1444,7 +1445,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                         ),
                                         tooltip: '关闭提示',
                                         icon: Icon(
-                                          Icons.close_rounded,
+                                          CupertinoIcons.xmark,
                                           size: 14,
                                           color: StudioColors.warmTextTertiary,
                                         ),
@@ -1703,8 +1704,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 1.5),
                 ),
                 child: const Icon(
-                  Icons.play_arrow_rounded,
-                  size: 44,
+                  CupertinoIcons.play_fill,
+                  size: 38,
                   color: Colors.white,
                 ),
               ),
@@ -1736,9 +1737,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   height: 48,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: const Color(0xCC181512),
+                    color: StudioColors.playerControlBar.withValues(alpha: 0.85),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x40FFFFFF), width: 0.8),
+                    border: Border.all(color: StudioColors.playerDivider, width: 0.9),
                   ),
                   child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints hudBox) {
@@ -1750,9 +1751,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(minWidth: 30, minHeight: 32),
                       icon: Icon(
-                        _controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                        _controller.playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
                         color: Colors.white,
-                        size: 20,
+                        size: 18,
                       ),
                       onPressed: () => unawaited(_controller.playOrPause()),
                     ),
@@ -1762,7 +1763,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
                         tooltip: '上一帧 ([)',
-                        icon: const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 18),
+                        icon: const Icon(CupertinoIcons.backward_end_fill, color: Colors.white, size: 15),
                         onPressed: () => unawaited(_controller.stepFrames(-1)),
                       ),
                       IconButton(
@@ -1770,17 +1771,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
                         tooltip: '下一帧 (])',
-                        icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 18),
+                        icon: const Icon(CupertinoIcons.forward_end_fill, color: Colors.white, size: 15),
                         onPressed: () => unawaited(_controller.stepFrames(1)),
                       ),
                     ],
                     const SizedBox(width: 4),
                     Text(
                       '${_formatSeconds(currentSec)} / ${_formatSeconds(totalSec)}',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
+                      style: StudioTypography.mono(
                         fontSize: compactHud ? 10 : 11,
-                        color: const Color(0xFFEDEDED),
+                        color: StudioColors.playerText,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1803,13 +1803,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF26211E),
+                        color: StudioColors.playerDivider.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          const Icon(Icons.chat_bubble_outline_rounded, size: 12, color: Color(0xFFD97706)),
+                          Icon(CupertinoIcons.captions_bubble, size: 12, color: StudioColors.primary),
                           const SizedBox(width: 4),
                           Text(
                             switch (_subtitleDisplayMode) {
@@ -1818,7 +1818,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                               VideoSubtitleDisplayMode.translation => '纯译文',
                               VideoSubtitleDisplayMode.off => '字幕关闭',
                             },
-                            style: const TextStyle(fontSize: 10.5, color: Color(0xFFEDEDED), fontWeight: FontWeight.w600),
+                            style: const TextStyle(fontSize: 10.5, color: StudioColors.playerText, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
@@ -1834,20 +1834,20 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       tooltip: _controller.muted ? '取消静音 (M)' : '静音 (M)',
                       icon: Icon(
                         _controller.muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
+                            ? CupertinoIcons.speaker_slash_fill
+                            : CupertinoIcons.speaker_2_fill,
                         color: _controller.muted
                             ? StudioColors.primary
                             : Colors.white,
-                        size: 17,
+                        size: 16,
                       ),
                       onPressed: () {
                         final bool willMute = !_controller.muted;
                         unawaited(_controller.toggleMute());
                         _showOsd(
                           willMute
-                              ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded,
+                              ? CupertinoIcons.speaker_slash_fill
+                              : CupertinoIcons.speaker_2_fill,
                           willMute ? '静音' : '音量 ${_controller.volume.round()}%',
                         );
                       },
@@ -1861,7 +1861,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     onSelected: (double rate) {
                       unawaited(_controller.setRate(rate));
                       _showOsd(
-                        Icons.speed_rounded,
+                        CupertinoIcons.speedometer,
                         '${rate.toStringAsFixed(rate == 1.0 || rate == 2.0 ? 0 : 2)}x',
                       );
                     },
@@ -1884,8 +1884,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             children: <Widget>[
                               Icon(
                                 (_controller.rate - r).abs() < 0.01
-                                    ? Icons.check_rounded
-                                    : Icons.speed_rounded,
+                                    ? CupertinoIcons.checkmark_alt
+                                    : CupertinoIcons.speedometer,
                                 size: 14,
                                 color: (_controller.rate - r).abs() < 0.01
                                     ? StudioColors.primary
@@ -1901,12 +1901,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF26211E),
+                        color: StudioColors.playerDivider.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
                         '${_controller.rate.toStringAsFixed(_controller.rate == 1.0 ? 0 : 2)}x',
-                        style: const TextStyle(fontSize: 11, color: Color(0xFFEDEDED), fontWeight: FontWeight.w600),
+                        style: const TextStyle(fontSize: 11, color: StudioColors.playerText, fontWeight: FontWeight.w600),
                       ),
                     ),
                   ),
@@ -1914,7 +1914,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   // 全屏 (F；Esc 退出)
                   IconButton(
                     tooltip: '全屏播放 (F)',
-                    icon: const Icon(Icons.fullscreen_rounded, size: 20, color: Colors.white),
+                    icon: const Icon(CupertinoIcons.fullscreen, size: 17, color: Colors.white),
                     onPressed: () => unawaited(_toggleFullscreen()),
                   ),
                 ],
@@ -2048,7 +2048,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   ),
-                  icon: Icon(Icons.translate_rounded, size: 12, color: StudioColors.primary),
+                  icon: Icon(CupertinoIcons.globe, size: 12, color: StudioColors.primary),
                   label: Text('翻译为中文', style: TextStyle(fontSize: 11, color: StudioColors.primary)),
                   onPressed: _onTranslate,
                 ),
@@ -2059,7 +2059,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   ),
-                  icon: Icon(Icons.file_upload_outlined, size: 12, color: StudioColors.warmTextTertiary),
+                  icon: Icon(CupertinoIcons.arrow_up_doc, size: 12, color: StudioColors.warmTextTertiary),
                   label: Text('导出字幕', style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
                   onPressed: _onExport,
                 ),
@@ -2070,13 +2070,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   ),
-                  icon: Icon(Icons.save_outlined, size: 12, color: StudioColors.warmTextTertiary),
+                  icon: Icon(CupertinoIcons.tray_arrow_down, size: 12, color: StudioColors.warmTextTertiary),
                   label: Text('保存项目', style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary)),
                   onPressed: _onSaveProject,
                 ),
               IconButton(
                 tooltip: '复制完整字幕文稿',
-                icon: Icon(Icons.copy_rounded, size: 13, color: StudioColors.warmTextTertiary),
+                icon: Icon(CupertinoIcons.doc_on_doc, size: 13, color: StudioColors.warmTextTertiary),
                 onPressed: _copyAllTranscript,
               ),
             ],
@@ -2101,7 +2101,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     color: StudioColors.warmTextPlaceholder,
                   ),
                   prefixIcon: Icon(
-                    Icons.search_rounded,
+                    CupertinoIcons.search,
                     size: 14,
                     color: StudioColors.warmTextFaint,
                   ),
@@ -2114,7 +2114,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       : IconButton(
                           padding: EdgeInsets.zero,
                           icon: Icon(
-                            Icons.close_rounded,
+                            CupertinoIcons.xmark,
                             size: 13,
                             color: StudioColors.warmTextFaint,
                           ),
@@ -2187,14 +2187,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(Icons.subtitles_off_outlined, size: 36, color: StudioColors.warmTextPlaceholder),
+                  Icon(CupertinoIcons.captions_bubble, size: 36, color: StudioColors.warmTextPlaceholder),
                   const SizedBox(height: 10),
                   Text('当前视频暂无字幕分段', style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary)),
                   if (_onTranscribe != null) ...<Widget>[
                     const SizedBox(height: 14),
                     OutlinedButton.icon(
                       onPressed: _onTranscribe,
-                      icon: Icon(Icons.transcribe_rounded, size: 14, color: StudioColors.primary),
+                      icon: Icon(CupertinoIcons.waveform, size: 14, color: StudioColors.primary),
                       label: Text('开始识别字幕', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(color: StudioColors.inputBorder),
@@ -2332,7 +2332,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
                             padding: EdgeInsets.zero,
-                            icon: Icon(Icons.copy_rounded, color: StudioColors.warmTextPlaceholder),
+                            icon: Icon(CupertinoIcons.doc_on_doc, color: StudioColors.warmTextPlaceholder),
                             onPressed: () async {
                               final String copyText = trans.isNotEmpty ? '$trans\n${s.text}' : s.text;
                               await Clipboard.setData(ClipboardData(text: copyText));
@@ -2356,7 +2356,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                               padding: EdgeInsets.zero,
-                              icon: Icon(Icons.refresh_rounded, color: StudioColors.warmTextPlaceholder),
+                              icon: Icon(CupertinoIcons.arrow_clockwise, color: StudioColors.warmTextPlaceholder),
                               onPressed: () => _onRetranslateSegment?.call(index),
                             ),
                         ],
@@ -2423,7 +2423,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             ),
             child: Row(
               children: <Widget>[
-                Icon(Icons.bookmark_add_rounded, color: StudioColors.primary, size: 18),
+                Icon(CupertinoIcons.bookmark_fill, color: StudioColors.primary, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -2465,7 +2465,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             '${formatClipTimestamp(clip.start)} - ${formatClipTimestamp(clip.end)} (${((clip.end - clip.start).inMilliseconds / 1000).toStringAsFixed(1)}s)',
                             style: TextStyle(fontSize: 11, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
                           ),
-                          trailing: Icon(Icons.play_circle_outline_rounded, size: 20, color: StudioColors.primary),
+                          trailing: Icon(CupertinoIcons.play_circle, size: 20, color: StudioColors.primary),
                           onTap: () {
                             unawaited(_controller.seek(clip.start));
                           },
@@ -2530,7 +2530,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           onPressed: _onSuggestHighlights == null || _clipSuggestLoading
               ? null
               : () => unawaited(_generateClipSuggestions()),
-          icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+          icon: const Icon(CupertinoIcons.sparkles, size: 15),
           label: Text(
             _clipSuggestLoading ? '正在挑选…' : 'AI 挑精彩片段',
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
@@ -2620,7 +2620,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 trailing: IconButton(
                   tooltip: '存为片段',
                   icon: Icon(
-                    Icons.bookmark_add_outlined,
+                    CupertinoIcons.bookmark,
                     size: 18,
                     color: StudioColors.primary,
                   ),

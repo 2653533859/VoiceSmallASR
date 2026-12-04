@@ -3,6 +3,7 @@ library;
 
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
@@ -154,6 +155,62 @@ class _AppleInteractiveSurfaceState extends State<AppleInteractiveSurface> {
             ),
             child: widget.child,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Apple 风格统一下拉选择器：圆角玻璃胶囊外壳 + 14px 圆角弹出菜单。
+class AppleDropdown<T> extends StatelessWidget {
+  const AppleDropdown({
+    super.key,
+    this.dropdownKey,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+    this.height = 32,
+  });
+
+  final Key? dropdownKey;
+  final T? value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: StudioColors.glassSurface,
+        borderRadius: BorderRadius.circular(StudioRadius.md),
+        border: Border.all(color: StudioColors.glassBorder, width: 0.8),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          key: dropdownKey,
+          value: value,
+          isDense: true,
+          borderRadius: BorderRadius.circular(StudioRadius.lg),
+          dropdownColor: StudioColors.chromeCard,
+          elevation: 10,
+          icon: Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Icon(
+              CupertinoIcons.chevron_up_chevron_down,
+              size: 13,
+              color: StudioColors.warmTextTertiary,
+            ),
+          ),
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: StudioColors.textPrimary,
+          ),
+          items: items,
+          onChanged: onChanged,
         ),
       ),
     );

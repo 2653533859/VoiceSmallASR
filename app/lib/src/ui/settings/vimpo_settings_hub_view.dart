@@ -1,7 +1,7 @@
 /// 统一设置中心：内部分段页签（通用 / 语音识别 / AI 服务 / 翻译）。
 library;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
@@ -15,10 +15,10 @@ import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 enum VimpoSettingsTab {
-  general('通用', Icons.tune_rounded),
-  speech('语音识别', Icons.graphic_eq_rounded),
-  ai('AI 服务', Icons.auto_awesome_outlined),
-  translate('翻译', Icons.translate_rounded);
+  general('通用', CupertinoIcons.slider_horizontal_3),
+  speech('语音识别', CupertinoIcons.waveform),
+  ai('AI 服务', CupertinoIcons.sparkles),
+  translate('翻译', CupertinoIcons.globe);
 
   const VimpoSettingsTab(this.label, this.icon);
   final String label;
@@ -90,10 +90,10 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                       child: Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: StudioColors.background,
-                          borderRadius: BorderRadius.circular(10),
+                          color: StudioColors.glassSurface,
+                          borderRadius: BorderRadius.circular(StudioRadius.xl),
                           border: Border.all(
-                            color: StudioColors.chromeOutline,
+                            color: StudioColors.glassBorder,
                             width: 0.8,
                           ),
                         ),
@@ -105,7 +105,7 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                               padding: const EdgeInsets.symmetric(horizontal: 2),
                               child: AppleInteractiveSurface(
                                 key: Key('settingsTab_${tab.name}'),
-                                borderRadius: BorderRadius.circular(7),
+                                borderRadius: BorderRadius.circular(StudioRadius.md),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 12,
                                   vertical: 6,
@@ -132,7 +132,7 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                                     Text(
                                       tab.label,
                                       style: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: 12,
                                         fontWeight: selected
                                             ? FontWeight.w700
                                             : FontWeight.w500,

@@ -5,17 +5,18 @@ import 'package:flutter/material.dart';
 
 /// 全局可选的主题强调色方案（6 种风格对齐现代 macOS 规范）。
 enum AppThemeAccent {
-  amber('暖曜琥珀', Color(0xFFD97706), Color(0xFFF59E0B)),
-  blue('极光冰蓝', Color(0xFF0284C7), Color(0xFF38BDF8)),
-  green('翡翠青绿', Color(0xFF059669), Color(0xFF34D399)),
-  purple('紫罗星芒', Color(0xFF7C3AED), Color(0xFFA78BFA)),
-  rose('赤红玛瑙', Color(0xFFE11D48), Color(0xFFFB7185)),
-  mono('钛金极简', Color(0xFF71717A), Color(0xFFA1A1AA));
+  amber('暖曜琥珀', Color(0xFFD97706), Color(0xFFF59E0B), Color(0xFF141210)),
+  blue('极光冰蓝', Color(0xFF0284C7), Color(0xFF38BDF8), Color(0xFFFFFFFF)),
+  green('翡翠青绿', Color(0xFF059669), Color(0xFF34D399), Color(0xFFFFFFFF)),
+  purple('紫罗星芒', Color(0xFF7C3AED), Color(0xFFA78BFA), Color(0xFFFFFFFF)),
+  rose('赤红玛瑙', Color(0xFFE11D48), Color(0xFFFB7185), Color(0xFFFFFFFF)),
+  mono('钛金极简', Color(0xFF71717A), Color(0xFFA1A1AA), Color(0xFFFFFFFF));
 
-  const AppThemeAccent(this.label, this.primary, this.highlight);
+  const AppThemeAccent(this.label, this.primary, this.highlight, this.onPrimary);
   final String label;
   final Color primary;
   final Color highlight;
+  final Color onPrimary;
 
   static AppThemeAccent fromName(String? name) {
     for (final AppThemeAccent a in values) {
@@ -23,6 +24,47 @@ enum AppThemeAccent {
     }
     return AppThemeAccent.amber;
   }
+}
+
+/// 统一圆角阶梯（Apple Liquid Glass 桌面规范：柔和但有清晰主次梯度）。
+abstract final class StudioRadius {
+  static const double xs = 6; // 微型角标 / 语种标牌
+  static const double sm = 8; // 标准按钮 / 输入框
+  static const double md = 12; // 设置卡 / 导航条 / 内嵌分段按钮 / 弹窗
+  static const double lg = 14; // 玻璃表面 / 媒体封面 / 弹出菜单 / HUD
+  static const double xl = 16; // 悬浮顶栏 / 分段容器 / 玻璃弹窗
+  static const double panel = 18; // 悬浮侧边栏外框
+  static const double pill = 999; // 全圆角胶囊
+}
+
+/// 4px 基准间距标尺。
+abstract final class StudioSpacing {
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 20;
+  static const double xxl = 24;
+}
+
+/// 排印辅助工具：等宽数字锁定（防止时码/倒计时跳动）。
+abstract final class StudioTypography {
+  static const List<FontFeature> tabularFigures = <FontFeature>[
+    FontFeature.tabularFigures(),
+  ];
+
+  static TextStyle mono({
+    double fontSize = 12,
+    FontWeight fontWeight = FontWeight.w500,
+    Color? color,
+  }) =>
+      TextStyle(
+        fontFamily: 'monospace',
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        fontFeatures: tabularFigures,
+      );
 }
 
 /// 语义颜色表。
@@ -42,8 +84,9 @@ abstract final class StudioColors {
   static const Color playerText = Color(0xFFE4E4E7);
   static const Color playerTextMuted = Color(0xFF9A9AA2);
 
-  /// 强调色填充上的文字/图标前景（如琥珀按钮上的深色文字），两种主题下都不变。
-  static const Color onPrimary = Color(0xFF141210);
+  /// 强调色填充上的文字/图标前景，随当前强调色切换以保证可读对比度
+  /// （如暖曜琥珀配深黑曜字 #141210，深饱和强调色配纯白字 #FFFFFF）。
+  static Color onPrimary = const Color(0xFF141210);
 
   /// 说话人标签色谱（柔和低饱和度，两种主题共用）。
   static const List<Color> speakerPills = <Color>[
@@ -86,6 +129,7 @@ abstract final class StudioColors {
   static const Color _darkWarmTextFaint = Color(0xFF7A7269);
   static const Color _darkWarmTextPlaceholder = Color(0xFF6B635B);
   static const Color _darkSuccessText = Color(0xFF34D399);
+  static const Color _darkWarningText = Color(0xFFFBBF24);
   static const Color _darkErrorText = Color(0xFFF87171);
   static const Color _darkInfo = Color(0xFF3B82F6);
   static const Color _darkOnPrimarySubtle = Color(0xFFFFFBEB); // 强调色淡底上的文字
@@ -119,6 +163,7 @@ abstract final class StudioColors {
   static const Color _lightWarmTextFaint = Color(0xFF958C83);
   static const Color _lightWarmTextPlaceholder = Color(0xFFA69D93);
   static const Color _lightSuccessText = Color(0xFF047857);
+  static const Color _lightWarningText = Color(0xFFB45309);
   static const Color _lightErrorText = Color(0xFFDC2626);
   static const Color _lightInfo = Color(0xFF1D4ED8);
 
@@ -155,6 +200,7 @@ abstract final class StudioColors {
   static Color successText = _darkSuccessText;
   static Color warning = Color(0xFFF59E0B);
   static Color warningSubtle = _darkWarningSubtle;
+  static Color warningText = _darkWarningText;
   static Color error = Color(0xFFEF4444);
   static Color errorSubtle = _darkErrorSubtle;
   static Color errorText = _darkErrorText;
@@ -174,12 +220,12 @@ abstract final class StudioColors {
   static Color warmTextFaint = _darkWarmTextFaint;
   static Color warmTextPlaceholder = _darkWarmTextPlaceholder;
 
-  // Apple Glass 毛玻璃层次色（随明暗切换）
-  static Color glassSurface = const Color(0xB81E1C1A);
-  static Color glassElevated = const Color(0xD6262320);
+  // Apple Glass 毛玻璃层次色（随明暗切换，初值与暗色 applyTheme 保持一致）
+  static Color glassSurface = const Color(0xCC1E1C1A);
+  static Color glassElevated = const Color(0xE0262320);
   static Color glassHighlight = const Color(0x14FFFFFF);
   static Color glassBorder = const Color(0x1FFFFFFF);
-  static Color glassSidebar = const Color(0xCC161412);
+  static Color glassSidebar = const Color(0xD8161412);
 
   /// 按当前明暗与强调色整体刷新语义色。必须在构造 MaterialApp 之前调用，
   /// 否则命令式取值（[StudioColors] 的公开字段）会落后于 Material 主题一帧。
@@ -221,6 +267,7 @@ abstract final class StudioColors {
     primaryBright = isDark ? accent.highlight : accent.primary;
     // 琥珀 0x60 与 0x30 的透明度按 /255 精确还原，保证暗色像素不变。
     primaryWash = accent.primary.withValues(alpha: isDark ? 96 / 255 : 0.5);
+    onPrimary = accent.onPrimary;
     onPrimarySubtle = isDark ? _darkOnPrimarySubtle : accent.primary;
     borderActive = accent.primary;
     activeSegmentBg = primarySubtle;
@@ -235,6 +282,7 @@ abstract final class StudioColors {
     successText = isDark ? _darkSuccessText : _lightSuccessText;
     warning = const Color(0xFFF59E0B);
     warningSubtle = isDark ? _darkWarningSubtle : _lightWarningSubtle;
+    warningText = isDark ? _darkWarningText : _lightWarningText;
     error = const Color(0xFFEF4444);
     errorSubtle = isDark ? _darkErrorSubtle : _lightErrorSubtle;
     errorText = isDark ? _darkErrorText : _lightErrorText;
@@ -286,6 +334,7 @@ class StudioTheme {
     final bool isDark = brightness == Brightness.dark;
     final Color primary = accent.primary;
     final Color highlight = accent.highlight;
+    final Color onPrimary = accent.onPrimary;
     final Color background = isDark ? StudioColors._darkBackground : StudioColors._lightBackground;
     final Color surface = isDark ? StudioColors._darkSurface : StudioColors._lightSurface;
     final Color surfaceElevated = isDark ? StudioColors._darkSurfaceElevated : StudioColors._lightSurfaceElevated;
@@ -301,18 +350,24 @@ class StudioTheme {
       surfaceContainerLowest: background,
       surfaceContainerLow: isDark ? StudioColors._darkSurfaceSubtle : StudioColors._lightSurfaceSubtle,
       surfaceContainer: surfaceElevated,
-      surfaceContainerHigh: border,
-      surfaceContainerHighest: highlight,
+      surfaceContainerHigh: isDark ? StudioColors._darkChromeFill : StudioColors._lightChromePanel,
+      surfaceContainerHighest: isDark ? StudioColors._darkChromeOutlineStrong : StudioColors._lightChromeFill,
+      surfaceTint: Colors.transparent,
       onSurface: textPrimary,
       onSurfaceVariant: textSecondary,
       outline: border,
       outlineVariant: isDark ? StudioColors._darkBorderSubtle : StudioColors._lightBorderSubtle,
       primary: primary,
-      onPrimary: Colors.white,
+      onPrimary: onPrimary,
       primaryContainer: isDark
           ? Color.lerp(primary, Colors.black, 0.75)!
           : Color.lerp(primary, Colors.white, 0.85)!,
       onPrimaryContainer: isDark ? Colors.white : primary,
+      secondary: isDark ? StudioColors._darkWarmTextTertiary : StudioColors._lightWarmTextTertiary,
+      onSecondary: onPrimary,
+      secondaryContainer: isDark ? StudioColors._darkChromeFill : StudioColors._lightChromeFill,
+      onSecondaryContainer: textPrimary,
+      tertiary: highlight,
       error: const Color(0xFFEF4444),
       errorContainer: isDark ? StudioColors._darkErrorSubtle : StudioColors._lightErrorSubtle,
       onErrorContainer: const Color(0xFFEF4444),
@@ -324,6 +379,45 @@ class StudioTheme {
       colorScheme: colorScheme,
       scaffoldBackgroundColor: background,
       visualDensity: VisualDensity.adaptivePlatformDensity,
+      textTheme: TextTheme(
+        headlineSmall: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          color: textPrimary,
+          letterSpacing: -0.4,
+        ),
+        titleMedium: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: textPrimary,
+          letterSpacing: -0.2,
+        ),
+        titleSmall: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          color: textPrimary,
+        ),
+        bodyMedium: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w400,
+          color: textPrimary,
+        ),
+        bodySmall: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w400,
+          color: textSecondary,
+        ),
+        labelMedium: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: textPrimary,
+        ),
+        labelSmall: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: textSecondary,
+        ),
+      ),
       dividerColor: border,
       dividerTheme: DividerThemeData(
         color: border,
@@ -349,7 +443,7 @@ class StudioTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: border, width: 1),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(StudioRadius.lg),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
@@ -358,23 +452,70 @@ class StudioTheme {
         elevation: 14,
         shadowColor: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(StudioRadius.lg),
           side: BorderSide(color: border, width: 0.8),
         ),
         menuPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
         textStyle: TextStyle(
-          fontSize: 12.5,
+          fontSize: 13,
           fontWeight: FontWeight.w500,
           color: textPrimary,
         ),
       ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: isDark
+            ? const Color(0xF2211D1A)
+            : const Color(0xFAFFFFFF),
+        surfaceTintColor: Colors.transparent,
+        elevation: 20,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.50 : 0.16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(StudioRadius.xl),
+          side: BorderSide(
+            color: isDark
+                ? const Color(0x24FFFFFF)
+                : const Color(0x18000000),
+            width: 0.9,
+          ),
+        ),
+        titleTextStyle: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          color: textPrimary,
+        ),
+        contentTextStyle: TextStyle(
+          fontSize: 13,
+          color: textSecondary,
+          height: 1.4,
+        ),
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: isDark
+              ? const Color(0xEB262320)
+              : const Color(0xEB181512),
+          borderRadius: BorderRadius.circular(StudioRadius.sm),
+          border: Border.all(
+            color: const Color(0x24FFFFFF),
+            width: 0.6,
+          ),
+        ),
+        textStyle: const TextStyle(
+          fontSize: 11,
+          color: Colors.white,
+          fontWeight: FontWeight.w500,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: primary,
-          foregroundColor: Colors.white,
+          foregroundColor: onPrimary,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(StudioRadius.sm),
+          ),
           textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
         ),
       ),
@@ -383,7 +524,9 @@ class StudioTheme {
           foregroundColor: textPrimary,
           side: BorderSide(color: border, width: 1),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(StudioRadius.sm),
+          ),
           textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
         ),
       ),
@@ -391,7 +534,9 @@ class StudioTheme {
         style: TextButton.styleFrom(
           foregroundColor: primary,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(StudioRadius.sm),
+          ),
           textStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13),
         ),
       ),
@@ -399,15 +544,15 @@ class StudioTheme {
         filled: true,
         fillColor: isDark ? StudioColors._darkSurface : const Color(0xFFF5F3EF),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(StudioRadius.sm),
           borderSide: BorderSide(color: border),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(StudioRadius.sm),
           borderSide: BorderSide(color: border),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(StudioRadius.sm),
           borderSide: BorderSide(color: primary, width: 1.5),
         ),
       ),

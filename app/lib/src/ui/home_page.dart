@@ -3304,6 +3304,7 @@ class _HomePageState extends State<HomePage> {
                 ],
               )
             : contentWithErrors;
+        final bool isDarkCanvas = Theme.of(context).brightness == Brightness.dark;
         return Scaffold(
           backgroundColor: StudioColors.background,
           body: DecoratedBox(
@@ -3312,7 +3313,7 @@ class _HomePageState extends State<HomePage> {
                 center: const Alignment(-0.4, -0.7),
                 radius: 1.35,
                 colors: <Color>[
-                  StudioColors.primary.withValues(alpha: 0.07),
+                  StudioColors.primary.withValues(alpha: isDarkCanvas ? 0.07 : 0.025),
                   StudioColors.background,
                 ],
               ),

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'package:vsasr_app/src/diagnostics/feedback_center.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class FeedbackDialog extends StatefulWidget {
   const FeedbackDialog({
@@ -171,7 +172,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                   _status!,
                   key: const Key('feedbackStatus'),
                   style: TextStyle(
-                    color: _sent ? Colors.green : theme.colorScheme.error,
+                    color: _sent ? StudioColors.successText : StudioColors.errorText,
                   ),
                 ),
               ],

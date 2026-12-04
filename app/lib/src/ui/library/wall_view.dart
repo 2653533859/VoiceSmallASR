@@ -12,8 +12,8 @@ import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 /// 影视墙网格的内边距与列间距（与 Vimpo 卡片墙一致）。
-const double kWallGridPadding = 20;
-const double kWallGridSpacing = 18;
+const double kWallGridPadding = StudioSpacing.xl;
+const double kWallGridSpacing = StudioSpacing.xl;
 
 /// 每张卡片的最小宽度：再窄元数据行（标牌 + 行数 + 时长）会右溢，
 /// 16/13 比例给的高度也放不下封面加两行文字（真字体探针实测卡片 ≤190 宽开始溢出）。
@@ -202,7 +202,7 @@ class _WallViewState extends State<WallView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.download_rounded, size: 40, color: StudioColors.primary),
+            Icon(CupertinoIcons.arrow_down_circle, size: 40, color: StudioColors.primary),
             const SizedBox(height: 10),
             Text(
               '松开即可导入到当前影视库',
@@ -224,7 +224,7 @@ class _WallViewState extends State<WallView> {
       children: <Widget>[
         // 顶部工具栏：链接输入与快速导入 (Apple Glass 悬浮胶囊)
         AppleGlassSurface(
-          margin: const EdgeInsets.fromLTRB(24, 16, 24, 12),
+          margin: const EdgeInsets.fromLTRB(kWallGridPadding, 16, kWallGridPadding, 12),
           padding: const EdgeInsets.symmetric(horizontal: 14),
           borderRadius: BorderRadius.circular(21),
           blurSigma: 20,
@@ -243,7 +243,7 @@ class _WallViewState extends State<WallView> {
                   controller: _linkController,
                   onSubmitted: _handleLinkSubmit,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13,
                     color: StudioColors.textPrimary,
                   ),
                   decoration: InputDecoration(
@@ -263,7 +263,7 @@ class _WallViewState extends State<WallView> {
               // [+ 添加视频 / 本地文件] Apple 风格弹性胶囊按钮
               AppleInteractiveSurface(
                 key: const Key('pickAudioFile'),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(StudioRadius.lg),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                 hoverColor: StudioColors.primary.withValues(alpha: 0.16),
                 border: Border.all(
@@ -274,12 +274,12 @@ class _WallViewState extends State<WallView> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Icon(Icons.add_rounded, size: 14, color: StudioColors.primary),
+                    Icon(CupertinoIcons.plus, size: 14, color: StudioColors.primary),
                     const SizedBox(width: 4),
                     Text(
                       '添加视频',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: StudioColors.textPrimary,
                       ),
@@ -296,11 +296,11 @@ class _WallViewState extends State<WallView> {
         // 搜索与状态筛选栏（Apple Glass 分段胶囊）
         if (widget.items.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
+            padding: const EdgeInsets.fromLTRB(kWallGridPadding, 0, kWallGridPadding, 12),
             child: Row(
               children: <Widget>[
                 AppleGlassSurface(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(StudioRadius.xl),
                   blurSigma: 14,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: SizedBox(
@@ -326,7 +326,7 @@ class _WallViewState extends State<WallView> {
                             decoration: InputDecoration(
                               hintText: '搜索影片标题…',
                               hintStyle: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 color: StudioColors.warmTextPlaceholder,
                               ),
                               border: InputBorder.none,
@@ -354,12 +354,12 @@ class _WallViewState extends State<WallView> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: AppleGlassSurface(
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(StudioRadius.xl),
                       blurSigma: 14,
                       padding: const EdgeInsets.all(3),
                       child: Row(
@@ -367,7 +367,7 @@ class _WallViewState extends State<WallView> {
                         children: _WallSubtitleFilter.values.map((_WallSubtitleFilter f) {
                           final bool selected = _filter == f;
                           return AppleInteractiveSurface(
-                            borderRadius: BorderRadius.circular(13),
+                            borderRadius: BorderRadius.circular(StudioRadius.md),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
                               vertical: 4,
@@ -383,7 +383,7 @@ class _WallViewState extends State<WallView> {
                             child: Text(
                               f.label,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 fontWeight:
                                     selected ? FontWeight.w700 : FontWeight.w500,
                                 color: selected
@@ -430,9 +430,9 @@ class _WallViewState extends State<WallView> {
                     }).toList();
                   },
                   child: AppleGlassSurface(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(StudioRadius.xl),
                     blurSigma: 14,
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
@@ -441,11 +441,11 @@ class _WallViewState extends State<WallView> {
                           size: 13,
                           color: StudioColors.primary,
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 4),
                         Text(
                           _sortOrder.label,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
                             color: StudioColors.textPrimary,
                           ),
@@ -506,9 +506,9 @@ class _WallViewState extends State<WallView> {
           height: 32,
           padding: const EdgeInsets.symmetric(horizontal: 20),
           decoration: BoxDecoration(
-            color: StudioColors.surface,
+            color: StudioColors.glassSurface,
             border: Border(
-              top: BorderSide(color: StudioColors.border, width: 1),
+              top: BorderSide(color: StudioColors.glassBorder, width: 0.8),
             ),
           ),
           child: Row(
@@ -540,7 +540,7 @@ class _WallViewState extends State<WallView> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(Icons.filter_list_off_rounded, size: 36, color: StudioColors.textMuted),
+          Icon(CupertinoIcons.line_horizontal_3_decrease_circle, size: 36, color: StudioColors.textMuted),
           const SizedBox(height: 10),
           Text(
             '没有符合当前筛选条件的影片',
@@ -572,7 +572,7 @@ class _WallViewState extends State<WallView> {
               border: Border.all(color: StudioColors.border, width: 1),
             ),
             child: Icon(
-              Icons.video_library_outlined,
+              CupertinoIcons.film,
               size: 40,
               color: StudioColors.textMuted,
             ),
@@ -603,28 +603,24 @@ class _WallViewState extends State<WallView> {
               children: <Widget>[
                 FilledButton.icon(
                   onPressed: widget.onImportMedia,
-                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  icon: const Icon(CupertinoIcons.arrow_up_doc, size: 16),
                   label: const Text('选择音频/视频'),
                 ),
-                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: widget.onImportMedia,
-                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  icon: const Icon(CupertinoIcons.arrow_up_doc, size: 16),
                   label: const Text('导入本地视频'),
                 ),
-                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: widget.onOpenProject,
-                  icon: const Icon(Icons.folder_open_outlined, size: 16),
+                  icon: const Icon(CupertinoIcons.folder_open, size: 16),
                   label: const Text('打开项目'),
                 ),
-                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: widget.onOpenProject,
-                  icon: const Icon(Icons.folder_open_outlined, size: 16),
+                  icon: const Icon(CupertinoIcons.folder_open, size: 16),
                   label: const Text('打开已有项目'),
                 ),
-                const SizedBox(width: 8),
                 const OutlinedButton(
                   onPressed: null,
                   child: Text('导出字幕'),

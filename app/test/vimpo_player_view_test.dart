@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -395,7 +396,7 @@ void main() {
     expect(backend.currentPosition, const Duration(seconds: 10));
 
     // 书签按钮把建议存成片段。
-    await tester.tap(find.byIcon(Icons.bookmark_add_outlined));
+    await tester.tap(find.byIcon(CupertinoIcons.bookmark));
     await tester.pump();
     expect(saved, hasLength(1));
     expect(saved.single.label, '高能开场');

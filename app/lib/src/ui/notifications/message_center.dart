@@ -2,6 +2,7 @@
 /// 替代全宽底部 SnackBar 遮挡界面的提示方式。
 library;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -104,8 +105,8 @@ class MessageCenterButton extends StatelessWidget {
             children: <Widget>[
               Icon(
                 unread > 0
-                    ? Icons.notifications_active_outlined
-                    : Icons.notifications_none_rounded,
+                    ? CupertinoIcons.bell_fill
+                    : CupertinoIcons.bell,
                 size: iconSize,
                 color: unread > 0
                     ? StudioColors.primary
@@ -119,7 +120,7 @@ class MessageCenterButton extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                     decoration: BoxDecoration(
                       color: StudioColors.primary,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(StudioRadius.sm),
                     ),
                     constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
                     child: Text(
@@ -155,7 +156,7 @@ class _MessageCenterDialog extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440, maxHeight: 520),
         child: AppleGlassSurface(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(StudioRadius.xl),
           elevated: true,
           blurSigma: 26,
           padding: const EdgeInsets.all(16),
@@ -170,7 +171,7 @@ class _MessageCenterDialog extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       Icon(
-                        Icons.notifications_none_rounded,
+                        CupertinoIcons.bell,
                         size: 18,
                         color: StudioColors.primary,
                       ),
@@ -192,7 +193,7 @@ class _MessageCenterDialog extends StatelessWidget {
                       IconButton(
                         tooltip: '关闭',
                         icon: Icon(
-                          Icons.close_rounded,
+                          CupertinoIcons.xmark,
                           size: 16,
                           color: StudioColors.warmTextTertiary,
                         ),
@@ -208,7 +209,7 @@ class _MessageCenterDialog extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           Icon(
-                            Icons.inbox_outlined,
+                            CupertinoIcons.tray,
                             size: 36,
                             color: StudioColors.warmTextFaint,
                           ),
@@ -234,19 +235,19 @@ class _MessageCenterDialog extends StatelessWidget {
                           final AppMessageItem item = items[index];
                           final (IconData icon, Color color) = switch (item.level) {
                             AppMessageLevel.success => (
-                                Icons.check_circle_outline_rounded,
+                                CupertinoIcons.checkmark_circle,
                                 StudioColors.successText,
                               ),
                             AppMessageLevel.warning => (
-                                Icons.info_outline_rounded,
+                                CupertinoIcons.info_circle,
                                 StudioColors.primary,
                               ),
                             AppMessageLevel.error => (
-                                Icons.error_outline_rounded,
+                                CupertinoIcons.exclamationmark_circle,
                                 StudioColors.errorText,
                               ),
                             AppMessageLevel.info => (
-                                Icons.notifications_none_rounded,
+                                CupertinoIcons.bell,
                                 StudioColors.warmTextTertiary,
                               ),
                           };
@@ -271,7 +272,7 @@ class _MessageCenterDialog extends StatelessWidget {
                                             child: Text(
                                               item.title,
                                               style: TextStyle(
-                                                fontSize: 12.5,
+                                                fontSize: 13,
                                                 fontWeight: FontWeight.w700,
                                                 color: StudioColors.textPrimary,
                                               ),
@@ -282,9 +283,8 @@ class _MessageCenterDialog extends StatelessWidget {
                                           const SizedBox(width: 8),
                                           Text(
                                             '$hh:$mm',
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              fontFamily: 'monospace',
+                                            style: StudioTypography.mono(
+                                              fontSize: 11,
                                               color: StudioColors.warmTextFaint,
                                             ),
                                           ),

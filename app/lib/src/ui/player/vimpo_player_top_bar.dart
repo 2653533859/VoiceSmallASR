@@ -100,12 +100,12 @@ class VimpoPlayerTopBar extends StatelessWidget {
             // 居中模式胶囊：[ 影院 | 工作室 ]
             Container(
               height: 32,
-              padding: const EdgeInsets.all(2.5),
+              padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
-                color: StudioColors.chromeFill,
-                borderRadius: BorderRadius.circular(16),
+                color: StudioColors.glassSurface,
+                borderRadius: BorderRadius.circular(StudioRadius.xl),
                 border: Border.all(
-                  color: StudioColors.chromeOutlineStrong,
+                  color: StudioColors.glassBorder,
                   width: 0.8,
                 ),
               ),
@@ -115,12 +115,12 @@ class VimpoPlayerTopBar extends StatelessWidget {
                   _buildModePill(
                     target: VimpoPlayerMode.cinema,
                     label: '影院',
-                    icon: Icons.movie_outlined,
+                    icon: CupertinoIcons.film,
                   ),
                   _buildModePill(
                     target: VimpoPlayerMode.studio,
                     label: '工作室',
-                    icon: Icons.tune_rounded,
+                    icon: CupertinoIcons.slider_horizontal_3,
                   ),
                 ],
               ),
@@ -188,9 +188,9 @@ class VimpoPlayerTopBar extends StatelessWidget {
                           value: onImportSubtitle!,
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.subtitles_outlined, size: 16),
+                              Icon(CupertinoIcons.captions_bubble, size: 16),
                               SizedBox(width: 8),
-                              Text('导入字幕', style: TextStyle(fontSize: 12.5)),
+                              Text('导入字幕', style: TextStyle(fontSize: 13)),
                             ],
                           ),
                         ),
@@ -199,9 +199,9 @@ class VimpoPlayerTopBar extends StatelessWidget {
                           value: onEncodeHardSubtitles!,
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.movie_filter_outlined, size: 16),
+                              Icon(CupertinoIcons.wand_stars, size: 16),
                               SizedBox(width: 8),
-                              Text('压制硬字幕', style: TextStyle(fontSize: 12.5)),
+                              Text('压制硬字幕', style: TextStyle(fontSize: 13)),
                             ],
                           ),
                         ),
@@ -210,9 +210,9 @@ class VimpoPlayerTopBar extends StatelessWidget {
                           value: onSaveProject!,
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.save_outlined, size: 16),
+                              Icon(CupertinoIcons.tray_arrow_down, size: 16),
                               SizedBox(width: 8),
-                              Text('保存项目', style: TextStyle(fontSize: 12.5)),
+                              Text('保存项目', style: TextStyle(fontSize: 13)),
                             ],
                           ),
                         ),
@@ -221,9 +221,9 @@ class VimpoPlayerTopBar extends StatelessWidget {
                           value: onShowInfo!,
                           child: const Row(
                             children: <Widget>[
-                              Icon(Icons.info_outline_rounded, size: 16),
+                              Icon(CupertinoIcons.info_circle, size: 16),
                               SizedBox(width: 8),
-                              Text('影片信息', style: TextStyle(fontSize: 12.5)),
+                              Text('影片信息', style: TextStyle(fontSize: 13)),
                             ],
                           ),
                         ),
@@ -255,38 +255,35 @@ class VimpoPlayerTopBar extends StatelessWidget {
     required IconData icon,
   }) {
     final bool selected = mode == target;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
+    return AppleInteractiveSurface(
+      borderRadius: BorderRadius.circular(StudioRadius.md),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      selected: selected,
+      selectedColor: StudioColors.primary,
+      selectedBorder: Border.all(color: Colors.transparent, width: 0),
       onTap: () => onModeChanged(target),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        decoration: BoxDecoration(
-          color: selected ? StudioColors.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(
-              icon,
-              size: 13,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            icon,
+            size: 13,
+            color: selected
+                ? StudioColors.onPrimary
+                : StudioColors.warmTextQuaternary,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
               color: selected
                   ? StudioColors.onPrimary
                   : StudioColors.warmTextQuaternary,
             ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: selected
-                    ? StudioColors.onPrimary
-                    : StudioColors.warmTextQuaternary,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

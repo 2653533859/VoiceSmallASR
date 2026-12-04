@@ -3,10 +3,12 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class VimpoTranslateSettingsView extends StatefulWidget {
@@ -212,11 +214,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 children: <Widget>[
                   Text('翻译目标语言', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
-                  DropdownButton<String>(
+                  AppleDropdown<String>(
                     value: _targetLanguage,
-                    dropdownColor: StudioColors.chromeCard,
-                    underline: const SizedBox.shrink(),
-                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: const <Map<String, String>>[
                       <String, String>{'code': 'zh-CN', 'label': '简体中文 (zh-CN)'},
                       <String, String>{'code': 'zh-Hans', 'label': '简体中文 (zh-Hans)'},
@@ -275,11 +274,8 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                 children: <Widget>[
                   Text('思考强度', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
                   const Spacer(),
-                  DropdownButton<TranslationReasoningEffort>(
+                  AppleDropdown<TranslationReasoningEffort>(
                     value: _reasoningEffort,
-                    dropdownColor: StudioColors.chromeCard,
-                    underline: const SizedBox.shrink(),
-                    style: TextStyle(fontSize: 12, color: StudioColors.warmTextSecondary),
                     items: TranslationReasoningEffort.values
                         .map((e) => DropdownMenuItem<TranslationReasoningEffort>(
                               value: e,
@@ -394,7 +390,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                         hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: StudioColors.inputBorder)),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(StudioRadius.sm), borderSide: BorderSide(color: StudioColors.inputBorder)),
                       ),
                     ),
                   ),
@@ -412,7 +408,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                         hintStyle: TextStyle(fontSize: 11, color: StudioColors.warmTextPlaceholder),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: StudioColors.inputBorder)),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(StudioRadius.sm), borderSide: BorderSide(color: StudioColors.inputBorder)),
                       ),
                     ),
                   ),
@@ -439,7 +435,7 @@ class _VimpoTranslateSettingsViewState extends State<VimpoTranslateSettingsView>
                       backgroundColor: StudioColors.chromeFill,
                       side: BorderSide(color: StudioColors.inputBorder, width: 0.8),
                       label: Text('${entry.key} → ${entry.value}', style: TextStyle(fontSize: 11, color: StudioColors.warmTextSecondary)),
-                      deleteIcon: Icon(Icons.close, size: 12, color: StudioColors.warmTextQuaternary),
+                      deleteIcon: Icon(CupertinoIcons.xmark, size: 12, color: StudioColors.warmTextQuaternary),
                       onDeleted: () => _removeGlossaryTerm(entry.key),
                     );
                   }).toList(),

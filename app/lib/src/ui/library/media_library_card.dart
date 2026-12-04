@@ -169,15 +169,16 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                   ),
                 ),
               ),
-              const SizedBox(height: 7),
+              const SizedBox(height: 8),
             // 元数据行：左侧 🔗 语言标牌（原声 / 译文），右侧行数与时长 (对齐 Vimpo 卡片行)
             Row(
               children: <Widget>[
                 Icon(
-                  Icons.link_rounded,
+                  CupertinoIcons.link,
                   size: 13,
                   color: StudioColors.warmTextFaint,
                 ),
+                const SizedBox(width: 4),
                 _buildSubtitlePill(item),
                 ..._buildLangBadges(item),
                 const Spacer(),
@@ -185,7 +186,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                   Text(
                     '${item.lineCount} 行',
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11,
                       color: StudioColors.warmTextFaint,
                     ),
                   ),
@@ -193,9 +194,8 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                 ],
                 Text(
                   item.formattedDuration,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontFamily: 'monospace',
+                  style: StudioTypography.mono(
+                    fontSize: 11,
                     fontWeight: FontWeight.w500,
                     color: StudioColors.warmTextTertiary,
                   ),
@@ -233,7 +233,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
           height: 36,
           child: Text(
             '移到废纸篓',
-            style: TextStyle(fontSize: 12.5, color: StudioColors.error),
+            style: TextStyle(fontSize: 13, color: StudioColors.error),
           ),
         ),
     ];
@@ -254,16 +254,16 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
 
   Widget _buildBadge(String text) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(StudioRadius.xs),
       ),
       child: Text(
         text,
         style: const TextStyle(
           color: Colors.white,
-          fontSize: 9.5,
+          fontSize: 10,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -300,17 +300,20 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       SubtitleState.none => '还没有字幕',
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: StudioColors.chromeFill,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: StudioColors.inputBorder, width: 0.8),
+        color: StudioColors.primary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(StudioRadius.xs),
+        border: Border.all(
+          color: StudioColors.primary.withValues(alpha: 0.25),
+          width: 0.8,
+        ),
       ),
       child: Text(
         text,
         style: TextStyle(
           color: StudioColors.primary,
-          fontSize: 9.5,
+          fontSize: 10,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -319,16 +322,16 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
 
   Widget _buildLangBadge(String text) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
         color: StudioColors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(2),
-        border: Border.all(color: StudioColors.chromeHairline, width: 0.8),
+        borderRadius: BorderRadius.circular(StudioRadius.xs),
+        border: Border.all(color: StudioColors.glassBorder, width: 0.8),
       ),
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 9.5,
+          fontSize: 10,
           fontWeight: FontWeight.w600,
           color: StudioColors.warmTextTertiary,
         ),
@@ -379,7 +382,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       color: StudioColors.chromeFill,
       child: Center(
         child: Icon(
-          Icons.play_circle_outline_rounded,
+          CupertinoIcons.play_circle,
           size: 32,
           color: StudioColors.chromeHairline,
         ),
@@ -395,7 +398,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.warning_amber_rounded, color: Colors.white, size: 24),
+            Icon(CupertinoIcons.exclamationmark_triangle_fill, color: Colors.white, size: 24),
             SizedBox(height: 4),
             Text(
               '原文件已丢失',

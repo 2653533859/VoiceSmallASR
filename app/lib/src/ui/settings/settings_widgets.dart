@@ -1,7 +1,7 @@
 /// 设置中心共享的基础视觉组件与居中限宽容器。
 library;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -71,7 +71,7 @@ class SettingsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
     return AppleGlassSurface(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(StudioRadius.md),
       padding: const EdgeInsets.all(16),
       blurSigma: 0,
       child: Column(
@@ -101,13 +101,13 @@ class SettingsSaveStatusPill extends StatelessWidget {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
-          color: Colors.redAccent.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.redAccent.withValues(alpha: 0.35)),
+          color: StudioColors.errorSubtle,
+          borderRadius: BorderRadius.circular(StudioRadius.md),
+          border: Border.all(color: StudioColors.error.withValues(alpha: 0.35)),
         ),
         child: Text(
           errorText!,
-          style: const TextStyle(fontSize: 11, color: Colors.redAccent),
+          style: TextStyle(fontSize: 11, color: StudioColors.errorText),
         ),
       );
     }
@@ -116,13 +116,13 @@ class SettingsSaveStatusPill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: StudioColors.primary.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(StudioRadius.md),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Icon(
-            saving ? Icons.sync_rounded : Icons.check_circle_outline_rounded,
+            saving ? CupertinoIcons.arrow_2_circlepath : CupertinoIcons.checkmark_circle,
             size: 13,
             color: StudioColors.primary,
           ),

@@ -100,4 +100,59 @@ void main() {
     expect(AppThemeAccent.fromName(null), AppThemeAccent.amber);
     expect(AppThemeAccent.fromName('不存在'), AppThemeAccent.amber);
   });
+
+  test('P0: onPrimary 对比度随强调色统一，且 ThemeData 与 StudioColors 一致', () {
+    for (final AppThemeAccent accent in AppThemeAccent.values) {
+      StudioColors.applyTheme(brightness: Brightness.dark, accent: accent);
+      final ThemeData darkTheme = StudioTheme.getThemeData(
+        accent: accent,
+        brightness: Brightness.dark,
+      );
+      expect(StudioColors.onPrimary, accent.onPrimary);
+      expect(darkTheme.colorScheme.onPrimary, accent.onPrimary);
+      expect(
+        darkTheme.filledButtonTheme.style?.foregroundColor?.resolve(<WidgetState>{}),
+        accent.onPrimary,
+      );
+    }
+
+    StudioColors.applyTheme(brightness: Brightness.dark, accent: AppThemeAccent.amber);
+    expect(StudioColors.onPrimary, const Color(0xFF141210));
+
+    StudioColors.applyTheme(brightness: Brightness.dark, accent: AppThemeAccent.blue);
+    expect(StudioColors.onPrimary, const Color(0xFFFFFFFF));
+  });
+
+  test('P0: surfaceContainerHighest 为中性表面色且 glassSurface/warningText 正确同步', () {
+    for (final Brightness b in Brightness.values) {
+      for (final AppThemeAccent accent in AppThemeAccent.values) {
+        final ThemeData theme = StudioTheme.getThemeData(accent: accent, brightness: b);
+        expect(theme.colorScheme.surfaceContainerHighest, isNot(accent.highlight));
+        expect(theme.colorScheme.surfaceTint, Colors.transparent);
+      }
+    }
+
+    StudioColors.applyTheme(brightness: Brightness.dark, accent: AppThemeAccent.amber);
+    expect(StudioColors.glassSurface, const Color(0xCC1E1C1A));
+    expect(StudioColors.glassElevated, const Color(0xE0262320));
+    expect(StudioColors.glassSidebar, const Color(0xD8161412));
+    expect(StudioColors.warningText, const Color(0xFFFBBF24));
+
+    StudioColors.applyTheme(brightness: Brightness.light, accent: AppThemeAccent.amber);
+    expect(StudioColors.warningText, const Color(0xFFB45309));
+  });
+
+  test('P2: dialogTheme 与 tooltipTheme 使用统一圆角且明暗自洽', () {
+    for (final Brightness b in Brightness.values) {
+      final ThemeData theme = StudioTheme.getThemeData(
+        accent: AppThemeAccent.amber,
+        brightness: b,
+      );
+      expect(theme.dialogTheme.surfaceTintColor, Colors.transparent);
+      final RoundedRectangleBorder shape =
+          theme.dialogTheme.shape! as RoundedRectangleBorder;
+      expect(shape.borderRadius, BorderRadius.circular(StudioRadius.xl));
+      expect(theme.tooltipTheme.decoration, isA<BoxDecoration>());
+    }
+  });
 }

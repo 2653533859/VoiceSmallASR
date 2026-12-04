@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -17,6 +18,7 @@ import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/feedback_dialog.dart';
 import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/update/update_checker.dart';
 import 'package:vsasr_app/src/update/update_installer.dart';
@@ -232,7 +234,6 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     await showDialog<void>(
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: StudioColors.chromeCard,
         title: Text('$toolName 组件路径管理', style: TextStyle(color: StudioColors.textPrimary, fontSize: 14)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -247,7 +248,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 hintText: '如 /opt/homebrew/bin/$toolName',
                 filled: true,
                 fillColor: StudioColors.chromeFill,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(StudioRadius.sm)),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               ),
             ),
@@ -255,7 +256,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             Row(
               children: <Widget>[
                 OutlinedButton.icon(
-                  icon: const Icon(Icons.folder_open, size: 14),
+                  icon: const Icon(CupertinoIcons.folder_open, size: 14),
                   label: const Text('选择文件…', style: TextStyle(fontSize: 11)),
                   onPressed: () async {
                     final PlatformFile? picked = await FilePicker.pickFile();
@@ -509,7 +510,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                                       ),
                                       child: active
                                           ? const Icon(
-                                              Icons.check_rounded,
+                                              CupertinoIcons.checkmark_alt,
                                               size: 13,
                                               color: Colors.white,
                                             )
@@ -551,7 +552,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Icon(Icons.folder_outlined, size: 16, color: StudioColors.warmTextTertiary),
+                  Icon(CupertinoIcons.folder, size: 16, color: StudioColors.warmTextTertiary),
                   const SizedBox(width: 12),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -560,7 +561,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                       side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: widget.onCreateLibrary,
-                    icon: Icon(Icons.add_rounded, size: 14, color: StudioColors.primary),
+                    icon: Icon(CupertinoIcons.plus, size: 14, color: StudioColors.primary),
                     label: Text('新建…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   ),
                   const SizedBox(width: 8),
@@ -571,7 +572,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                       side: BorderSide(color: StudioColors.inputBorder),
                     ),
                     onPressed: widget.onSwitchLibrary,
-                    icon: Icon(Icons.folder_open_outlined, size: 14, color: StudioColors.warmTextSecondary),
+                    icon: Icon(CupertinoIcons.folder_open, size: 14, color: StudioColors.warmTextSecondary),
                     label: Text('切换…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   ),
                 ],
@@ -726,9 +727,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     height: 32,
                     decoration: BoxDecoration(
                       color: StudioColors.primaryFocus,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(StudioRadius.sm),
                     ),
-                    child: Icon(Icons.arrow_downward_rounded, size: 18, color: StudioColors.warning),
+                    child: Icon(CupertinoIcons.arrow_down_circle, size: 18, color: StudioColors.warning),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -765,9 +766,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                     height: 32,
                     decoration: BoxDecoration(
                       color: StudioColors.successSubtle,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(StudioRadius.sm),
                     ),
-                    child: Icon(Icons.movie_creation_rounded, size: 18, color: StudioColors.success),
+                    child: Icon(CupertinoIcons.film, size: 18, color: StudioColors.success),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -930,7 +931,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
                   key: const Key('openFeedbackButton'),
-                  icon: const Icon(Icons.feedback_outlined, size: 14),
+                  icon: const Icon(CupertinoIcons.chat_bubble_text, size: 14),
                   label: Text('写反馈', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
@@ -1035,7 +1036,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
         hintStyle: TextStyle(fontSize: 11.5, color: StudioColors.textPlaceholder),
         filled: true,
         fillColor: StudioColors.chromeFill,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(StudioRadius.sm)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       ),
     );
@@ -1051,7 +1052,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     return Expanded(
       child: InkWell(
         key: Key('themeMode_${mode.name}'),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(StudioRadius.md),
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
@@ -1060,7 +1061,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             color: selected
                 ? accent.primary.withValues(alpha: 0.12)
                 : StudioColors.chromeFill.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(StudioRadius.md),
             border: Border.all(
               color: selected ? accent.primary : StudioColors.glassBorder,
               width: selected ? 1.5 : 0.8,
@@ -1139,32 +1140,17 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     required ValueChanged<T> onChanged,
     String Function(T value)? labelOf,
   }) {
-    return Container(
-      height: 28,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: StudioColors.chromeFill,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: StudioColors.inputBorder),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<T>(
-          value: value,
-          isDense: true,
-          dropdownColor: StudioColors.chromeCard,
-          icon: Icon(Icons.unfold_more_rounded, size: 14, color: StudioColors.warmTextTertiary),
-          style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
-          items: items.map((T item) {
-            return DropdownMenuItem<T>(
-              value: item,
-              child: Text(labelOf?.call(item) ?? item.toString()),
-            );
-          }).toList(),
-          onChanged: (T? val) {
-            if (val != null) onChanged(val);
-          },
-        ),
-      ),
+    return AppleDropdown<T>(
+      value: value,
+      items: items.map((T item) {
+        return DropdownMenuItem<T>(
+          value: item,
+          child: Text(labelOf?.call(item) ?? item.toString()),
+        );
+      }).toList(),
+      onChanged: (T? val) {
+        if (val != null) onChanged(val);
+      },
     );
   }
 }
