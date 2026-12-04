@@ -349,7 +349,23 @@ class StudioTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: border, width: 1),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(14),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: isDark ? const Color(0xF0201E1C) : const Color(0xF8FFFFFF),
+        surfaceTintColor: Colors.transparent,
+        elevation: 14,
+        shadowColor: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: border, width: 0.8),
+        ),
+        menuPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        textStyle: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w500,
+          color: textPrimary,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(

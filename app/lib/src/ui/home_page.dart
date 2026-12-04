@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
@@ -3537,39 +3538,82 @@ class _LanguagePicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 30,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: StudioColors.surfaceElevated,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: StudioColors.border),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: controller.language,
-          isDense: true,
-          icon: Icon(
-            Icons.arrow_drop_down,
-            size: 18,
-            color: StudioColors.textSecondary,
+    final bool interactive = !controller.busy && enabled;
+    final String currentLabel =
+        kLanguageLabels[controller.language] ?? controller.language;
+    return PopupMenuButton<String>(
+      key: const Key('languagePickerButton'),
+      enabled: interactive,
+      tooltip: '识别语言',
+      initialValue: controller.language,
+      onSelected: (String value) => controller.setLanguage(value),
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+        for (final String code in kLanguages)
+          PopupMenuItem<String>(
+            value: code,
+            height: 34,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  controller.language == code
+                      ? CupertinoIcons.checkmark_alt
+                      : CupertinoIcons.globe,
+                  size: 14,
+                  color: controller.language == code
+                      ? StudioColors.primary
+                      : StudioColors.warmTextTertiary,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  kLanguageLabels[code] ?? code,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: controller.language == code
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: StudioColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
           ),
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: StudioColors.textPrimary,
-          ),
-          onChanged: (controller.busy || !enabled)
-              ? null
-              : (String? value) {
-                  if (value != null) controller.setLanguage(value);
-                },
-          items: <DropdownMenuItem<String>>[
-            for (final String code in kLanguages)
-              DropdownMenuItem<String>(
-                value: code,
-                child: Text(kLanguageLabels[code] ?? code),
+      ],
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: StudioColors.glassSurface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: StudioColors.glassBorder, width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              CupertinoIcons.globe,
+              size: 13,
+              color: interactive
+                  ? StudioColors.primary
+                  : StudioColors.warmTextFaint,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              currentLabel,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: interactive
+                    ? StudioColors.textPrimary
+                    : StudioColors.warmTextFaint,
               ),
+            ),
+            const SizedBox(width: 3),
+            Icon(
+              CupertinoIcons.chevron_down,
+              size: 11,
+              color: StudioColors.warmTextTertiary,
+            ),
           ],
         ),
       ),

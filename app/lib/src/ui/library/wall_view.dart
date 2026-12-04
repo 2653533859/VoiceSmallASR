@@ -293,67 +293,107 @@ class _WallViewState extends State<WallView> {
             ),
           ),
         ),
-        // 搜索与状态筛选栏（有影片时展示）
+        // 搜索与状态筛选栏（Apple Glass 分段胶囊）
         if (widget.items.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
             child: Row(
               children: <Widget>[
-                SizedBox(
-                  width: 200,
-                  height: 30,
-                  child: TextField(
-                    key: const Key('wallSearchField'),
-                    controller: _searchController,
-                    onChanged: (_) => setState(() {}),
-                    style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
-                    decoration: InputDecoration(
-                      hintText: '搜索影片标题…',
-                      hintStyle: TextStyle(fontSize: 11.5, color: StudioColors.warmTextPlaceholder),
-                      prefixIcon: Icon(CupertinoIcons.search, size: 14, color: StudioColors.warmTextFaint),
-                      prefixIconConstraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                      suffixIcon: _searchController.text.isEmpty
-                          ? null
-                          : IconButton(
-                              padding: EdgeInsets.zero,
-                              icon: Icon(Icons.close_rounded, size: 14, color: StudioColors.warmTextFaint),
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() {});
-                              },
+                AppleGlassSurface(
+                  borderRadius: BorderRadius.circular(16),
+                  blurSigma: 14,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: SizedBox(
+                    width: 196,
+                    height: 32,
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          CupertinoIcons.search,
+                          size: 14,
+                          color: StudioColors.warmTextFaint,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextField(
+                            key: const Key('wallSearchField'),
+                            controller: _searchController,
+                            onChanged: (_) => setState(() {}),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: StudioColors.textPrimary,
                             ),
-                      filled: true,
-                      fillColor: StudioColors.surface,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: StudioColors.chromeOutline, width: 0.8),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: StudioColors.chromeOutline, width: 0.8),
-                      ),
+                            decoration: InputDecoration(
+                              hintText: '搜索影片标题…',
+                              hintStyle: TextStyle(
+                                fontSize: 11.5,
+                                color: StudioColors.warmTextPlaceholder,
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        ),
+                        if (_searchController.text.isNotEmpty)
+                          GestureDetector(
+                            onTap: () {
+                              _searchController.clear();
+                              setState(() {});
+                            },
+                            child: Icon(
+                              CupertinoIcons.clear_circled_solid,
+                              size: 14,
+                              color: StudioColors.warmTextFaint,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: _WallSubtitleFilter.values.map((_WallSubtitleFilter f) {
-                        final bool selected = _filter == f;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(f.label, style: const TextStyle(fontSize: 11)),
+                    child: AppleGlassSurface(
+                      borderRadius: BorderRadius.circular(16),
+                      blurSigma: 14,
+                      padding: const EdgeInsets.all(3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: _WallSubtitleFilter.values.map((_WallSubtitleFilter f) {
+                          final bool selected = _filter == f;
+                          return AppleInteractiveSurface(
+                            borderRadius: BorderRadius.circular(13),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
                             selected: selected,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) => setState(() => _filter = f),
-                          ),
-                        );
-                      }).toList(),
+                            selectedColor:
+                                StudioColors.primary.withValues(alpha: 0.16),
+                            selectedBorder: Border.all(
+                              color: StudioColors.primary.withValues(alpha: 0.28),
+                              width: 0.8,
+                            ),
+                            onTap: () => setState(() => _filter = f),
+                            child: Text(
+                              f.label,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight:
+                                    selected ? FontWeight.w700 : FontWeight.w500,
+                                color: selected
+                                    ? StudioColors.primary
+                                    : StudioColors.textSecondary,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
                     ),
                   ),
                 ),
@@ -369,14 +409,15 @@ class _WallViewState extends State<WallView> {
                     return WallSortOrder.values.map((WallSortOrder order) {
                       return PopupMenuItem<WallSortOrder>(
                         value: order,
+                        height: 34,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             Icon(
                               _sortOrder == order
-                                  ? Icons.check_rounded
-                                  : Icons.sort_rounded,
-                              size: 14,
+                                  ? CupertinoIcons.checkmark_alt
+                                  : CupertinoIcons.arrow_up_arrow_down,
+                              size: 13,
                               color: _sortOrder == order
                                   ? StudioColors.primary
                                   : StudioColors.warmTextTertiary,
@@ -388,17 +429,10 @@ class _WallViewState extends State<WallView> {
                       );
                     }).toList();
                   },
-                  child: Container(
-                    height: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: StudioColors.surface,
-                      borderRadius: BorderRadius.circular(15),
-                      border: Border.all(
-                        color: StudioColors.chromeOutline,
-                        width: 0.8,
-                      ),
-                    ),
+                  child: AppleGlassSurface(
+                    borderRadius: BorderRadius.circular(16),
+                    blurSigma: 14,
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
@@ -407,7 +441,7 @@ class _WallViewState extends State<WallView> {
                           size: 13,
                           color: StudioColors.primary,
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 5),
                         Text(
                           _sortOrder.label,
                           style: TextStyle(

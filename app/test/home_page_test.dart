@@ -1035,7 +1035,7 @@ void main() {
     addTearDown(controller.shutdown);
     await show(tester, controller, pickFile: () async => '/tmp/a.wav');
 
-    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.tap(find.byKey(const Key('languagePickerButton')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('粤语').last);
     await tester.pumpAndSettle();
