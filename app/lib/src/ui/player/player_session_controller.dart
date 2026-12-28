@@ -4,9 +4,13 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/ui/player/player_recognition.dart';
 import 'package:vsasr_app/src/editor/timeline_editor_controller.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/library/playback_subtitles.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
+import 'package:vsasr_app/src/settings/app_settings.dart'
+    show ReaderPreferences;
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/video/audio_peaks.dart';
 import 'package:vsasr_app/src/video/remote_refill.dart';
@@ -22,7 +26,7 @@ class PlayerSessionController extends ChangeNotifier {
     bool isTranscribing = false,
     double? progress,
     String statusText = '',
-    String sourceLanguage = '中文',
+    String sourceLanguage = '未知语种',
     String targetLanguage = '简体中文',
     String? itemDirectory,
     List<LibraryClip> clips = const <LibraryClip>[],
@@ -36,8 +40,12 @@ class PlayerSessionController extends ChangeNotifier {
     this.onBack,
     this.onOpenLocalFile,
     this.onTimingChanged,
+    this.onUndoTiming,
+    this.onRedoTiming,
     this.onTranscribe,
     this.onTranslate,
+    this.onChooseTranslationLanguage,
+    this.onExportFormat,
     this.onExport,
     this.onSaveProject,
     this.onDiagnostics,
@@ -53,9 +61,13 @@ class PlayerSessionController extends ChangeNotifier {
     this.onEncodeHardSubtitles,
     this.onRemoteSourceChanged,
     this.pickEditorSourceFile,
+    this.pickEditorProjectFile,
+    this.pickEditorSubtitleFile,
     this.pickEditorExportPath,
     this.onOpenNetworkStream,
     this.shouldFullscreenOnOpen,
+    this.loadReaderPreferences,
+    this.saveReaderPreferences,
     this.loadSubtitleStyle,
     this.onSubtitleStyleChanged,
   }) {
@@ -84,15 +96,26 @@ class PlayerSessionController extends ChangeNotifier {
   VoidCallback? onBack;
   VoidCallback? onOpenLocalFile;
   void Function(int index, double start, double end)? onTimingChanged;
+  VoidCallback? onUndoTiming;
+  VoidCallback? onRedoTiming;
   VoidCallback? onTranscribe;
+  PlayerRecognition? recognition;
+  String? recognitionError;
+  VoidCallback? onCancelRecognition;
+  void Function(Duration start, Duration? end)? onRecognizeRange;
   VoidCallback? onTranslate;
+  VoidCallback? onChooseTranslationLanguage;
+  ValueChanged<String>? onExportFormat;
+  String? subtitleStorage;
   VoidCallback? onExport;
   VoidCallback? onSaveProject;
   VoidCallback? onDiagnostics;
   VoidCallback? onHistory;
   ValueChanged<String>? onOpenRecentProject;
   VoidCallback? onSettings;
-  ValueChanged<LibraryClip>? onSaveClip;
+
+  /// 写入成功后才允许播放器清空标记并回放。
+  Future<bool> Function(LibraryClip)? onSaveClip;
   Future<HighlightSuggestions> Function(TranscriptionResult, Duration)?
   onSuggestHighlights;
   void Function(int index)? onRetranslateSegment;
@@ -100,9 +123,19 @@ class PlayerSessionController extends ChangeNotifier {
   VoidCallback? onEncodeHardSubtitles;
   ValueChanged<RemoteSourceRef>? onRemoteSourceChanged;
   Future<String?> Function()? pickEditorSourceFile;
+  Future<String?> Function()? pickEditorProjectFile;
+  Future<String?> Function()? pickEditorSubtitleFile;
   Future<String?> Function(String suggestedName)? pickEditorExportPath;
   ValueChanged<String>? onOpenNetworkStream;
   Future<bool> Function(String mediaPath)? shouldFullscreenOnOpen;
+  String? subtitleMedia;
+  PlaybackSubtitles subtitlePreferences = const PlaybackSubtitles();
+  ValueChanged<PlaybackSubtitles>? onSubtitlePreferences;
+  String? subtitleIssue;
+  String? subtitleSource;
+  VoidCallback? onRestoreSubtitleDraft;
+  Future<ReaderPreferences?> Function()? loadReaderPreferences;
+  Future<void> Function(ReaderPreferences)? saveReaderPreferences;
   Future<SubtitleStyle> Function()? loadSubtitleStyle;
   ValueChanged<SubtitleStyle>? onSubtitleStyleChanged;
 
@@ -124,6 +157,33 @@ class PlayerSessionController extends ChangeNotifier {
   late List<String> _recentProjects;
 
   String get videoTitle => _videoTitle;
+  ({String path, String text})? _subtitleNotice;
+
+  /// 外部打开媒体和字幕时，载入可能早于播放器首帧。提示仅交给对应影片一次。
+  void subtitleImported(String media, {String text = '已载入字幕'}) {
+    _subtitleNotice = (path: media, text: text);
+    notifyListeners();
+  }
+
+  int _skippedFiles = 0;
+
+  void filesSkipped(int count) {
+    _skippedFiles = count;
+    notifyListeners();
+  }
+
+  int takeSkippedFiles() {
+    final count = _skippedFiles;
+    _skippedFiles = 0;
+    return count;
+  }
+
+  String? takeSubtitleNotice() {
+    final notice = _subtitleNotice;
+    _subtitleNotice = null;
+    return notice?.path == playback.filePath ? notice?.text : null;
+  }
+
   TranscriptionResult? get result => _result;
   bool get isTranscribing => _isTranscribing;
   double? get progress => _progress;
@@ -159,6 +219,10 @@ class PlayerSessionController extends ChangeNotifier {
     required bool historyAvailable,
     required List<String> recentProjects,
     VoidCallback? onTranscribe,
+    PlayerRecognition? recognition,
+    String? recognitionError,
+    VoidCallback? onCancelRecognition,
+    void Function(Duration start, Duration? end)? onRecognizeRange,
     ValueChanged<RemoteSourceRef>? onRemoteSourceChanged,
   }) {
     _videoTitle = videoTitle;
@@ -178,6 +242,10 @@ class PlayerSessionController extends ChangeNotifier {
     _historyAvailable = historyAvailable;
     _recentProjects = recentProjects;
     this.onTranscribe = onTranscribe;
+    this.recognition = recognition;
+    this.recognitionError = recognitionError;
+    this.onCancelRecognition = onCancelRecognition;
+    this.onRecognizeRange = onRecognizeRange;
     this.onRemoteSourceChanged = onRemoteSourceChanged;
   }
 }

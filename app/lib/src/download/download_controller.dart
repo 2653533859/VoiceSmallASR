@@ -77,7 +77,8 @@ class DownloadController extends ChangeNotifier {
       );
     } finally {
       _checkingTools = false;
-      notifyListeners();
+      // 工具探测可能晚于页面和控制器的销毁。
+      if (hasListeners) notifyListeners();
     }
   }
 

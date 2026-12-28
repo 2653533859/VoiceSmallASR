@@ -361,6 +361,9 @@ Future<TranscriptionResult> translateResult(
     return result;
   }
 
+  final language = skipTranslated
+      ? result.languageAfterPartialTranslation(target)
+      : target;
   final String source = result.language.trim();
   final String? from = source.isEmpty || source == 'auto' ? null : source;
   final List<Segment> segments = List<Segment>.of(result.segments);
@@ -435,6 +438,7 @@ Future<TranscriptionResult> translateResult(
     translatedCount += translatedBatch.length;
     final TranscriptionResult partial = result.copyWith(
       segments: List<Segment>.of(segments),
+      translationLanguage: language,
     );
     onPartialResult?.call(partial, translatedCount, texts.length);
     onProgress?.call(translatedCount, texts.length);
@@ -460,7 +464,11 @@ Future<TranscriptionResult> translateResult(
   if (firstError != null) {
     Error.throwWithStackTrace(firstError!, firstStack!);
   }
-  return result.copyWith(segments: segments);
+  return result.copyWith(
+    segments: segments,
+    translationLanguage: language,
+    resetAlignment: !skipTranslated,
+  );
 }
 
 /// provider 声明的缓存命名空间，没有声明就落到默认命名空间。

@@ -101,7 +101,8 @@ void main() {
     );
     addTearDown(c.dispose);
     await c.selectDirectory(dir.path);
-    await c.start();
+    expect(c.translate, isFalse);
+    await c.start(translate: true);
     await c.start();
     expect(events, [
       'transcribe:1.mp4',
@@ -130,7 +131,7 @@ void main() {
     );
     addTearDown(c.dispose);
     await c.selectDirectory(dir.path);
-    await c.start();
+    await c.start(translate: true);
     expect(c.items.first.status, FolderItemStatus.failed);
     expect(file('1.srt').existsSync(), isFalse);
     expect(file('2.srt').existsSync(), isTrue);
@@ -209,7 +210,28 @@ void main() {
     expect(file('2.srt').readAsStringSync(), 'external');
   });
 
-  test('取消翻译初始化不转写，无识别结果不写文件', () async {
+  test('翻译服务未配置仍保存全部原文，一批只尝试初始化一次', () async {
+    file('1.mp4').createSync();
+    file('2.mp4').createSync();
+    var attempts = 0;
+    final c = FolderBatchController(
+      transcribe: (path) async => result(path),
+      prepareTranslation: () async {
+        attempts++;
+        throw StateError('未配置');
+      },
+    );
+    addTearDown(c.dispose);
+    await c.selectDirectory(dir.path);
+    await c.start(translate: true);
+    expect(attempts, 1);
+    expect(file('1.srt').readAsStringSync(), contains('1.mp4'));
+    expect(file('2.srt').readAsStringSync(), contains('2.mp4'));
+    expect(c.items.every((i) => i.status == FolderItemStatus.completed), isTrue);
+    expect(c.items.last.detail, contains('已保留原文'));
+  });
+
+  test('取消可选翻译继续本机转写，无识别结果不写文件', () async {
     file('1.mp4').createSync();
     int calls = 0;
     final c = FolderBatchController(
@@ -221,8 +243,9 @@ void main() {
     );
     addTearDown(c.dispose);
     await c.selectDirectory(dir.path);
-    await c.start();
-    expect(calls, 0);
+    await c.start(translate: true);
+    expect(calls, 1);
+    expect(c.translate, isFalse);
     expect(c.running, isFalse);
     await c.start(translate: false);
     expect(c.items.single.status, FolderItemStatus.failed);

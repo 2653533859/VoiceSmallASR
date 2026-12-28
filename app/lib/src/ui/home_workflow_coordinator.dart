@@ -3,8 +3,10 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/widgets.dart';
+import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/diagnostics/performance_log_store.dart';
 import 'package:vsasr_app/src/diagnostics/performance_report.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
@@ -39,11 +41,15 @@ class HomeWorkflowCoordinator extends ChangeNotifier
     required this._batchQueue,
     required this._performanceLog,
     required this.onError,
+    this.onConfirmExit,
+    this.onSavePlayback,
   }) : batch = BatchTranscriptionController(transcriber: controller);
 
   final TranscribeController controller;
   final LiveController? live;
   final HomeWorkflowErrorCallback onError;
+  final Future<bool> Function()? onConfirmExit;
+  final Future<void> Function()? onSavePlayback;
   final AppSettingsRepository? _settings;
   final ProjectAutosaveStore _autosave;
   final BatchQueueStore _batchQueue;
@@ -56,10 +62,88 @@ class HomeWorkflowCoordinator extends ChangeNotifier
   List<String> _recentProjects = <String>[];
   int _recentProjectsGeneration = 0;
   Timer? _autosaveTimer;
-  Future<void>? _autosaveFuture;
-  int _autosaveRequestedRevision = 0;
-  int _autosavedRevision = 0;
-  bool _autosaveFailureNotified = false;
+  int _observedRevision = 0;
+  VsasrProject? _pendingProject;
+  ProjectAutosaveStore? _pendingSource;
+  VsasrProject? _savedProject;
+  Future<void> _autosaveWrites = Future<void>.value();
+  Future<bool>? _sessionOpening;
+  Future<void>? _closing;
+  Future<AppExitResponse>? _exitRequest;
+  final _drafts = <ProjectAutosaveStore>[];
+  final _draftMedia = <ProjectAutosaveStore, String>{};
+
+  bool hasSubtitleDraft(String path) =>
+      _savedProject?.mediaPath == path || _draftMedia.containsValue(path);
+
+  // 只给当前影片提供显式恢复。保留原稿，不切换播放位置或覆盖其他文件。
+  Future<TranscriptionResult?> subtitleDraftFor(
+    String path, {TranscriptionResult? excluding}
+  ) async {
+    final current = _savedProject;
+    if (current != null && current.mediaPath == path &&
+        !identical(current.result, excluding)) {
+      return current.result;
+    }
+    for (final draft in _drafts.toList()) {
+      if (_draftMedia[draft] != path) continue;
+      final project = await draft.load();
+      if (project?.mediaPath == path && _drafts.contains(draft)) {
+        return project?.result;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _indexDrafts(List<ProjectAutosaveStore> drafts) async {
+    for (final draft in drafts) {
+      if (_disposed || _detached) return;
+      try {
+        final project = await draft.load();
+        final path = project?.mediaPath;
+        if (path != null &&
+            project!.result.length > 0 &&
+            _drafts.contains(draft)) {
+          _draftMedia[draft] = path;
+        }
+      } on Object {
+        // 无法读取的单份旧草稿不阻断其余入口。
+      }
+    }
+    if (!_disposed && !_detached && drafts.isNotEmpty) notifyListeners();
+  }
+
+  /// 即使原稿来自缓存或外挂，整片重识别完成时也要有一份独立退路。
+  Future<void> backupTranscript(VsasrProject previous) async {
+    final store = _autosave;
+    final path = previous.mediaPath;
+    if (store is! FileProjectAutosaveStore || path == null) return;
+    _flushAutosave();
+    await _autosaveWrites;
+    final draft = await store.saveDraft(previous);
+    _drafts.insert(0, draft);
+    _draftMedia[draft] = path;
+    if (!_disposed && !_detached) notifyListeners();
+  }
+
+  /// 手动换一份外挂前先归档同片已编辑的文稿，避免写入新稿时丢失校对。
+  Future<void> preserveSubtitleDraft(String path) async {
+    final store = _autosave;
+    if (store is! FileProjectAutosaveStore) return;
+    _flushAutosave();
+    await _autosaveWrites;
+    if (_savedProject?.mediaPath != path) return;
+    final draft = await store.keepDraft();
+    _drafts.insert(0, draft);
+    _draftMedia[draft] = path;
+    _savedProject = null;
+    if (!_disposed && !_detached) notifyListeners();
+  }
+  bool _reviewing = false;
+  ProjectAutosaveStore? _restoredDraft;
+  TranscriptionResult? _restoredResult;
+  VsasrProject? _recoveryPreview;
+  DateTime? _draftModified;
   Timer? _batchQueueTimer;
   Future<void>? _batchQueueFuture;
   int _batchQueueRequestedRevision = 0;
@@ -70,9 +154,7 @@ class HomeWorkflowCoordinator extends ChangeNotifier
   Future<void> _performanceWriteChain = Future<void>.value();
   bool _batchWasRunning = false;
   bool _liveWasBusy = false;
-  bool _recoveryPromptShown = false;
   bool _detached = false;
-  bool _sessionEnded = false;
   bool _initialized = false;
   bool _disposed = false;
 
@@ -84,12 +166,17 @@ class HomeWorkflowCoordinator extends ChangeNotifier
   bool get hasPerformanceHistory => _performanceHistory.isNotEmpty;
 
   bool get batchBusy => batch.running || batch.paused;
+  VsasrProject? get recoveryPreview => _recoveryPreview;
+  DateTime? get draftModified => _draftModified;
+  int get draftCount => _drafts.length;
+  bool get endingSession => _detached;
 
   /// 注册监听并启动性能历史加载；恢复和最近项目在首帧之后由页面调用。
   void init() {
     if (_initialized || _disposed) return;
     _initialized = true;
     WidgetsBinding.instance.addObserver(this);
+    _observedRevision = controller.projectRevision;
     controller.addListener(_onControllerChanged);
     batch.addListener(_onBatchChanged);
     if (live != null) {
@@ -178,34 +265,85 @@ class HomeWorkflowCoordinator extends ChangeNotifier
   Future<void> loadRecovery({
     required HomeProjectRecoveryCallback onProjectRecovery,
     required HomeBatchRecoveryCallback onBatchRecovery,
+    bool inlineRecovery = false,
   }) async {
-    bool unclean = false;
+    if (_sessionOpening != null || _disposed || _detached) return;
+    final unclean = await (_sessionOpening = _openSession());
+    if (_disposed || _detached) return;
+    // 不在退出链中等待任何弹窗。Finder 和播放器可以先行打开文件。
+    if (unclean && recoveryPreview != null && !inlineRecovery) {
+      await reviewDraft(onProjectRecovery);
+    }
+    if (!_disposed && !_detached) {
+      await _loadBatchQueueRecovery(onBatchRecovery);
+    }
+  }
+
+  Future<bool> _openSession() async {
+    var unclean = false;
     try {
       unclean = await _autosave.wasPreviousSessionUnclean();
       await _autosave.beginSession();
-      if (_disposed) {
-        await _autosave.endSession();
-        return;
-      }
-      _sessionEnded = false;
-      if (!unclean) return;
-      final VsasrProject? project = await _autosave.load();
-      if (!_disposed && project != null && !_recoveryPromptShown) {
-        _recoveryPromptShown = true;
-        final bool? decision = await onProjectRecovery(project);
-        if (decision == false) {
-          try {
-            await _autosave.clear();
-          } on Object {
-            // 用户已明确放弃；清理失败不影响主界面继续使用。
-          }
+      final store = _autosave;
+      final project = await store.load();
+      if (store is FileProjectAutosaveStore) {
+        final previous = await store.drafts();
+        if (project != null) {
+          final draft = await store.keepDraft();
+          _drafts.add(draft);
+          if (unclean) _draftModified = await draft.lastModified();
         }
+        _drafts.addAll(previous);
+      } else if (project != null) {
+        _drafts.add(store);
       }
+      if (unclean) _recoveryPreview = project;
+      unawaited(_indexDrafts(_drafts.toList()));
+      if (!_disposed && !_detached && _drafts.isNotEmpty) notifyListeners();
     } on Object {
-      // 恢复快照是辅助数据，损坏或不可读时不能阻塞主界面启动。
+      // 恢复目录不可用不影响播放，批量队列仍独立读取。
     }
-    if (unclean && !_disposed) {
-      await _loadBatchQueueRecovery(onBatchRecovery);
+    return unclean;
+  }
+
+  void postponeDraft() {
+    _recoveryPreview = null;
+    notifyListeners();
+  }
+
+  /// 只处理用户选中的旧草稿，不清除当前会话刚写入的另一份修改。
+  Future<void> reviewDraft(HomeProjectRecoveryCallback review) async {
+    if (_drafts.isEmpty || _reviewing || _disposed || _detached) return;
+    _reviewing = true;
+    final draft = _drafts.first;
+    try {
+      final project = recoveryPreview ?? await draft.load();
+      _draftModified = draft is FileProjectAutosaveStore
+          ? await draft.lastModified()
+          : null;
+      if (_disposed || _detached) return;
+      if (project == null) throw const FormatException('无法读取字幕草稿');
+      final decision = await review(project);
+      if (_disposed || _detached) return;
+      _recoveryPreview = null;
+      if (decision == false) {
+        await draft.clear();
+      } else if (decision == true) {
+        // 取回后不再弹出，保留唯一副本直到再次编辑或明确保存项目。
+        _restoredDraft = draft;
+        _restoredResult = project.result;
+      }
+      _drafts.remove(draft);
+      if (decision == null) {
+        _drafts.add(draft);
+      } else {
+        _draftMedia.remove(draft);
+      }
+    } on Object catch (error) {
+      if (!_disposed) onError('处理字幕草稿失败：$error');
+    } finally {
+      _reviewing = false;
+      if (!_disposed && !_detached) notifyListeners();
     }
   }
 
@@ -219,7 +357,12 @@ class HomeWorkflowCoordinator extends ChangeNotifier
     } on Object {
       return;
     }
-    if (_disposed || snapshot == null || !snapshot.hasRecoverableWork) return;
+    if (_disposed ||
+        _detached ||
+        snapshot == null ||
+        !snapshot.hasRecoverableWork) {
+      return;
+    }
     _batchQueueRecoveryPromptShown = true;
     final int pendingCount = snapshot.items
         .where(
@@ -230,7 +373,7 @@ class HomeWorkflowCoordinator extends ChangeNotifier
         )
         .length;
     final bool? decision = await onBatchRecovery(snapshot, pendingCount);
-    if (_disposed) return;
+    if (_disposed || _detached) return;
     if (decision == true) {
       try {
         batch.restore(snapshot.items);
@@ -263,48 +406,107 @@ class HomeWorkflowCoordinator extends ChangeNotifier
     if (_detached || _disposed) return;
     final PerformanceReport? report = controller.performanceReport;
     if (report != null) _recordPerformance('file', report.toJson());
-    if (controller.result == null ||
-        controller.projectRevision <= _autosavedRevision) {
+    final revision = controller.projectRevision;
+    if (revision == _observedRevision) {
+      if (!identical(_restoredResult, controller.result)) {
+        _restoredDraft = null;
+        _restoredResult = null;
+      }
       return;
     }
-    _autosaveRequestedRevision = controller.projectRevision;
-    _autosaveFailureNotified = false;
-    _autosaveTimer?.cancel();
-    _autosaveTimer = Timer(const Duration(milliseconds: 400), () {
-      _autosaveTimer = null;
-      unawaited(_flushAutosave());
-    });
+    _observedRevision = revision;
+    if (controller.result == null) return;
+    // 在编辑通知时取快照。定时器触发时用户可能已在看另一部影片。
+    final project = controller.projectSnapshot;
+    if (_pendingProject != null &&
+        _pendingProject!.mediaPath != project.mediaPath) {
+      _flushAutosave();
+    }
+    _pendingProject = project;
+    _pendingSource = _restoredDraft;
+    if (_restoredDraft != null) _restoredResult = project.result;
+    // 第一笔直接写，连续调整每 400 ms 合并一次，避免持续编辑时始终没有快照。
+    if (_autosaveTimer == null) {
+      _flushAutosave();
+      _autosaveTimer = Timer(const Duration(milliseconds: 400), _flushAutosave);
+    }
   }
 
-  Future<void> _flushAutosave() async {
-    if (_detached || _disposed || _autosaveFuture != null) return;
-    final int revision = _autosaveRequestedRevision;
-    if (revision <= _autosavedRevision || controller.result == null) return;
-    final VsasrProject project;
-    try {
-      project = controller.projectSnapshot;
-    } on Object {
-      return;
+  void _flushAutosave() {
+    _autosaveTimer?.cancel();
+    _autosaveTimer = null;
+    final project = _pendingProject;
+    if (project == null) return;
+    _pendingProject = null;
+    final restored = _pendingSource;
+    _pendingSource = null;
+    final opening = _sessionOpening;
+    _autosaveWrites = _autosaveWrites
+        .then((_) async {
+          await opening;
+          final store = _autosave;
+          if (store is FileProjectAutosaveStore &&
+              _savedProject != null &&
+              _savedProject!.mediaPath != project.mediaPath) {
+            final archived = await store.keepDraft();
+            _drafts.add(archived);
+            final path = _savedProject?.mediaPath;
+            if (path != null) _draftMedia[archived] = path;
+            _savedProject = null;
+            if (!_disposed && !_detached) notifyListeners();
+          }
+          await store.save(project);
+          _savedProject = project;
+          if (restored != null && !identical(restored, store)) {
+            await restored.clear();
+          }
+          if (identical(restored, _restoredDraft)) {
+            _restoredDraft = null;
+            _restoredResult = null;
+          }
+        })
+        .catchError((Object error) {
+          if (!_disposed) onError('自动保存失败，仍可手动保存项目：$error');
+        });
+  }
+
+  /// 手动保存完成时只消费对应快照，保存对话框打开期间的新编辑仍要保留。
+  Future<void> projectSaved(VsasrProject project) {
+    bool matches(VsasrProject? value) =>
+        value?.mediaPath == project.mediaPath &&
+        identical(value?.result, project.result) &&
+        identical(value?.config, project.config);
+    final savingPending = matches(_pendingProject);
+    if (savingPending) {
+      _pendingProject = null;
+      _pendingSource = null;
+      _autosaveTimer?.cancel();
+      _autosaveTimer = null;
     }
-    final Future<void> operation = _autosave.save(project);
-    _autosaveFuture = operation;
-    try {
-      await operation;
-      _autosavedRevision = revision;
-    } on Object catch (error) {
-      if (!_autosaveFailureNotified) {
-        _autosaveFailureNotified = true;
-        onError('自动保存失败，仍可手动保存项目：$error');
-      }
-    } finally {
-      if (identical(_autosaveFuture, operation)) _autosaveFuture = null;
-      if (!_detached &&
-          !_disposed &&
-          controller.projectRevision > _autosavedRevision &&
-          controller.result != null) {
-        _onControllerChanged();
-      }
-    }
+    final restored = identical(project.result, _restoredResult)
+        ? _restoredDraft
+        : null;
+    _autosaveWrites = _autosaveWrites
+        .then((_) async {
+          // 保存的是最新编辑时，前一版可能还在队列中，不能让它成为过期草稿。
+          if (matches(_savedProject) ||
+              (savingPending &&
+                  _savedProject?.mediaPath == project.mediaPath)) {
+            await _autosave.clear();
+            _savedProject = null;
+          }
+          if (restored != null) {
+            await restored.clear();
+            if (identical(restored, _restoredDraft)) {
+              _restoredDraft = null;
+              _restoredResult = null;
+            }
+          }
+        })
+        .catchError((Object error) {
+          if (!_disposed) onError('项目已保存，清理旧草稿失败：$error');
+        });
+    return _autosaveWrites;
   }
 
   void _onBatchChanged() {
@@ -435,63 +637,76 @@ class HomeWorkflowCoordinator extends ChangeNotifier
   }
 
   @override
+  Future<AppExitResponse> didRequestAppExit() =>
+      _exitRequest ??= _requestExit().whenComplete(() => _exitRequest = null);
+
+  Future<AppExitResponse> _requestExit() async {
+    // 只有批准退出后才结束会话。取消时保留监听、播放进度和异常恢复标记。
+    try {
+      if (!_detached && onConfirmExit != null && !await onConfirmExit!()) {
+        return AppExitResponse.cancel;
+      }
+    } on Object catch (error) {
+      if (!_disposed) onError('确认退出失败，已保留当前工程：$error');
+      return AppExitResponse.cancel;
+    }
+    await endSession();
+    return AppExitResponse.exit;
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
-      _detached = true;
-      _autosaveTimer?.cancel();
-      unawaited(_endSessionOnExit());
-      return;
-    }
-    if (state == AppLifecycleState.resumed && _detached && !_disposed) {
+      unawaited(endSession());
+    } else if (state == AppLifecycleState.resumed && _detached && !_disposed) {
       _detached = false;
-      unawaited(_beginSession());
+      final closing = _closing;
+      _closing = null;
+      _sessionOpening = () async {
+        await closing;
+        try {
+          await _autosave.beginSession();
+        } on Object {
+          // 会话标记写入失败不影响恢复播放。
+        }
+        return false;
+      }();
     }
   }
 
-  Future<void> _beginSession() async {
-    if (_disposed) return;
-    try {
-      await _autosave.beginSession();
-      _sessionEnded = false;
-    } on Object {
-      // 会话锁只是恢复提示的辅助信息，写入失败不阻塞主流程。
-    }
-  }
+  /// macOS 的退出请求可以等待异步写入。关窗、detached 和 dispose 共用同一轮收尾。
+  Future<void> endSession() => _closing ??= _endSessionOnExit();
 
   Future<void> _endSessionOnExit() async {
-    if (_sessionEnded) return;
-    _sessionEnded = true;
+    _detached = true;
     _batchQueueTimer?.cancel();
+    _flushAutosave();
+    final opening = _sessionOpening;
     try {
-      await _autosaveFuture;
+      await Future.wait<void>([
+        if (onSavePlayback != null) onSavePlayback!(),
+        _autosaveWrites,
+        _flushBatchQueue(force: true),
+      ]);
+      if (opening != null) {
+        await opening;
+        await _autosave.endSession();
+      }
     } on Object {
-      // 当前写入失败也不应阻止结束会话。
-    }
-    try {
-      await _flushBatchQueue(force: true);
-    } on Object {
-      // 队列快照是辅助数据，写入失败不应阻止结束会话。
-    }
-    try {
-      await _autosave.endSession();
-    } on Object {
-      // 进程退出时无法保证平台文件操作完成；快照仍保留作下次兜底。
+      // 无法完成收尾时保留标记，下次仍可恢复最后一次成功的写入。
     }
   }
 
   @override
   void dispose() {
     if (_disposed) return;
+    unawaited(endSession());
     _disposed = true;
-    _detached = true;
-    _autosaveTimer?.cancel();
-    _batchQueueTimer?.cancel();
     controller.removeListener(_onControllerChanged);
     batch.removeListener(_onBatchChanged);
     live?.removeListener(_onLiveChanged);
     WidgetsBinding.instance.removeObserver(this);
     batch.dispose();
-    unawaited(_endSessionOnExit());
     super.dispose();
   }
 }

@@ -43,6 +43,29 @@ void main() {
     expect(controller.position, const Duration(seconds: 41));
   });
 
+  test('暂停音频在采样点附近定位时保留显示时间和连续跳转基准', () async {
+    final backend = _FakeVideoBackend();
+    final controller = VideoPlaybackController(backend: backend);
+    addTearDown(controller.dispose);
+    await controller.open('/tmp/audio.m4a');
+    backend.emitDuration(const Duration(minutes: 1));
+    const target = Duration(seconds: 15);
+    const sampled = Duration(microseconds: 14999937);
+    await controller.seek(target);
+    backend.emitPosition(target);
+    backend.emitPosition(sampled);
+    expect(controller.actualPosition, sampled);
+    expect(controller.position, target);
+    await controller.seek(controller.position - const Duration(seconds: 10));
+    expect(backend.lastSeek, const Duration(seconds: 5));
+    backend.emitPosition(const Duration(milliseconds: 4960));
+    expect(controller.position, controller.actualPosition);
+    backend.emitPlaying(true);
+    await controller.seek(target);
+    backend.emitPosition(sampled);
+    expect(controller.position, sampled);
+  });
+
   testWidgets('后端未确认目标时超时恢复真实位置', (tester) async {
     final backend = _FakeVideoBackend();
     final controller = VideoPlaybackController(backend: backend);
@@ -169,6 +192,20 @@ void main() {
     expect(backend.selectedId, isNull);
   });
 
+  test('切换影片后，上一部影片的字幕轨切换结果不会覆盖新影片', () async {
+    final backend = _TrackVideoBackend();
+    final controller = VideoPlaybackController(backend: backend);
+    addTearDown(controller.dispose);
+    await controller.open('/tmp/movie.mkv');
+    final selection = backend.selection = Completer<void>();
+    final pending = controller.selectEmbeddedSubtitleTrack('2');
+    await controller.open('/tmp/next.mp4');
+    selection.complete();
+    await pending;
+    expect(controller.selectedEmbeddedSubtitleTrackId, isNull);
+    expect(controller.errorText, isNull);
+  });
+
   test('音量：夹取范围、静音与恢复回到静音前的音量', () async {
     final _VolumeVideoBackend backend = _VolumeVideoBackend();
     final VideoPlaybackController controller = VideoPlaybackController(
@@ -214,6 +251,7 @@ class _TrackVideoBackend extends _FakeVideoBackend
     sync: true,
   );
   String? selectedId;
+  Completer<void>? selection;
 
   @override
   Stream<List<VideoSubtitleTrackInfo>> get embeddedSubtitleTracks =>
@@ -221,6 +259,7 @@ class _TrackVideoBackend extends _FakeVideoBackend
 
   @override
   Future<void> selectEmbeddedSubtitleTrack(String? id) async {
+    await selection?.future;
     selectedId = id;
   }
 

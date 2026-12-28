@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
 
 /// 把平台层的拖放消息灌进 desktop_drop 的通道，模拟真实拖放。
@@ -21,6 +22,617 @@ Future<void> _sendDropMessage(
 }
 
 void main() {
+  testWidgets('混合片库按历史和续播展示，失效项只提供找回入口，队列保留其余顺序', (tester) async {
+    const items = [
+      MediaItemRecord(
+        id: 'a',
+        title: '音频',
+        mediaPath: '/a.m4a',
+        itemDirectory: '/A',
+      ),
+      MediaItemRecord(
+        id: 'x',
+        title: '缺失',
+        mediaPath: '/x.mp4',
+        itemDirectory: '/X',
+        taskPhase: MediaTaskPhase.missing,
+        subtitleState: SubtitleState.recognizedOnly,
+      ),
+      MediaItemRecord(
+        id: 'b',
+        title: '片名',
+        mediaPath: '/长文件名.mp4',
+        itemDirectory: '/B',
+      ),
+    ];
+    final now = DateTime.now().microsecondsSinceEpoch;
+    List<MediaItemRecord>? queued;
+    String? menu;
+    Future<void> show(WallSection section) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: items,
+              section: section,
+              listView: true,
+              history: {
+                for (final (i, m) in items.indexed)
+                  m.watchKey: WatchEntry(
+                    playedAt: now - i,
+                    position: const Duration(seconds: 2),
+                    duration: const Duration(seconds: 83),
+                  ),
+              },
+              onOpenMedia: (_) => fail('应按队列播放'),
+              onPlayQueue: (_, {required queue, required restart}) =>
+                  queued = queue,
+              onImportMedia: () {},
+              onOpenBatch: () {},
+              onOpenProject: () {},
+              onRecognize: (_) {},
+              onRelocate: (m) => menu = '定位${m.id}',
+              onReadSubtitles: (m) => menu = '查看${m.id}',
+              onRetry: (m) => menu = '重试${m.id}',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(WallSection.recent);
+    expect(find.textContaining('今天'), findsNWidgets(3));
+    expect(find.textContaining('剩余 1 分 21 秒'), findsNWidgets(2));
+    expect(find.textContaining('已听 00:02 · 剩余 1 分 21 秒 · 影视库'), findsOneWidget);
+    await show(WallSection.resume);
+    expect(find.textContaining('已听 00:02'), findsOneWidget);
+    expect(find.text('剩余 1 分 21 秒'), findsNWidgets(2));
+    expect(find.text('文件失效 · 剩余 1 分 21 秒'), findsOneWidget);
+    await tester.tap(find.text('音频'));
+    expect(queued?.map((m) => m.id), ['a', 'b']);
+    await tester.tap(find.text('缺失'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('识别字幕'), findsNothing);
+    await tester.tap(find.text('查看字幕'));
+    await tester.pumpAndSettle();
+    expect(menu, '查看x');
+    await tester.tap(find.byKey(const Key('wallMissingOnly')));
+    await tester.pumpAndSettle();
+    expect(find.text('音频'), findsNothing);
+    await tester.tap(find.text('重新定位'));
+    expect(menu, '定位x');
+    await tester.tap(find.byKey(const Key('wallMissingOnly')));
+    await tester.enterText(
+      find.byKey(const Key('wallSearchField')),
+      '长文件名.MP4',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('片名'), findsOneWidget);
+    expect(find.text('缺失'), findsNothing);
+  });
+
+  testWidgets('播放器行、收藏、更多操作和布局切换有独立的辅助功能名称', (tester) async {
+    const row = MediaItemRecord(
+      id: 'clip',
+      title: '访谈',
+      mediaPath: '/film.mp4',
+      itemDirectory: '/film',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WallView(
+            items: const [row],
+            listView: true,
+            section: WallSection.resume,
+            history: const {
+              '/film': WatchEntry(
+                playedAt: 1,
+                favorite: true,
+                position: Duration(seconds: 9),
+                duration: Duration(seconds: 83),
+              ),
+            },
+            onOpenMedia: (_) {},
+            onForget: (_) {},
+            onFavorite: (_) {},
+            onLayout: () {},
+            onImportMedia: () {},
+            onOpenBatch: () {},
+            onOpenProject: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final item = tester.getSemantics(find.byKey(const ValueKey('/film')));
+    expect(item, isSemantics(isButton: true, hasToggledState: false));
+    for (final pair in {
+      'favorite-clip': '取消收藏',
+      'more-clip': '更多操作',
+      'resume-clip': '继续播放',
+    }.entries) {
+      final button = tester.getSemantics(find.byKey(ValueKey(pair.key)));
+      expect(button, isSemantics(isButton: true, label: pair.value));
+      expect(button.id, isNot(item.id));
+    }
+    expect(find.bySemanticsLabel(RegExp('^封面视图.*1')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^筛选')), findsOneWidget);
+    expect(
+      tester.getSemantics(find.byKey(const Key('wallSearchField'))),
+      isSemantics(isTextField: true, label: '搜索片名或文件名'),
+    );
+  });
+
+  testWidgets('右键操作结束后重新定位，单击原行的片名和留白均可播放', (tester) async {
+    const movie = MediaItemRecord(
+      id: 'one',
+      title: '原片',
+      mediaPath: '/old.mp4',
+      itemDirectory: '/library/one',
+      taskPhase: MediaTaskPhase.missing,
+    );
+    var located = false;
+    final opened = <String>[];
+    Future<void> draw(MediaItemRecord item) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: [item],
+              listView: true,
+              onImportMedia: () {},
+              onOpenProject: () {},
+              onOpenBatch: () {},
+              onRelocate: (_) => located = true,
+              onOpenMedia: (m) => opened.add(m.mediaPath),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await draw(movie);
+    final title = find.text('原片');
+    await tester.tap(title, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新定位').last);
+    await tester.pumpAndSettle();
+    expect(located, isTrue);
+    expect(opened, isEmpty);
+    await draw(
+      movie.copyWith(mediaPath: '/new.mp4', taskPhase: MediaTaskPhase.idle),
+    );
+    await tester.tap(title);
+    expect(opened, ['/new.mp4']);
+    final rect = tester.getRect(find.byKey(const ValueKey('/library/one')));
+    await tester.tapAt(rect.center + const Offset(0, 3));
+    expect(opened, ['/new.mp4', '/new.mp4']);
+  });
+
+  testWidgets('长列表返回恢复筛选和滚动位置，更换搜索词回到顶部', (tester) async {
+    final storage = PageStorageBucket();
+    final opened = <String>[];
+    final search = find.byKey(const Key('wallSearchField'));
+    Future<void> show(bool visible) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PageStorage(
+              bucket: storage,
+              child: visible
+                  ? WallView(
+                      key: const PageStorageKey('原库'),
+                      items: [
+                        for (int i = 0; i < 90; i++)
+                          MediaItemRecord(
+                            id: '$i',
+                            title: '原片 $i',
+                            mediaPath: '/$i.mp4',
+                            createdAt: DateTime.fromMillisecondsSinceEpoch(
+                              200 - i,
+                            ),
+                          ),
+                      ],
+                      listView: true,
+                      onOpenMedia: (item) => opened.add(item.id),
+                      onImportMedia: () {},
+                      onOpenProject: () {},
+                      onOpenBatch: () {},
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(true);
+    await tester.enterText(search, '原片');
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSemantics(search),
+      isSemantics(isTextField: true, label: '搜索片名或文件名', value: '原片'),
+    );
+    final view = find.byType(CustomScrollView);
+    await tester.drag(view, const Offset(0, -1420));
+    await tester.pumpAndSettle();
+    double offset() => tester.widget<CustomScrollView>(view).controller!.offset;
+    final before = offset();
+    expect(before, greaterThan(500));
+    await tester.tap(find.text('原片 21'));
+    expect(opened, ['21']);
+    await show(false);
+    await show(true);
+    expect(tester.widget<TextField>(search).controller!.text, '原片');
+    expect(offset(), closeTo(before, 1));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(opened, ['21', '21']);
+    await tester.enterText(search, '原片 1');
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+    expect(
+      find.descendant(of: view, matching: find.text('原片 1')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('从收藏里搜索后，队列沿用可见影片与名称排序', (tester) async {
+    final items = [
+      for (final name in ['剧集 C', '剧集 A', '剧集 B', '短片 D'])
+        MediaItemRecord(id: name, title: name, mediaPath: '/tmp/$name.mp4'),
+    ];
+    List<MediaItemRecord>? captured;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WallView(
+          items: items,
+          history: {
+            for (final item in items)
+              item.watchKey: WatchEntry(favorite: item.title != '剧集 B'),
+          },
+          section: WallSection.favorites,
+          onOpenMedia: (_) => fail('筛选后的两项应按队列打开'),
+          onPlayQueue: (item, {required queue, required restart}) {
+            expect(item.title, '剧集 A');
+            expect(restart, isFalse);
+            captured = queue;
+          },
+          onImportMedia: () {},
+          onOpenProject: () {},
+          onOpenBatch: () {},
+        ),
+      ),
+    ));
+    expect(find.text('影视库'), findsNWidgets(3));
+    expect(find.textContaining('1970'), findsNothing);
+    await tester.enterText(find.byKey(const Key('wallSearchField')), '剧集');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称 A-Z'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('剧集 A'));
+    await tester.pumpAndSettle();
+    expect(captured?.map((item) => item.title), ['剧集 A', '剧集 C']);
+    expect(() => captured!.clear(), throwsUnsupportedError);
+  });
+
+  testWidgets('默认续播不重复，切换列表、排序或搜索后队列保持可见顺序', (tester) async {
+    final items = [
+      for (final name in ['长片甲', '短片乙', '长片丙'])
+        MediaItemRecord(
+          id: name,
+          title: name,
+          mediaPath: '/library/$name.mp4',
+          itemDirectory: '/library/$name',
+          duration: const Duration(minutes: 2),
+        ),
+    ];
+    final watched = items[1];
+    List<String>? played;
+    Future<void> show({required bool list}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: items,
+              history: {
+                watched.watchKey: const WatchEntry(
+                  duration: Duration(minutes: 2),
+                  position: Duration(seconds: 45),
+                  playedAt: 10,
+                ),
+              },
+              listView: list,
+              onPlayLocal: () {},
+              onPlayStream: () {},
+              onPlayQueue: (_, {required queue, required restart}) =>
+                  played = queue.map((item) => item.title).toList(),
+              onOpenMedia: (_) => fail('不能丢掉队列'),
+              onImportMedia: () {},
+              onOpenBatch: () {},
+              onOpenProject: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(list: false);
+    expect(find.text(watched.title), findsOneWidget);
+    final latest = find.byKey(const Key('continueLatest'));
+    await tester.tap(latest);
+    expect(played, ['短片乙', '长片甲', '长片丙']);
+    await show(list: true);
+    expect(latest, findsNothing);
+    await tester.tap(find.text('长片甲'));
+    expect(played, ['长片甲', '短片乙', '长片丙']);
+    await show(list: false);
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称 A-Z'));
+    await tester.pumpAndSettle();
+    expect(latest, findsNothing);
+    await tester.enterText(find.byKey(const Key('wallSearchField')), '长片');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('长片甲'));
+    expect(played, ['长片丙', '长片甲']);
+  });
+
+  testWidgets('从窄窗到宽屏，首页和海报、历史列表的长标题保持可用', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final movie = MediaItemRecord(
+      id: 'long',
+      title: '片名特别长的本地访谈节目' * 8,
+      mediaPath: '/media/title.mp4',
+      itemDirectory: '/media/title',
+      duration: const Duration(hours: 2),
+      subtitleState: SubtitleState.bilingual,
+    );
+    const watch = WatchEntry(
+      duration: Duration(hours: 2),
+      position: Duration(minutes: 54),
+      playedAt: 15,
+    );
+    for (final size in [
+      const Size(280, 240),
+      const Size(410, 350),
+      const Size(517, 394),
+      const Size(590, 400),
+      const Size(690, 480),
+      const Size(1440, 800),
+    ]) {
+      tester.view.physicalSize = size;
+      for (final section in [null, WallSection.library, WallSection.recent]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WallView(
+                items: section == null ? const [] : [movie],
+                history: {
+                  if (section == null)
+                    '/verylong.mp4': const WatchEntry(
+                      duration: Duration(minutes: 4),
+                      position: Duration(seconds: 18),
+                      playedAt: 20,
+                      direct: true,
+                    )
+                  else
+                    movie.watchKey: watch,
+                },
+                section: section ?? WallSection.library,
+                listView: section == WallSection.recent,
+                onLayout: () {},
+                onSection: (_) {},
+                onPlayLocal: () {},
+                onPlayStream: () {},
+                onOpenMedia: (_) {},
+                onFavorite: (_) {},
+                onRestart: (_) {},
+                onForget: (_) {},
+                onImportMedia: () {},
+                onOpenProject: () {},
+                onOpenBatch: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$size · $section');
+        if (section == null) {
+          expect(find.byKey(const Key('playerQuickOpenLocal')), findsOneWidget);
+          expect(
+            find.byKey(const Key('playerQuickOpenStream')),
+            findsOneWidget,
+          );
+          expect(find.text('verylong.mp4'), findsNothing);
+          if (size.width >= 500) {
+            expect(
+              find.byKey(const Key('continueLatest')).hitTestable(),
+              findsOneWidget,
+              reason: '短窗也应直接看到续播入口 · $size',
+            );
+          }
+        } else {
+          expect(find.text(movie.title), findsOneWidget);
+          expect(find.byKey(const Key('libraryPlayLocal')), findsOneWidget);
+          expect(find.byKey(const Key('libraryPlayStream')), findsOneWidget);
+        }
+      }
+    }
+  });
+
+  testWidgets('返回原库恢复搜索、字幕筛选和排序，换库不继承条件', (tester) async {
+    Future<void> open(String library) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              key: PageStorageKey(library),
+              items: const [
+                MediaItemRecord(
+                  id: 'a',
+                  title: '访谈 A',
+                  mediaPath: 'a.mp4',
+                  subtitleState: SubtitleState.bilingual,
+                ),
+                MediaItemRecord(id: 'b', title: '访谈 B', mediaPath: 'b.mp4'),
+              ],
+              onOpenMedia: (_) {},
+              onImportMedia: () {},
+              onOpenProject: () {},
+              onOpenBatch: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await open('甲库');
+    final input = find.byKey(const Key('wallSearchField'));
+    await tester.enterText(input, '访谈');
+    await tester.tap(find.byTooltip('筛选字幕'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find
+          .ancestor(
+            of: find.text('双语字幕'),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is CheckedPopupMenuItem,
+            ),
+          )
+          .hitTestable(),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('访谈 A'), findsOneWidget);
+    expect(find.text('访谈 B'), findsNothing);
+    await tester.tap(find.byKey(const Key('wallSortButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称 A-Z'));
+    await tester.pumpAndSettle();
+    await open('乙库');
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(find.text('访谈 B'), findsOneWidget);
+    await open('甲库');
+    expect(tester.widget<TextField>(input).controller!.text, '访谈');
+    expect(find.text('名称 A-Z'), findsOneWidget);
+    expect(find.text('双语字幕'), findsOneWidget);
+    expect(find.text('访谈 A'), findsOneWidget);
+    expect(find.text('访谈 B'), findsNothing);
+    await tester.enterText(input, '没有这部');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('访谈 B'), findsOneWidget);
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+  });
+
+  testWidgets('最近播放按时间倒序，直接打开的文件只出现在个人分类中', (tester) async {
+    const history = {
+      '/movie/first.mp4': WatchEntry(
+        duration: Duration(seconds: 60), position: Duration(seconds: 12),
+        playedAt: 5, direct: true, favorite: true,
+      ),
+      '/movie/last.mp4': WatchEntry(
+        duration: Duration(seconds: 60), position: Duration(seconds: 60),
+        playedAt: 20, direct: true,
+      ),
+    };
+    Future<void> show(WallSection section) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: WallView(
+        items: const [], history: history, section: section,
+        onOpenMedia: (_) {}, onImportMedia: () {}, onOpenProject: () {},
+        onOpenBatch: () {}, onSection: (_) {}, onFavorite: (_) {},
+      ))));
+      await tester.pumpAndSettle();
+    }
+    await show(WallSection.recent);
+    expect(tester.getCenter(find.text('last.mp4')).dx,
+        lessThan(tester.getCenter(find.text('first.mp4')).dx));
+    for (final section in [WallSection.resume, WallSection.favorites]) {
+      await show(section);
+      expect(find.text('last.mp4'), findsNothing);
+      expect(find.text('first.mp4'), findsOneWidget);
+    }
+    await show(WallSection.library);
+    expect(find.text('全部影片 · 0 部影片'), findsOneWidget);
+    expect(find.byKey(const Key('continueLatest')), findsOneWidget);
+    expect(wallColumnCount(1200), greaterThan(3));
+  });
+
+  testWidgets('片库续播默认收起未入库的文件名，展开状态不会带到下一部', (tester) async {
+    const movie = MediaItemRecord(
+      id: 'movie',
+      title: '片库影片',
+      mediaPath: '/library/movie.mp4',
+      itemDirectory: '/library/movie',
+    );
+    String? opened;
+    Future<void> show(
+      String key, {
+      WallSection section = WallSection.library,
+    }) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: WallView(
+            items: const [movie],
+            history: {
+              key: WatchEntry(
+                duration: const Duration(minutes: 2),
+                position: const Duration(seconds: 32),
+                playedAt: 1,
+                direct: key != movie.watchKey,
+              ),
+            },
+            section: section,
+            onOpenMedia: (item) => opened = item.mediaPath,
+            onImportMedia: () {},
+            onOpenProject: () {},
+            onOpenBatch: () {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await show('/local/long-video-title-for-testing.mp4');
+    expect(find.text('long-video-title-for-testing.mp4'), findsNothing);
+    expect(find.text('上次播放的文件'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('continueLatest')));
+    expect(opened, '/local/long-video-title-for-testing.mp4');
+    final toggle = tester.getCenter(find.byTooltip('显示文件名'));
+    await tester.tapAt(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('long-video-title-for-testing.mp4'), findsOneWidget);
+    expect(tester.getCenter(find.byTooltip('隐藏文件名')), toggle);
+    await tester.tapAt(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('long-video-title-for-testing.mp4'), findsNothing);
+    await tester.tap(find.byTooltip('显示文件名'));
+    await tester.pumpAndSettle();
+    await show('/local/second.mp4');
+    expect(find.text('second.mp4'), findsNothing);
+    await tester.tap(find.byTooltip('显示文件名'));
+    await tester.pumpAndSettle();
+    await show('/local/second.mp4', section: WallSection.recent);
+    expect(find.text('second.mp4'), findsOneWidget);
+    await show('/local/second.mp4');
+    expect(find.text('second.mp4'), findsNothing);
+    await show(movie.watchKey);
+    expect(find.byTooltip('显示文件名'), findsNothing);
+    expect(find.text('片库影片'), findsOneWidget);
+    expect(find.byKey(const Key('continueLatest')), findsOneWidget);
+  });
+
   testWidgets('WallView 空状态提示与操作按钮正常呈现', (WidgetTester tester) async {
     bool importClicked = false;
     bool projectClicked = false;
@@ -46,10 +658,10 @@ void main() {
     // 没传 onDropMedia 就不挂拖放目标。
     expect(find.byType(DropTarget), findsNothing);
 
-    await tester.tap(find.text('导入本地视频'));
+    await tester.tap(find.text('加入影视库'));
     expect(importClicked, isTrue);
 
-    await tester.tap(find.text('打开已有项目'));
+    await tester.tap(find.text('打开剪辑工程'));
     expect(projectClicked, isTrue);
   }, variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.macOS}));
 
@@ -185,7 +797,7 @@ void main() {
     expect(find.text('50:21'), findsOneWidget);
     expect(find.text('720p'), findsOneWidget);
     expect(find.text('双语'), findsOneWidget);
-    expect(find.text('1384 行'), findsOneWidget);
+    expect(find.text('1384 句'), findsOneWidget);
 
     expect(find.text('测试视频 02'), findsOneWidget);
     expect(find.text('12:30'), findsOneWidget);

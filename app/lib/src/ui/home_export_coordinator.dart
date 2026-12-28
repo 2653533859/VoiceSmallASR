@@ -32,6 +32,20 @@ class HomeBatchExportSummary {
 
 /// 负责筛选可导出条目、生成安全文件名并顺序保存字幕。
 class HomeExportCoordinator {
+  /// macOS 保存面板也会返回没有 file: 前缀的绝对路径。还原其中的中文与空格，
+  /// 保留 Android 等平台返回的内容 URI，避免重复解码。
+  String savedLocation(Uri saved) {
+    if (saved.isScheme('file')) return saved.toFilePath();
+    final location = saved.toString();
+    if (saved.hasScheme || !saved.hasAbsolutePath) return location;
+    try {
+      return Uri.decodeFull(location);
+    } on FormatException {
+      // 文件名里的百分号可能恰好像转义序列。文件已写入，仍应报告成功。
+      return location;
+    }
+  }
+
   Future<HomeBatchExportSummary> exportBatch({
     required Iterable<BatchItem> items,
     required String format,

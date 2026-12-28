@@ -7,7 +7,28 @@ import 'package:vsasr_app/src/asr/asr_models.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
+import 'support/fake_asr.dart';
+
 void main() {
+  test('主动检查能识别损坏文件，切换模型后不会又把损坏文件标为已就绪', () async {
+    final root = await Directory.systemTemp.createTemp('invalid-model-');
+    addTearDown(() => root.delete(recursive: true));
+    writeFakeModel(root.path);
+    final manager = ModelManager(root: root.path);
+    final controller = TranscribeController(models: manager, offlineMode: true);
+    addTearDown(controller.shutdown);
+    await controller.refreshModel();
+    expect(controller.modelReady, isTrue);
+    await controller.refreshModel(verify: true);
+    expect(controller.modelReady, isFalse);
+    expect(controller.errorText, contains('检查模型失败'));
+    expect(await controller.isModelReady(controller.currentModel), isFalse);
+    expect((await manager.resolvePaths()).exists, isTrue);
+    await controller.selectModel(asrModelById('whisper-tiny'));
+    await controller.selectModel(asrModelById(kSenseVoiceModelId));
+    expect(controller.modelReady, isFalse);
+  });
+
   test('未知模型 id 回落到默认，whisper 的粤语退化成自动检测', () {
     expect(asrModelById('not-a-model').id, kSenseVoiceModelId);
     expect(asrModelById(null).id, kSenseVoiceModelId);

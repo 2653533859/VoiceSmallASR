@@ -45,7 +45,14 @@ void main() {
       exporter: exporter,
     );
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: EditorPage(controller: wired))),
+      MaterialApp(
+        home: Scaffold(
+          body: EditorPage(
+            controller: wired,
+            pickExportPath: (_) async => null,
+          ),
+        ),
+      ),
     );
 
     await tester.tap(find.byKey(const Key('editorAddVideoTrack')));
@@ -66,6 +73,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(wired.project.videoTrack!.clips, hasLength(1));
+    expect(find.bySemanticsLabel('片段操作 a.mp4'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(r'^删除轨道 .+')), findsOneWidget);
     expect(find.byKey(const Key('editorProblems')), findsNothing);
     expect(
       tester.widget<FilledButton>(find.byKey(const Key('editorExport'))).onPressed,
@@ -157,6 +166,7 @@ void main() {
     await tester.tap(find.byKey(const Key('editorPickSubtitle')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('editorClearSubtitle')), findsOneWidget);
+    expect(find.bySemanticsLabel('不烧字幕'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('editorExport')));
     await tester.pumpAndSettle();
@@ -169,6 +179,69 @@ void main() {
     expect(exporter.last!.burnSubtitles, '/media/a.srt');
     expect(find.byKey(const Key('editorStatus')), findsOneWidget);
     expect(find.textContaining('导出完成'), findsOneWidget);
+  });
+
+  testWidgets('窄窗口从多个素材选择已存片段，新建音频轨只保留声音', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(340, 520));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final editor = TimelineEditorController();
+    addTearDown(editor.dispose);
+    editor.addClip(
+      trackId: '',
+      newTrack: TimelineTrackKind.video,
+      sourcePath: '/media/视频.mp4',
+      sourceEnd: const Duration(seconds: 6),
+    );
+    const source = '/media/一段名称很长的原始录音，用于测试竖窗中的音频轨道显示.wav';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EditorPage(
+            controller: editor,
+            currentMedia: source,
+            pickSourceFile: () async => null,
+            sourceClips: const [
+              TimelineClip(
+                id: 'selection',
+                sourcePath: source,
+                sourceStart: Duration(seconds: 2),
+                sourceEnd: Duration(seconds: 5),
+                label: '录音选区',
+              ),
+              TimelineClip(
+                id: 'saved-0',
+                sourcePath: source,
+                sourceStart: Duration(seconds: 5),
+                sourceEnd: Duration(seconds: 7),
+                label: '画外音',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('editorClipSource')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('画外音').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('editorInsertSelection')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('clipSourceRange'))).data,
+      '00:05.000 – 00:07.000',
+    );
+    expect(find.byKey(const Key('clipStart')), findsNothing);
+    await tester.tap(find.byKey(const Key('clipPrecision')));
+    await tester.pumpAndSettle();
+    expect(find.text('5'), findsOneWidget);
+    expect(find.byKey(const Key('clipTrack')), findsNothing);
+    await tester.tap(find.byKey(const Key('clipSubmit')));
+    await tester.pumpAndSettle();
+    final audio = editor.project.tracksOfKind(TimelineTrackKind.audio).single;
+    expect(audio.clips.single.label, '画外音');
+    expect(audio.clips.single.sourceStart, const Duration(seconds: 5));
+    expect(editor.project.tracks, hasLength(2));
+    expect(editor.canExport, isTrue);
   });
 
   test('主轨调序会重排位置', () {
@@ -227,7 +300,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Edit'), findsOneWidget);
+    expect(find.text('Untitled project'), findsOneWidget);
     expect(find.text('Open project'), findsOneWidget);
     expect(find.text('Save project'), findsOneWidget);
     expect(find.text('Add main video track'), findsOneWidget);

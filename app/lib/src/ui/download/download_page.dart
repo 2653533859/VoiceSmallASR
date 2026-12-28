@@ -156,20 +156,28 @@ class _DownloadPageState extends State<DownloadPage> {
       borderRadius: BorderRadius.circular(StudioRadius.xl),
       child: Row(
         children: <Widget>[
-          Icon(
-            ready
-                ? CupertinoIcons.checkmark_circle
-                : CupertinoIcons.exclamationmark_triangle,
-            size: 18,
-            color: ready ? StudioColors.success : StudioColors.warning,
-          ),
+          if (busy)
+            const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            Icon(
+              ready
+                  ? CupertinoIcons.checkmark_circle
+                  : CupertinoIcons.exclamationmark_triangle,
+              size: 18,
+              color: ready ? StudioColors.success : StudioColors.warning,
+            ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  ready
+                  busy
+                      ? 'yt-dlp · ${_controller.deploying ? strings.downloadDeployYtDlp : strings.downloadChecking}'
+                      : ready
                       ? strings.downloadYtDlpReady
                       : strings.downloadYtDlpUnavailable,
                   style: const TextStyle(
@@ -177,33 +185,30 @@ class _DownloadPageState extends State<DownloadPage> {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-                Text(
-                  ready
-                      ? '${tool?.source ?? ''}${tool?.version == null ? '' : ' · ${tool!.version}'}'
-                      : (_controller.toolsMessage ?? strings.downloadChecking),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: StudioColors.textMuted,
+                if (!busy ||
+                    _controller.deploying && _controller.toolsMessage != null)
+                  Text(
+                    ready
+                        ? '${tool?.source ?? ''}${tool?.version == null ? '' : ' · ${tool!.version}'}'
+                        : (_controller.toolsMessage ??
+                              strings.downloadChecking),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: StudioColors.textSecondary,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
-          if (busy)
-            const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else if (!ready)
+          if (!busy && !ready)
             OutlinedButton.icon(
               onPressed: () => _controller.deployTools(),
               icon: const Icon(CupertinoIcons.arrow_down_circle, size: 16),
               label: Text(strings.downloadDeployYtDlp),
             )
-          else
+          else if (!busy)
             IconButton(
               tooltip: strings.downloadRecheck,
               icon: const Icon(CupertinoIcons.arrow_clockwise, size: 17),
@@ -416,7 +421,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 ) ??
                 strings.downloadDetectingCookies(selected.label),
             key: const Key('downloadCookiesBrowserHint'),
-            style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
+            style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),
           ),
           if (Platform.isMacOS &&
               statuses[selected]?.access ==
@@ -437,7 +442,7 @@ class _DownloadPageState extends State<DownloadPage> {
           const SizedBox(height: 2),
           Text(
             strings.downloadLoginReminder,
-            style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
+            style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),
           ),
         ],
       ],
@@ -577,10 +582,7 @@ class _DownloadPageState extends State<DownloadPage> {
             const SizedBox(height: 4),
             Text(
               task.note!,
-              style: TextStyle(
-                fontSize: 11,
-                color: StudioColors.textMuted,
-              ),
+              style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
             ),
           ],
           const SizedBox(height: 8),
@@ -588,10 +590,7 @@ class _DownloadPageState extends State<DownloadPage> {
             children: <Widget>[
               Text(
                 _detailOf(task, strings),
-                style: TextStyle(
-                  fontSize: 11,
-                  color: StudioColors.textMuted,
-                ),
+                style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
               ),
               const Spacer(),
               if (task.status == DownloadTaskStatus.failed)
@@ -629,7 +628,11 @@ class _DownloadPageState extends State<DownloadPage> {
       ),
       child: Text(
         status.labelIn(strings),
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
       ),
     );
   }

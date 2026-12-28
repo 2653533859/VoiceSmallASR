@@ -1,6 +1,8 @@
 # vsasr_app
 
-VoiceSmallASR 的三端图形界面（Windows / macOS / Android）：本地离线的多语种语音识别与字幕。
+VoiceSmallASR 是一款**具有本地 AI 字幕能力的 macOS 原生风格播放器**。打开本地影片即可播放，需要字幕时再启用本机识别。影视库用于整理影片，工作室用于精剪片段。
+
+本目录包含 macOS、Windows 和 Android 共用的 Flutter 客户端。macOS 交互设计原则见[后续开发计划](../NEXT_DEVELOPMENT_PLAN.md)。
 
 与仓库根目录的 Python 端**同模型、同 sherpa-onnx 版本（1.13.5）**，因此识别结果应逐字一致 ——
 Python 端是本端的对照基准。整体规划、阶段划分与踩坑记录见上一级目录的

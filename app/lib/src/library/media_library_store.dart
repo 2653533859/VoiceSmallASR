@@ -111,11 +111,48 @@ class MediaLibraryStore {
     final Directory target = Directory(itemDirectory);
     await target.create(recursive: true);
     final File file = File(p.join(target.path, _itemFileName));
+    await _writeItemJson(file, item.toJson());
+    return item.copyWith(folderName: p.basename(target.path));
+  }
+
+  Future<void> _writeItemJson(File file, Map<String, Object?> data) async {
     final File temporary = File('${file.path}.tmp');
-    final String content = _encoder.convert(item.toJson());
+    final String content = _encoder.convert(data);
     await temporary.writeAsString('$content\n', flush: true);
     await temporary.rename(file.path);
-    return item.copyWith(folderName: p.basename(target.path));
+  }
+
+  /// 从磁盘合并最新条目。只修改媒体引用，保留后台写入的字幕、片段和外部字段。
+  Future<LibraryItem> relinkMediaAt(
+    String directory, {
+    required String id,
+    required String videoPath,
+    String? expectedPath,
+    String? signature,
+    Duration? duration,
+  }) async {
+    final file = File(p.join(directory, _itemFileName));
+    final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    final latest = LibraryItem.fromJson(data);
+    if (latest.id != id ||
+        (expectedPath != null && (latest.linkedVideo ?? '') != expectedPath)) {
+      throw StateError('原条目已发生变化，请刷新后重试');
+    }
+    if (latest.mediaSignature != null && latest.mediaSignature != signature) {
+      throw StateError('文件内容与原片不符，请重新选择');
+    }
+    if (latest.linkedVideo != videoPath) data.remove('linkedVideoBookmark');
+    data['linkedVideo'] = videoPath;
+    if (signature != null) data['mediaSignature'] = signature;
+    if (latest.duration == Duration.zero && duration != null) {
+      data['duration'] = duration.inMilliseconds / 1000;
+    }
+    if (latest.title == '未命名') {
+      data['title'] = LibraryItem.titleFromPath(videoPath);
+    }
+    final updated = LibraryItem.fromJson(data);
+    await _writeItemJson(file, data);
+    return updated.copyWith(folderName: p.basename(directory));
   }
 
   /// 读回条目目录里当前的 item.json；缺失或损坏返回 null。

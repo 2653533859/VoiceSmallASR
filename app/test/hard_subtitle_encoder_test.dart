@@ -56,10 +56,14 @@ void main() {
       const SubtitleStyle(
         secondaryFontSize: 22,
         secondaryTextColor: 0xFFFFF176,
+        secondaryBold: true,
+        secondaryOutlineWidth: 2.5,
       ),
     );
 
     expect(ass, contains('Style: Secondary,Arial,22.0'));
+    final secondary = ass.split('\n').firstWhere((line) => line.startsWith('Style: Secondary,'));
+    expect(secondary, contains(',-1,0,0,0,100,100,0,0,3,2.5,'));
     // 译文行切到 Secondary，原文行显式重置回 Default。
     expect(ass, contains(r'{\r}原文\N{\rSecondary}译文'));
   });

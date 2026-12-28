@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,10 +16,36 @@ FrameSetMeta _meta({int count = 4}) => FrameSetMeta(
 );
 
 Widget _host(Widget child) => MaterialApp(
-  home: Scaffold(body: Center(child: SizedBox(width: 400, child: child))),
+  home: Scaffold(
+    body: Center(child: SizedBox(width: 400, child: child)),
+  ),
 );
 
 void main() {
+  testWidgets('局部缩略图点击与标记共用可见时间窗，窗口外播放头不贴边', (tester) async {
+    Duration? sought;
+    const start = Duration(seconds: 72);
+    final strip = FrameTimeline(
+      duration: const Duration(hours: 2),
+      position: Duration.zero,
+      visibleStart: start,
+      visibleDuration: const Duration(seconds: 4),
+      onSeek: (time) => sought = time,
+    );
+    expect(strip.fractionOf(const Duration(seconds: 73)), .25);
+    await tester.pumpWidget(_host(strip));
+    await tester.tap(find.byType(FrameTimeline));
+    expect(sought, const Duration(seconds: 74));
+    final whole = FrameTimeline(
+      duration: const Duration(hours: 2),
+      position: Duration.zero,
+      markIn: const Duration(seconds: 110),
+      onSeek: (time) => sought = time,
+    );
+    whole.seekAt(1, 720);
+    expect(sought, const Duration(seconds: 10));
+  });
+
   testWidgets('没有帧时显示占位而不是空白', (tester) async {
     await tester.pumpWidget(
       _host(
@@ -29,6 +57,22 @@ void main() {
     );
 
     expect(find.text('还没有缩略图帧'), findsOneWidget);
+  });
+
+  testWidgets('缩略图字节已到但首帧未绘制时仍保持加载提示', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        FrameTimeline(
+          duration: const Duration(seconds: 40),
+          position: Duration.zero,
+          strip: base64Decode(
+            'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+          ),
+        ),
+      ),
+    );
+    expect(find.text('还没有缩略图帧'), findsNothing);
+    expect(find.text('缩略图准备中…'), findsOneWidget);
   });
 
   testWidgets('点击按比例定位', (tester) async {
@@ -126,6 +170,23 @@ void main() {
     // 4 帧 + 播放头 + 片段条 + 标记带
     expect(find.byType(Image), findsNWidgets(4));
     expect(find.byType(Positioned), findsAtLeast(3));
+  });
+
+  testWidgets('全片帧数多时按宽度取样，保持画面比例', (tester) async {
+    await tester.pumpWidget(
+      _host(
+        FrameTimeline(
+          duration: const Duration(minutes: 60),
+          position: Duration.zero,
+          frames: _meta(count: 80),
+          framesDirectory: '/tmp/does-not-exist',
+        ),
+      ),
+    );
+    expect(find.byType(Image), findsNWidgets(4));
+    final last =
+        tester.widget<Image>(find.byType(Image).last).image as FileImage;
+    expect(last.file.path, endsWith(frameFileName(70)));
   });
 
   testWidgets('帧数为 0 的元数据仍显示占位', (tester) async {

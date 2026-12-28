@@ -16,8 +16,32 @@
 library;
 
 import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/player/frame_stepper.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
+
+const timelineSizes = [
+  '640x360',
+  '1280x720',
+  '1920x1080',
+  '360x640',
+  '720x1280',
+  '1080x1920',
+];
+
+/// 导出偏好随工程保存。旧工程默认采用帧精确的重编码。
+enum TimelineExportMode { accurate, fast }
+
+/// 常用的 23.976 / 29.97 / 59.94 按其原始分数写入 FFmpeg 和 FCPXML。
+({int frames, int seconds}) timelineRate(num rate) {
+  final nominal = ntscNominalRate(rate);
+  if (nominal != null) {
+    return (frames: nominal * 1000, seconds: 1001);
+  }
+  final scaled = (rate * 1000).round();
+  final factor = scaled.gcd(1000);
+  return (frames: scaled ~/ factor, seconds: 1000 ~/ factor);
+}
 
 /// 轨道类型。
 enum TimelineTrackKind {
@@ -56,6 +80,8 @@ class TimelineClip {
     required this.sourceStart,
     required this.sourceEnd,
     this.position = Duration.zero,
+    this.frameRate,
+    this.aspectRatio,
     this.label,
   });
 
@@ -74,6 +100,9 @@ class TimelineClip {
   final Duration position;
 
   final String? label;
+  // 工作室带入的素材信息。旧工程及手工添加的素材可以没有。
+  final double? frameRate;
+  final double? aspectRatio;
 
   Duration get duration => sourceEnd - sourceStart;
 
@@ -96,6 +125,8 @@ class TimelineClip {
       sourceEnd: sourceEnd ?? this.sourceEnd,
       position: position ?? this.position,
       label: label ?? this.label,
+      frameRate: frameRate,
+      aspectRatio: aspectRatio,
     );
   }
 
@@ -104,6 +135,8 @@ class TimelineClip {
     required String id,
     required String sourcePath,
     required LibraryClip clip,
+    double? frameRate,
+    double? aspectRatio,
   }) {
     return TimelineClip(
       id: id,
@@ -111,6 +144,8 @@ class TimelineClip {
       sourceStart: clip.start,
       sourceEnd: clip.end,
       label: clip.label,
+      frameRate: frameRate,
+      aspectRatio: aspectRatio,
     );
   }
 
@@ -121,13 +156,21 @@ class TimelineClip {
     if (value is! Map) {
       throw const FormatException('时间线片段必须是 JSON 对象');
     }
-    num secondsOf(Object? raw) => raw is num ? raw : 0;
+    num secondsOf(Object? raw) {
+      if (raw is num && raw.isFinite && raw >= 0) return raw;
+      throw const FormatException('片段时间无效');
+    }
+
+    double? positive(Object? raw) =>
+        raw is num && raw.isFinite && raw > 0 ? raw.toDouble() : null;
     return TimelineClip(
       id: value['id'] is String ? value['id']! as String : '',
       sourcePath: value['source'] is String ? value['source']! as String : '',
       sourceStart: _duration(secondsOf(value['source_start'])),
       sourceEnd: _duration(secondsOf(value['source_end'])),
-      position: _duration(secondsOf(value['position'])),
+      position: _duration(secondsOf(value['position'] ?? 0)),
+      frameRate: positive(value['frame_rate']),
+      aspectRatio: positive(value['aspect_ratio']),
       label: value['label'] is String ? value['label'] as String : null,
     );
   }
@@ -138,6 +181,8 @@ class TimelineClip {
     'source_start': _seconds(sourceStart),
     'source_end': _seconds(sourceEnd),
     'position': _seconds(position),
+    if (frameRate != null) 'frame_rate': frameRate,
+    if (aspectRatio != null) 'aspect_ratio': aspectRatio,
     if (label != null) 'label': label,
   };
 }
@@ -192,22 +237,32 @@ class TimelineTrack {
     );
   }
 
-  TimelineTrack removeClip(String clipId) => TimelineTrack(
-    id: id,
-    kind: kind,
-    name: name,
-    clips: <TimelineClip>[
-      for (final TimelineClip clip in clips)
-        if (clip.id != clipId) clip,
-    ],
-  );
+  TimelineTrack removeClip(String clipId) => arrangeClips([
+    for (final clip in clips)
+      if (clip.id != clipId) clip,
+  ]);
 
   TimelineTrack replaceClips(List<TimelineClip> next) => TimelineTrack(
     id: id,
     kind: kind,
     name: name,
-    clips: <TimelineClip>[...next]..sort(_byPosition),
+    clips: [...next]..sort(_byPosition),
   );
+
+  /// 顺序由剪辑动作指定，主轨位置要跟着时长变化。
+  TimelineTrack arrangeClips(List<TimelineClip> next) {
+    final ordered = [...next];
+    if (kind == TimelineTrackKind.video) {
+      var cursor = Duration.zero;
+      for (var i = 0; i < ordered.length; i++) {
+        ordered[i] = ordered[i].copyWith(position: cursor);
+        cursor = ordered[i].timelineEnd;
+      }
+    } else {
+      ordered.sort(_byPosition);
+    }
+    return TimelineTrack(id: id, kind: kind, name: name, clips: ordered);
+  }
 
   factory TimelineTrack.fromJson(Object? value) {
     if (value is! Map) {
@@ -218,7 +273,7 @@ class TimelineTrack {
     );
     return TimelineTrack(
       id: value['id'] is String ? value['id']! as String : '',
-      kind: kind ?? TimelineTrackKind.video,
+      kind: kind ?? (throw const FormatException('无法识别的轨道类型')),
       name: value['name'] is String ? value['name'] as String : null,
       clips: <TimelineClip>[
         for (final Object? entry in _list(value['clips']))
@@ -237,11 +292,32 @@ class TimelineTrack {
 
 /// 一个剪辑工程。
 class TimelineProject {
-  const TimelineProject({this.tracks = const <TimelineTrack>[]});
+  const TimelineProject({
+    this.tracks = const <TimelineTrack>[],
+    this.subtitlePath,
+    this.resolution,
+    this.exportMode = TimelineExportMode.accurate,
+  });
 
   static const int formatVersion = 1;
 
   final List<TimelineTrack> tracks;
+  final String? subtitlePath;
+  final String? resolution;
+  final TimelineExportMode exportMode;
+
+  TimelineClip? get firstVideo => videoTrack?.clips.firstOrNull;
+
+  String get outputSize =>
+      resolution ??
+      ((firstVideo?.aspectRatio ?? 1) < 1 ? '720x1280' : '1280x720');
+
+  TimelineProject _withTracks(List<TimelineTrack> next) => TimelineProject(
+    tracks: next,
+    subtitlePath: subtitlePath,
+    resolution: resolution,
+    exportMode: exportMode,
+  );
 
   TimelineTrack? trackById(String id) {
     for (final TimelineTrack track in tracks) {
@@ -349,36 +425,67 @@ class TimelineProject {
   }
 
   TimelineProject addTrack(TimelineTrack track) =>
-      TimelineProject(tracks: <TimelineTrack>[...tracks, track]);
+      _withTracks([...tracks, track]);
 
-  TimelineProject replaceTrack(TimelineTrack next) => TimelineProject(
-    tracks: <TimelineTrack>[
-      for (final TimelineTrack track in tracks)
-        if (track.id == next.id) next else track,
-    ],
-  );
+  TimelineProject replaceTrack(TimelineTrack next) => _withTracks([
+    for (final track in tracks)
+      if (track.id == next.id) next else track,
+  ]);
 
-  TimelineProject removeTrack(String trackId) => TimelineProject(
-    tracks: <TimelineTrack>[
-      for (final TimelineTrack track in tracks)
-        if (track.id != trackId) track,
-    ],
-  );
+  TimelineProject removeTrack(String trackId) => _withTracks([
+    for (final track in tracks)
+      if (track.id != trackId) track,
+  ]);
 
   factory TimelineProject.fromJson(Object? value) {
-    if (value is! Map) {
-      throw const FormatException('时间线工程必须是 JSON 对象');
+    if (value is! Map ||
+        value['tracks'] is! List ||
+        (value['version'] ?? formatVersion) != formatVersion) {
+      throw const FormatException('无效或不支持的时间线工程');
+    }
+    final tracks = <TimelineTrack>[];
+    final ids = <String>{};
+    for (final raw in value['tracks'] as List) {
+      if (raw is! Map || raw['clips'] is! List) {
+        throw const FormatException('工程轨道数据不完整');
+      }
+      final track = TimelineTrack.fromJson(raw);
+      if (track.id.isEmpty ||
+          !ids.add(track.id) ||
+          (track.kind == TimelineTrackKind.video &&
+              tracks.any((t) => t.kind == TimelineTrackKind.video))) {
+        throw const FormatException('工程轨道标识无效或存在多条主视频轨');
+      }
+      for (final clip in track.clips) {
+        if (clip.id.isEmpty ||
+            !ids.add(clip.id) ||
+            clip.sourcePath.trim().isEmpty ||
+            clip.isEmpty) {
+          throw const FormatException('工程片段数据不完整或重复');
+        }
+      }
+      tracks.add(track.replaceClips(track.clips));
+    }
+    final size = value['resolution'];
+    if (size != null && !timelineSizes.contains(size)) {
+      throw const FormatException('无效的导出分辨率');
     }
     return TimelineProject(
-      tracks: <TimelineTrack>[
-        for (final Object? entry in _list(value['tracks']))
-          TimelineTrack.fromJson(entry),
-      ],
+      tracks: tracks,
+      subtitlePath: value['subtitle'] as String?,
+      resolution: size as String?,
+      exportMode: value['export_mode'] == 'fast'
+          ? TimelineExportMode.fast
+          : TimelineExportMode.accurate,
     );
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
     'version': formatVersion,
+    if (subtitlePath != null) 'subtitle': subtitlePath,
+    if (resolution != null) 'resolution': resolution,
+    if (exportMode != TimelineExportMode.accurate)
+      'export_mode': exportMode.name,
     'tracks': <Object?>[
       for (final TimelineTrack track in tracks) track.toJson(),
     ],
@@ -389,7 +496,7 @@ int _byPosition(TimelineClip a, TimelineClip b) =>
     a.position.compareTo(b.position);
 
 Duration _duration(num seconds) =>
-    Duration(milliseconds: (seconds.toDouble() * 1000).round());
+    Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
 
 double _seconds(Duration value) =>
     value.inMicroseconds / Duration.microsecondsPerSecond;

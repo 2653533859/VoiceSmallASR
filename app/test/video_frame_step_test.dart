@@ -80,6 +80,42 @@ class _FakeBackend implements VideoPlayerBackend, FrameRateBackend {
 }
 
 void main() {
+  test('播放中连按只暂停、探测一次，正反步数合并到正确帧', () async {
+    final backend = _FakeBackend(fps: 24);
+    final controller = VideoPlaybackController(backend: backend);
+    addTearDown(controller.dispose);
+    await controller.open('film.mp4');
+    backend.emitDuration(const Duration(hours: 3));
+    backend.emitPosition(const Duration(hours: 2));
+    backend.emitPlaying(true);
+    await Future.wait([
+      controller.stepFrames(1),
+      controller.stepFrames(1),
+      controller.stepFrames(-1),
+      controller.stepFrames(2),
+    ]);
+    expect(backend.playOrPauseCalls, 1);
+    expect(backend.probeCalls, 1);
+    expect(backend.seeks.single, const Duration(hours: 2, milliseconds: 125));
+    expect(controller.playing, isFalse);
+  });
+
+  test('音频按 10 毫秒微调，新的显式跳转优先于未完成的逐帧请求', () async {
+    final backend = _FakeBackend(fps: 50);
+    final controller = VideoPlaybackController(backend: backend);
+    addTearDown(controller.dispose);
+    await controller.open('sound.wav');
+    backend.emitDuration(const Duration(seconds: 20));
+    backend.emitPosition(const Duration(seconds: 1));
+    await controller.stepFrames(-1);
+    expect(backend.seeks.single, const Duration(milliseconds: 990));
+    expect(backend.probeCalls, 0);
+    final pending = controller.stepFrames(1);
+    await controller.seek(const Duration(seconds: 4));
+    await pending;
+    expect(backend.seeks.last, const Duration(seconds: 4));
+  });
+
   test('逐帧步进先暂停，再按后端报告的帧率跳转', () async {
     final _FakeBackend backend = _FakeBackend(fps: 25);
     final VideoPlaybackController controller = VideoPlaybackController(

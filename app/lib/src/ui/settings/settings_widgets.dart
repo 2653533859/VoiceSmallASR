@@ -3,7 +3,6 @@ library;
 
 import 'package:flutter/cupertino.dart';
 import 'package:vsasr_app/src/ui/app.dart';
-import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 /// 设置页统一最大内容宽度，避免宽屏桌面端输入框无限拉伸。
@@ -70,16 +69,77 @@ class SettingsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
-    return AppleGlassSurface(
-      borderRadius: BorderRadius.circular(StudioRadius.md),
+    return Container(
+      decoration: BoxDecoration(
+        color: StudioColors.chromeCard,
+        border: Border.all(color: StudioColors.glassBorder, width: .7),
+        borderRadius: BorderRadius.circular(10),
+      ),
       padding: const EdgeInsets.all(16),
-      blurSigma: 0,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
       ),
     );
   }
+}
+
+/// 高级选项收起时不在焦点顺序中，编辑值仍由所属设置页持有。
+class SettingsDisclosure extends StatefulWidget {
+  const SettingsDisclosure({
+    super.key,
+    required this.title,
+    required this.children,
+  });
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  State<SettingsDisclosure> createState() => SettingsDisclosureState();
+}
+
+class SettingsDisclosureState extends State<SettingsDisclosure> {
+  bool _expanded = false;
+
+  void expand() {
+    if (!_expanded) setState(() => _expanded = true);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        expanded: _expanded,
+        child: CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          onPressed: () => setState(() => _expanded = !_expanded),
+          child: Row(
+            children: [
+              Icon(
+                _expanded
+                    ? CupertinoIcons.chevron_down
+                    : CupertinoIcons.chevron_right,
+                color: StudioColors.textSecondary,
+                size: 13,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                widget.title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: StudioColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (_expanded) ...widget.children,
+    ],
+  );
 }
 
 /// 自动保存状态小药丸。
@@ -122,7 +182,9 @@ class SettingsSaveStatusPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Icon(
-            saving ? CupertinoIcons.arrow_2_circlepath : CupertinoIcons.checkmark_circle,
+            saving
+                ? CupertinoIcons.arrow_2_circlepath
+                : CupertinoIcons.checkmark_circle,
             size: 13,
             color: StudioColors.primary,
           ),

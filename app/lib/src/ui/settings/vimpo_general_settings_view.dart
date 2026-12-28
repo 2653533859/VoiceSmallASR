@@ -296,8 +296,14 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   /// 检查更新：设置里没填清单地址时退回内置的 GitHub Releases 清单。
   /// 网络失败、清单坏掉都只写进状态文案，不抛给界面。
   /// 版本号读不到时的显示；空串来自 PackageInfo 失败或超时。
-  String get _versionLabel =>
-      widget.currentVersion.trim().isEmpty ? '未知' : widget.currentVersion;
+  String get _versionLabel {
+    final version = widget.currentVersion.trim();
+    if (version.isEmpty) return '未知';
+    final parts = version.split('+');
+    return parts.length == 2 && parts.last.isNotEmpty
+        ? '${parts.first} (${parts.last})'
+        : version;
+  }
 
   Future<void> _checkUpdate() async {
     if (_checkingUpdate) return;
@@ -341,7 +347,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
           _updateStatus = '已是最新版本（${current.label}）';
         case UpdateAvailable(:final AppRelease release):
           _updateStatus =
-              '发现新版本 ${release.version.label}，当前 ${widget.currentVersion}';
+              '发现新版本 ${release.version.label}，当前 $_versionLabel';
           _updateRelease = release;
         case UpdateCheckFailed(:final String message):
           _updateStatus = message;
@@ -422,7 +428,7 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                   final AppThemeScope? scope = AppThemeScope.maybeOf(context);
                   final ThemeMode currentMode = scope?.themeMode ?? ThemeMode.dark;
                   final AppThemeAccent currentAccent =
-                      scope?.themeAccent ?? AppThemeAccent.amber;
+                      scope?.themeAccent ?? AppThemeAccent.graphite;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -483,38 +489,44 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                             runSpacing: 8,
                             children: AppThemeAccent.values.map((AppThemeAccent accent) {
                               final bool active = currentAccent == accent;
-                              return Tooltip(
-                                message: accent.label,
-                                child: InkWell(
-                                  key: Key('themeAccent_${accent.name}'),
-                                  borderRadius: BorderRadius.circular(18),
-                                  onTap: () => scope?.setTheme(currentMode, accent),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    width: 28,
-                                    height: 28,
-                                    padding: const EdgeInsets.all(2.5),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: active
-                                            ? accent.primary
-                                            : StudioColors.glassBorder,
-                                        width: active ? 2.0 : 1.0,
-                                      ),
-                                    ),
-                                    child: DecoratedBox(
+                              return Semantics(
+                                button: true,
+                                label: '强调色，${accent.label}',
+                                selected: active,
+                                child: Tooltip(
+                                  excludeFromSemantics: true,
+                                  message: accent.label,
+                                  child: InkWell(
+                                    key: Key('themeAccent_${accent.name}'),
+                                    borderRadius: BorderRadius.circular(18),
+                                    onTap: () => scope?.setTheme(currentMode, accent),
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 160),
+                                      width: 28,
+                                      height: 28,
+                                      padding: const EdgeInsets.all(2.5),
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
-                                        color: accent.primary,
+                                        border: Border.all(
+                                          color: active
+                                              ? accent.primary
+                                              : StudioColors.glassBorder,
+                                          width: active ? 2.0 : 1.0,
+                                        ),
                                       ),
-                                      child: active
-                                          ? const Icon(
-                                              CupertinoIcons.checkmark_alt,
-                                              size: 13,
-                                              color: Colors.white,
-                                            )
-                                          : null,
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: accent.primary,
+                                        ),
+                                        child: active
+                                            ? const Icon(
+                                                CupertinoIcons.checkmark_alt,
+                                                size: 13,
+                                                color: Colors.white,
+                                              )
+                                            : null,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -579,8 +591,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
               ),
               const SizedBox(height: 8),
               Text(
-                '每部影片是资料库里的一个文件夹，视频、封面、字幕和 item.json 都是普通文件。切换资料库会停止进行中的任务。',
-                style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint, height: 1.4),
+                '每部影片的封面、字幕和片段信息保存在独立文件夹中。切换资料库会停止当前任务。',
+                style: TextStyle(fontSize: 12, color: StudioColors.textSecondary, height: 1.5),
               ),
             ],
           ),
@@ -801,8 +813,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      '组件由用户自主管理（优先使用自定义指定路径或系统 PATH / Homebrew）。语音识别已内置，无需额外配置。',
-                      style: TextStyle(fontSize: 11, color: StudioColors.warmTextFaint, height: 1.4),
+                      '可使用指定路径或系统已安装的组件。语音识别引擎已内置，首次生成字幕时可在播放器中准备模型。',
+                      style: TextStyle(fontSize: 12, color: StudioColors.textSecondary, height: 1.5),
                     ),
                   ),
                   TextButton(

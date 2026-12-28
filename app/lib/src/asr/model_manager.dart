@@ -89,6 +89,13 @@ class ModelPaths {
   /// silero_vad.onnx。VAD 是两个家族共用的。
   final String vadModel;
 
+  Map<ModelComponent, String> get files => {
+    ModelComponent.weights: asrModel,
+    ModelComponent.tokens: tokens,
+    ModelComponent.decoder: ?whisperDecoder,
+    ModelComponent.vad: vadModel,
+  };
+
   bool get exists {
     if (!File(asrModel).existsSync() ||
         !File(tokens).existsSync() ||
@@ -103,10 +110,81 @@ class ModelPaths {
   }
 }
 
+/// 同一份检测结果供设置、播放器和实际修复使用。检测文件在各模型间共享。
+enum ModelComponent {
+  weights('识别模型'),
+  decoder('解码器'),
+  tokens('词表'),
+  vad('语音活动检测');
+
+  const ModelComponent(this.label);
+  final String label;
+}
+
+class ModelInspection {
+  const ModelInspection({
+    required this.paths,
+    required this.missing,
+    required this.damaged,
+    required this.bytes,
+  });
+
+  final ModelPaths paths;
+  final Set<ModelComponent> missing;
+  final Set<ModelComponent> damaged;
+  final int bytes;
+
+  bool get ready => missing.isEmpty && damaged.isEmpty;
+  bool needs(ModelComponent part) =>
+      missing.contains(part) || damaged.contains(part);
+  bool get needsArchive =>
+      needs(ModelComponent.weights) ||
+      needs(ModelComponent.tokens) ||
+      needs(ModelComponent.decoder);
+  bool get uninstalled => paths.files.keys
+      .where((part) => part != ModelComponent.vad)
+      .every(missing.contains);
+  bool get repair => !ready && !uninstalled;
+  String get status => ready
+      ? '已就绪'
+      : uninstalled
+      ? '未安装'
+      : damaged.isNotEmpty
+      ? '文件损坏'
+      : '缺少组件';
+  String get detail {
+    String names(Iterable<ModelComponent> parts) =>
+        parts.map((part) => part.label).join('、');
+    return [
+      if (!uninstalled && missing.isNotEmpty) '缺少${names(missing)}',
+      if (!uninstalled && damaged.isNotEmpty) '${names(damaged)}校验失败',
+    ].join('，');
+  }
+
+  /// 仅词表或解码器缺失时也需要获取整包，但只替换缺失或损坏的文件。
+  String get downloadLabel => needsArchive
+      ? paths.option.sizeLabel
+      : needs(ModelComponent.vad)
+      ? '约 629 KB'
+      : '0 B';
+  int get requiredBytes =>
+      (needsArchive ? paths.option.downloadMB * 3 * 1024 * 1024 : 0) +
+      (needs(ModelComponent.vad) ? kVadDownloadBytes : 0);
+}
+
+const int kVadDownloadBytes = 643854;
+
 /// 模型管理器：解析路径、检查就绪、按需下载。
 class ModelManager {
-  ModelManager({this.baseUrls = kModelBaseUrls, String? root})
-    : _cachedRoot = root;
+  ModelManager({
+    this.baseUrls = kModelBaseUrls,
+    String? root,
+    this.availableBytes,
+  }) : _cachedRoot = root;
+
+  final Future<int?> Function(String path)? availableBytes;
+  final _checked =
+      <String, ({int size, DateTime modified, DateTime changed, bool ok})>{};
 
   final List<String> baseUrls;
 
@@ -154,31 +232,97 @@ class ModelManager {
     );
   }
 
-  /// 模型是否已完整存在于本地。
-  Future<bool> isReady({AsrModelOption? option}) async =>
-      (await resolvePaths(option: option)).exists;
+  /// 快速扫描不读取大文件，完整校验也记住损坏结果，直到对应文件发生变化。
+  final _inspections = <String, ModelInspection>{};
 
-  /// 校验模型文件内容，防止截断、损坏或代理源返回错误文件。
-  ///
-  /// SenseVoice 有官方 SHA-256 可比对；whisper 的发布物没给官方摘要，
-  /// 这里只做"文件在且大小合理"的检查，剩下的交给 sherpa-onnx 加载时报错。
-  Future<void> verifyIntegrity(ModelPaths paths) async {
-    if (paths.option.isWhisper) {
-      await _verifyNonEmpty(paths.asrModel);
-      await _verifyNonEmpty(paths.tokens);
-      final String? decoder = paths.whisperDecoder;
-      if (decoder != null) await _verifyNonEmpty(decoder);
-      await _verifyFile(paths.vadModel, kVadModelSha256);
-      return;
+  ModelInspection? inspectionFor(AsrModelOption option) =>
+      _inspections[option.id];
+
+  Future<bool> isReady({AsrModelOption? option}) async =>
+      (await inspect(option: option)).ready;
+
+  Future<ModelInspection> inspect({
+    AsrModelOption? option,
+    bool verify = false,
+  }) async {
+    final paths = await resolvePaths(option: option);
+    final missing = <ModelComponent>{};
+    final damaged = <ModelComponent>{};
+    int bytes = 0;
+    for (final entry in paths.files.entries) {
+      final path = entry.value;
+      // 只读本地 3～4 个文件的元数据，耗时的内容校验在独立 isolate。
+      final stat = FileStat.statSync(path);
+      if (stat.type != FileSystemEntityType.file) {
+        missing.add(entry.key);
+        _checked.remove(path);
+        continue;
+      }
+      if (entry.key != ModelComponent.vad || bytes > 0) bytes += stat.size;
+      final last = _checked[path];
+      final unchanged =
+          last != null &&
+          last.size == stat.size &&
+          last.modified == stat.modified &&
+          last.changed == stat.changed;
+      if (verify || (!unchanged && last?.ok == false)) {
+        bool ok = true;
+        try {
+          await _verifyComponent(paths.option, entry.key, path);
+        } on StateError {
+          ok = false;
+        }
+        _checked[path] = (
+          size: stat.size,
+          modified: stat.modified,
+          changed: stat.changed,
+          ok: ok,
+        );
+        if (!ok) damaged.add(entry.key);
+      } else if (stat.size == 0 || (unchanged && !last.ok)) {
+        damaged.add(entry.key);
+      }
     }
-    await _verifyFile(paths.asrModel, kAsrModelSha256);
-    await _verifyFile(paths.tokens, kTokensSha256);
-    await _verifyFile(paths.vadModel, kVadModelSha256);
+    final result = ModelInspection(
+      paths: paths,
+      missing: missing,
+      damaged: damaged,
+      bytes: bytes,
+    );
+    _inspections[paths.option.id] = result;
+    return result;
   }
 
+  /// SenseVoice 和共享 VAD 有固定摘要。Whisper 暂无官方摘要，先检查文件非空。
+  Future<void> verifyIntegrity(ModelPaths paths) async {
+    for (final entry in paths.files.entries) {
+      await _verifyComponent(paths.option, entry.key, entry.value);
+    }
+  }
+
+  Future<void> _verifyComponent(
+    AsrModelOption option,
+    ModelComponent part,
+    String path,
+  ) => switch (part) {
+    ModelComponent.vad => _verifyFile(path, kVadModelSha256),
+    ModelComponent.weights when !option.isWhisper => _verifyFile(
+      path,
+      kAsrModelSha256,
+    ),
+    ModelComponent.tokens when !option.isWhisper => _verifyFile(
+      path,
+      kTokensSha256,
+    ),
+    _ => _verifyNonEmpty(path),
+  };
+
   /// 已占用的磁盘空间（字节），用于设置页展示。
-  Future<int> usedBytes() async {
-    final Directory dir = Directory(await resolveRoot());
+  Future<int> usedBytes({AsrModelOption? option}) async {
+    final root = await resolveRoot();
+    final dir = Directory(
+      option == null ? root : p.join(root, option.directoryName),
+    );
     if (!dir.existsSync()) return 0;
     int total = 0;
     await for (final FileSystemEntity entity in dir.list(
@@ -203,21 +347,6 @@ class ModelManager {
     if (dir.existsSync()) await dir.delete(recursive: true);
     final File archive = File(p.join(root, '_archives', option.archiveName));
     if (archive.existsSync()) await archive.delete();
-  }
-
-  Future<void> _removeInvalidFiles(ModelPaths paths) async {
-    final Directory asrDir = Directory(p.dirname(paths.asrModel));
-    if (asrDir.existsSync()) await asrDir.delete(recursive: true);
-    final File vad = File(paths.vadModel);
-    if (vad.existsSync()) await vad.delete();
-    final File archive = File(
-      p.join(paths.root, '_archives', paths.option.archiveName),
-    );
-    if (archive.existsSync()) await archive.delete();
-    final Directory archiveDir = archive.parent;
-    if (archiveDir.existsSync() && archiveDir.listSync().isEmpty) {
-      await archiveDir.delete();
-    }
   }
 
   /// 依次尝试各下载源，任一成功即返回；全部失败则抛出最后一个错误。
@@ -298,6 +427,7 @@ class ModelManager {
           '$label 下载不完整：只收到 $done 字节（服务端未给出总长度，至少应有 $minBytes 字节）',
         );
       }
+      if (label == kVadModelName) await _verifyFile(tmp.path, kVadModelSha256);
       await tmp.rename(dest.path);
     } catch (_) {
       if (tmp.existsSync()) await tmp.delete();
@@ -316,86 +446,111 @@ class ModelManager {
     ModelProgress? progress,
     AsrModelOption? option,
   }) async {
-    final AsrModelOption model = option ?? kAsrModelOptions.first;
-    final ModelPaths paths = await resolvePaths(option: model);
-    if (paths.exists) {
-      try {
-        await verifyIntegrity(paths);
-        return paths;
-      } on Object catch (error) {
-        if (!allowDownload) {
-          throw StateError('模型完整性校验失败：$error');
-        }
-        await _removeInvalidFiles(paths);
-      }
-    }
+    final scan = await inspect(option: option, verify: true);
+    final paths = scan.paths;
+    if (scan.ready) return paths;
     if (!allowDownload) {
+      if (scan.damaged.isNotEmpty) {
+        throw StateError('模型完整性校验失败：${scan.detail}');
+      }
       throw StateError('模型不完整且已禁止下载。请把模型放到 ${paths.root}');
     }
 
-    final Directory root = Directory(paths.root);
-    await root.create(recursive: true);
-
-    // 识别模型：压缩包下载 + 解压
-    final bool needsDecoder =
-        paths.whisperDecoder != null && !File(paths.whisperDecoder!).existsSync();
-    if (!File(paths.asrModel).existsSync() ||
-        !File(paths.tokens).existsSync() ||
-        needsDecoder) {
-      final File archive = File(
-        p.join(paths.root, '_archives', model.archiveName),
-      );
-      if (!archive.existsSync()) {
-        await _downloadWithFallback(
-          model.archiveName,
-          archive,
-          progress,
-          minBytes: model.minArchiveBytes,
-        );
-      }
-      progress?.call('解压识别模型…', 0, 0);
-      try {
-        // 上百 MB 的模型解压必须放到 isolate 里做流式落盘，
-        // 否则会阻塞 UI 线程，且一次性读进内存在手机上容易 OOM。
-        final String archivePath = archive.path;
-        final String target = paths.root;
-        await Isolate.run<void>(() => extractFileToDisk(archivePath, target));
-      } catch (error) {
-        // 坏压缩包必须删掉，否则上面的 existsSync() 会一直复用它，
-        // 之后每次运行都以同样的方式失败。
-        if (archive.existsSync()) await archive.delete();
-        throw Exception('解压识别模型失败：$error');
-      }
-      if (archive.existsSync()) await archive.delete();
-      final Directory archiveDir = archive.parent;
-      if (archiveDir.existsSync() && archiveDir.listSync().isEmpty) {
-        await archiveDir.delete();
-      }
+    final root = await Directory(paths.root).create(recursive: true);
+    final free = await (availableBytes ?? _diskSpace)(paths.root);
+    if (free != null && free < scan.requiredBytes) {
+      final mb = (scan.requiredBytes / (1024 * 1024)).ceil();
+      throw FileSystemException('磁盘空间不足，准备模型预计需预留 $mb MB');
     }
-
-    // VAD：单文件，直接下载
-    final File vad = File(paths.vadModel);
-    if (!vad.existsSync()) {
+    if (scan.needsArchive) {
+      await _repairFromArchive(root, scan, progress);
+    }
+    if (scan.needs(ModelComponent.vad)) {
       await _downloadWithFallback(
         kVadModelName,
-        vad,
+        File(paths.vadModel),
         progress,
         minBytes: kVadModelMinBytes,
       );
+      _checked.remove(paths.vadModel);
     }
-
-    final ModelPaths result = await resolvePaths(option: model);
-    if (!result.exists) {
-      throw StateError('模型准备失败，请检查 ${result.root} 的内容与磁盘空间');
-    }
-    try {
-      await verifyIntegrity(result);
-    } on Object catch (error) {
-      await _removeInvalidFiles(result);
-      throw StateError('模型完整性校验失败：$error');
+    // 已有文件在扫描时校验，新文件在替换前校验。
+    if (!(await inspect(option: option)).ready) {
+      throw StateError('模型准备失败，请检查 ${paths.root} 的内容与磁盘空间');
     }
     progress?.call('模型就绪', 1, 1);
-    return result;
+    return paths;
+  }
+
+  Future<void> _repairFromArchive(
+    Directory root,
+    ModelInspection scan,
+    ModelProgress? progress,
+  ) async {
+    final paths = scan.paths;
+    final model = paths.option;
+    final archive = File(p.join(paths.root, '_archives', model.archiveName));
+    if (!archive.existsSync()) {
+      await _downloadWithFallback(
+        model.archiveName,
+        archive,
+        progress,
+        minBytes: model.minArchiveBytes,
+      );
+    }
+    progress?.call('解压并校验识别模型…', 0, 0);
+    // 在同一卷的临时目录校验全部待修复文件，失败时不动原有模型和共享 VAD。
+    final staging = await root.createTemp('.repair-');
+    try {
+      final archivePath = archive.path;
+      final target = staging.path;
+      await Isolate.run<void>(() => extractFileToDisk(archivePath, target));
+      final replacements = <String, File>{};
+      for (final entry in paths.files.entries) {
+        if (entry.key == ModelComponent.vad || !scan.needs(entry.key)) continue;
+        final file = File(
+          p.join(target, model.directoryName, p.basename(entry.value)),
+        );
+        await _verifyComponent(model, entry.key, file.path);
+        replacements[entry.value] = file;
+      }
+      for (final item in replacements.entries) {
+        await File(item.key).parent.create(recursive: true);
+        await item.value.rename(item.key);
+        _checked.remove(item.key);
+      }
+    } on FileSystemException {
+      rethrow;
+    } on StateError catch (error) {
+      throw Exception('模型完整性校验失败：$error');
+    } catch (error) {
+      throw Exception('解压识别模型失败：$error');
+    } finally {
+      await staging.delete(recursive: true);
+      if (archive.existsSync()) await archive.delete();
+      if (archive.parent.existsSync() && archive.parent.listSync().isEmpty) {
+        await archive.parent.delete();
+      }
+    }
+  }
+}
+
+/// 磁盘预检不可用时仍由实际文件写入错误兜底。
+Future<int?> _diskSpace(String path) async {
+  if (!Platform.isMacOS && !Platform.isLinux) return null;
+  try {
+    final result = await Process.run('/bin/df', ['-kP', path]);
+    if (result.exitCode != 0) return null;
+    final cols = result.stdout
+        .toString()
+        .trim()
+        .split('\n')
+        .last
+        .split(RegExp(r'\s+'));
+    final kb = cols.length > 3 ? int.tryParse(cols[3]) : null;
+    return kb == null ? null : kb * 1024;
+  } on ProcessException {
+    return null;
   }
 }
 
@@ -410,12 +565,15 @@ Future<void> _verifyNonEmpty(String path) async {
   }
 }
 
-Future<void> _verifyFile(String path, String expected) async {  final File file = File(path);
+Future<void> _verifyFile(String path, String expected) async {
+  final File file = File(path);
   if (!await file.exists()) {
     throw StateError('缺少模型文件：$path');
   }
-  final crypto.Digest digest = await crypto.sha256.bind(file.openRead()).first;
-  final String actual = digest.toString();
+  final actual = await Isolate.run(
+    () async =>
+        (await crypto.sha256.bind(File(path).openRead()).first).toString(),
+  );
   if (actual != expected) {
     throw StateError('模型文件校验失败：$path');
   }

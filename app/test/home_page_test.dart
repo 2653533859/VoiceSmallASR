@@ -25,6 +25,8 @@ import 'package:vsasr_app/src/download/video_downloader.dart';
 import 'package:vsasr_app/src/ui/download/download_page.dart';
 import 'package:vsasr_app/src/ui/library/media_import_dialog.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
+import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
+import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/diagnostics/performance_log_store.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/batch_translation_cache.dart';
@@ -39,6 +41,7 @@ import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/ui/batch_transcription_controller.dart';
 import 'package:vsasr_app/src/ui/home_page.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
+import 'package:vsasr_app/src/translation/api_provider.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
@@ -135,6 +138,443 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('系统退出请求等待最后的已确认位置，忽略拖动目标及随后到达的回调', (tester) async {
+    final prefs = AppSettingsRepository(preferences: _MemoryPreferenceStore());
+    await prefs.saveLibraryPath(p.join(workspace.path, 'library.vimpo'));
+    final path = p.join(workspace.path, 'exit.wav');
+    File(path).writeAsStringSync('fixture');
+    final backend = _HomeVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    final controller = build();
+    final autosave = _FakeAutosaveStore();
+    addTearDown(video.dispose);
+    addTearDown(controller.shutdown);
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: prefs,
+      autosaveStore: autosave,
+      video: video,
+      pickFile: () async => path,
+    );
+    await tester.pumpAndSettle();
+    tester.widget<WallView>(find.byType(WallView)).onPlayLocal!();
+    await tester.pumpAndSettle();
+    backend._durations.add(const Duration(seconds: 83));
+    backend.emitPlaying(true);
+    backend._positions.add(const Duration(seconds: 3));
+    await tester.pump();
+    const lastFrame = Duration(milliseconds: 3742);
+    backend._positions.add(lastFrame);
+    await video.seek(const Duration(seconds: 82));
+    expect(video.seeking, isTrue);
+    expect(autosave.sessionActive, isTrue);
+    await tester.binding.handleRequestAppExit();
+    expect(autosave.sessionActive, isFalse);
+    backend._positions.add(const Duration(seconds: 82));
+    await tester.pump();
+    final saved = (await prefs.loadWatchHistory())[path]!;
+    expect(saved.position, lastFrame);
+    expect(saved.direct && saved.resumable, isTrue);
+    expect(autosave.saves, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('片库草稿不挡打开文件，Esc 稍后仍能恢复原媒体与字幕，保持暂停', (tester) async {
+    final prefs = AppSettingsRepository(preferences: _MemoryPreferenceStore());
+    await prefs.saveLibraryPath(p.join(workspace.path, 'library.vimpo'));
+    final original = p.join(workspace.path, 'edited.wav');
+    final other = p.join(workspace.path, 'movie.mp4');
+    File(original).writeAsStringSync('fixture');
+    File(other).writeAsStringSync('movie');
+    final draft = VsasrProject(
+      mediaPath: original,
+      config: AsrConfig(),
+      result: const TranscriptionResult(
+        duration: 83,
+        segments: [Segment(text: '只保留这份', start: 0, end: 1)],
+      ),
+    );
+    final autosave = _FakeAutosaveStore(draft);
+    final backend = _HomeVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    final controller = build();
+    addTearDown(video.dispose);
+    addTearDown(controller.shutdown);
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: prefs,
+      autosaveStore: autosave,
+      video: video,
+      pickFile: () async => other,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存的字幕草稿'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('字幕草稿'), findsOneWidget);
+    tester.widget<WallView>(find.byType(WallView)).onPlayLocal!();
+    await tester.pumpAndSettle();
+    expect(video.filePath, other);
+    expect(autosave.project, same(draft));
+    tester
+        .widget<VimpoPlayerView>(find.byType(VimpoPlayerView))
+        .session!
+        .onBack!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('字幕草稿'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复字幕草稿'));
+    await tester.pumpAndSettle();
+    expect(controller.result?.text, '只保留这份');
+    expect(video.filePath, original);
+    expect(video.playing, isFalse);
+    expect(autosave.saves, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('丢弃字幕草稿必须二次确认，取消不会清理文件', (tester) async {
+    final autosave = _FakeAutosaveStore(
+      VsasrProject(
+        mediaPath: 'audio.wav',
+        config: AsrConfig(),
+        result: const TranscriptionResult(duration: 83, segments: []),
+      ),
+    );
+    final controller = build();
+    addTearDown(controller.shutdown);
+    final prefs = AppSettingsRepository(preferences: _MemoryPreferenceStore());
+    await prefs.saveLibraryPath(p.join(workspace.path, 'library.vimpo'));
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: prefs,
+      autosaveStore: autosave,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已清空字幕'), findsOneWidget);
+    await tester.tap(find.text('丢弃…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(autosave.clears, 0);
+    await tester.tap(find.text('字幕草稿'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('丢弃…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('丢弃草稿'));
+    await tester.pumpAndSettle();
+    expect(autosave.clears, 1);
+    expect(find.text('字幕草稿'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('暂停后立即定位或跨过续播边界，直接保存最终位置', (tester) async {
+    final prefs = AppSettingsRepository(preferences: _MemoryPreferenceStore());
+    await prefs.saveLibraryPath(p.join(workspace.path, 'library.vimpo'));
+    final path = p.join(workspace.path, 'feature.mp4');
+    File(path).writeAsStringSync('fixture');
+    final backend = _HomeVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    final controller = build();
+    addTearDown(controller.shutdown);
+    addTearDown(video.dispose);
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: prefs,
+      video: video,
+      pickFile: () async => path,
+    );
+    tester.widget<WallView>(find.byType(WallView)).onPlayLocal!();
+    await tester.pumpAndSettle();
+    backend._durations.add(const Duration(seconds: 100));
+    backend.emitPlaying(true);
+    backend._positions.add(const Duration(seconds: 9));
+    backend.emitPlaying(false);
+    await tester.pump();
+    expect((await prefs.loadWatchHistory())[path]!.position.inSeconds, 9);
+    const target = Duration(seconds: 52);
+    await video.seek(target);
+    backend._positions.add(target);
+    await tester.pump();
+    // 未返回影视库，系统此时直接退出也应能恢复到暂停后的定位点。
+    expect((await prefs.loadWatchHistory())[path]!.position, target);
+    backend.emitPlaying(true);
+    backend._positions.add(const Duration(seconds: 99));
+    await tester.pump();
+    expect((await prefs.loadWatchHistory())[path]!.resumable, isFalse);
+    backend._positions.add(const Duration(seconds: 3));
+    await tester.pump();
+    expect((await prefs.loadWatchHistory())[path]!.resumable, isTrue);
+
+    // seek 指令已发出，但解码器还没有到达目标。立即返回也不能误记为看完。
+    await video.seek(const Duration(seconds: 99));
+    expect(video.seeking, isTrue);
+    expect(video.actualPosition.inSeconds, 3);
+    tester
+        .widget<VimpoPlayerView>(find.byType(VimpoPlayerView))
+        .session!
+        .onBack!();
+    await tester.pump();
+    // 离开播放器后到达的回调也不应再改写这条历史。
+    backend._positions.add(const Duration(seconds: 99));
+    await tester.pump();
+    final last = (await prefs.loadWatchHistory())[path]!;
+    expect(last.position.inSeconds, 3);
+    expect(last.resumable, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('旧记录迁移先备份，按原片签名和当前库条目归并，异库和同名文件独立', (tester) async {
+    final prefs = _MemoryPreferenceStore();
+    final settings = AppSettingsRepository(preferences: prefs);
+    final library = p.join(workspace.path, 'main.vimpo');
+    final dir = p.join(library, 'film');
+    final second = p.join(workspace.path, 'other.vimpo', 'film');
+    final file = p.join(workspace.path, '原片.mp4');
+    final another = p.join(workspace.path, 'two', '原片.mp4');
+    File(file).writeAsStringSync('first');
+    File(another)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('second');
+    await settings.saveLibraryPath(library);
+    final signature = (await tester.runAsync(
+      () => LibraryItem.sampleMedia(file),
+    ))!;
+    await tester.runAsync(() async {
+      const store = MediaLibraryStore();
+      await store.create(library);
+      await store.saveItemAt(
+        dir,
+        LibraryItem(
+          id: 'movie',
+          title: '原片',
+          linkedVideo: file,
+          mediaSignature: signature,
+        ),
+      );
+    });
+    final raw = WatchEntry(
+      playedAt: 10,
+      position: const Duration(milliseconds: 17833),
+      duration: const Duration(seconds: 90),
+      direct: true,
+      favorite: true,
+      mediaSignature: signature,
+    );
+    final actual = raw.copyWith(
+      direct: false,
+      playedAt: 20,
+      position: const Duration(milliseconds: 5958),
+      favorite: false,
+    );
+    await settings.saveWatchHistory({
+      file: raw,
+      dir: actual,
+      second: actual.copyWith(itemId: 'movie', playedAt: 30),
+      another: raw.copyWith(mediaSignature: 'other', playedAt: 40),
+    });
+    final controller = build();
+    addTearDown(controller.shutdown);
+    await show(tester, controller, legacyStudio: false, settings: settings);
+    for (
+      int i = 0;
+      i < 200 && (await settings.loadWatchHistory()).containsKey(file);
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    final saved = await settings.loadWatchHistory();
+    expect(saved.keys, unorderedEquals([dir, second, another]));
+    expect(saved[dir]?.position, actual.position);
+    expect(saved[dir]?.favorite, isTrue);
+    expect(saved[dir]?.itemId, 'movie');
+    expect(saved[dir]?.directSource, file);
+    expect(saved[second]?.playedAt, 30);
+    expect(saved[second]?.directSource, isNull);
+    expect(saved[another]?.direct, isTrue);
+    final backup = prefs._values.keys.singleWhere(
+      (k) => k.startsWith('library.watch.beforeLink.'),
+    );
+    final old = WatchEntry.decode(await prefs.readString(backup));
+    expect(old.keys, unorderedEquals([file, dir]));
+    expect(old[file]?.position, raw.position);
+    expect(old[dir]?.position, actual.position);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('独立字幕工程与直开原片的进度、收藏和本机标记分开', (tester) async {
+    final settings = AppSettingsRepository(
+      preferences: _MemoryPreferenceStore(),
+    );
+    await settings.saveLibraryPath(p.join(workspace.path, 'test.vimpo'));
+    final path = p.join(workspace.path, 'movie.mp4');
+    final projectPath = p.join(workspace.path, 'cut.vsasr.json');
+    File(path).writeAsStringSync('media');
+    const saved = WatchEntry(
+      direct: true,
+      playedAt: 10,
+      favorite: true,
+      position: Duration(seconds: 9),
+      duration: Duration(seconds: 70),
+    );
+    await settings.saveWatchHistory({path: saved});
+    await settings.appendDirectClip(
+      path,
+      const LibraryClip(
+        start: Duration(seconds: 2),
+        end: Duration(seconds: 4),
+        label: '原片',
+      ),
+    );
+    final project = VsasrProject(
+      mediaPath: path,
+      config: AsrConfig(language: 'zh'),
+      result: TranscriptionResult(
+        language: 'zh',
+        duration: 70,
+        segments: [Segment(text: '只属于工程', start: 0, end: 2, language: 'zh')],
+      ),
+    );
+    final controller = build();
+    addTearDown(controller.shutdown);
+    final backend = _HomeVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await show(
+      tester,
+      controller,
+      legacyStudio: false,
+      settings: settings,
+      video: video,
+      pickProjectFile: () async =>
+          PickedProjectFile(name: 'cut.vsasr.json', path: projectPath),
+      loadProjectFile: (_) async => project,
+    );
+    tester.widget<WallView>(find.byType(WallView)).onOpenProject();
+    await tester.pumpAndSettle();
+    final player = tester.widget<VimpoPlayerView>(find.byType(VimpoPlayerView));
+    expect(controller.result!.text, '只属于工程');
+    expect(player.session!.clips, isEmpty);
+    expect(player.session!.onSubtitlePreferences, isNull);
+    expect(player.onFavorite, isNull);
+    backend._durations.add(saved.duration);
+    backend.emitPlaying(true);
+    backend._positions.add(const Duration(seconds: 27));
+    await tester.pump();
+    expect(
+      await player.session!.onSaveClip!(
+        const LibraryClip(
+          start: Duration(seconds: 24),
+          end: Duration(seconds: 28),
+          label: '工程',
+        ),
+      ),
+      isTrue,
+    );
+    await tester.pump();
+    expect((await settings.loadDirectClips(projectPath)).single.label, '工程');
+    expect((await settings.loadDirectClips(path)).single.label, '原片');
+    final history = await settings.loadWatchHistory();
+    expect(history.keys, [path]);
+    expect(history[path]!.position, saved.position);
+    expect(history[path]!.favorite, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('直开与历史隔离，追加不换片，连续保存片段后重建页面可恢复', (tester) async {
+    final prefs = _MemoryPreferenceStore();
+    final settings = AppSettingsRepository(preferences: prefs);
+    await settings.saveLibraryPath(p.join(workspace.path, 'library.vimpo'));
+    await settings.saveWatchHistory({
+      '/tmp/old.mp4': const WatchEntry(playedAt: 4, direct: true),
+    });
+    await prefs.writeString('settings.translation.target_language', 'ja');
+    final a = p.join(workspace.path, 'a.mp4');
+    final b = p.join(workspace.path, 'b.mp4');
+    File(a).writeAsStringSync('original');
+    File(b).writeAsStringSync('second');
+    final backend = _HomeVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    Future<void> mount() async {
+      final controller = build();
+      addTearDown(controller.shutdown);
+      await show(
+        tester,
+        controller,
+        legacyStudio: false,
+        settings: settings,
+        video: video,
+        pickFile: () async => a,
+        pickImportFiles: () async => [a, b, b, '/tmp/文稿.srt'],
+      );
+      tester.widget<WallView>(find.byType(WallView)).onPlayLocal!();
+      await tester.pumpAndSettle();
+    }
+
+    VimpoPlayerView player() =>
+        tester.widget<VimpoPlayerView>(find.byType(VimpoPlayerView));
+    await mount();
+    expect(player().session!.targetLanguage, '日文');
+    expect(player().playlist.map((item) => item.mediaPath), [a]);
+    final playCalls = backend.playOrPauseCalls;
+    await tester.tap(find.byKey(const Key('cinemaPlaylist')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('playlistAppend')));
+    await tester.pumpAndSettle();
+    expect(player().playlist.map((item) => item.mediaPath), [a, b]);
+    expect(video.filePath, a);
+    expect(backend.playOrPauseCalls, playCalls);
+    for (final index in [1, 3]) {
+      player().session!.onSaveClip!(LibraryClip(
+        start: Duration(seconds: index),
+        end: Duration(seconds: index + 1),
+      ));
+    }
+    // 不等待存储完成就切到 B，再从同一个队列返回 A。
+    player().onPlayItem!(player().playlist.last);
+    await tester.pumpAndSettle();
+    expect(video.filePath, b);
+    expect(player().session!.clips, isEmpty);
+    player().onPlayItem!(player().playlist.first);
+    await tester.pumpAndSettle();
+    expect(video.filePath, a);
+    expect(player().session!.clips.map((clip) => clip.start.inSeconds), [1, 3]);
+    expect(player().playlist, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await mount();
+    expect(player().playlist.single.mediaPath, a);
+    expect(player().session!.clips.map((clip) => clip.start.inSeconds), [1, 3]);
+    expect(File(a).readAsStringSync(), 'original');
+    expect(await settings.loadDirectClips(b), isEmpty);
+    prefs.failClipWrites = true;
+    final saved = await player().session!.onSaveClip!(
+      const LibraryClip(start: Duration(seconds: 6), end: Duration(seconds: 7)),
+    );
+    expect(saved, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('片段未能保存到本机'), findsOneWidget);
+    expect(player().session!.clips, hasLength(2), reason: '写入失败不能显示为已保存');
+    expect(await settings.loadDirectClips(a), hasLength(2));
+    const remote = 'https://example.invalid/stream.mp4';
+    player().session!.onOpenNetworkStream!(remote);
+    await tester.pumpAndSettle();
+    expect(player().playlist.single.mediaPath, remote);
+    expect(player().session!.clips, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('模型缺失时先显示下载页，下载完成后进入主界面', (WidgetTester tester) async {
     final TranscribeController controller = build(modelReady: false);
     addTearDown(controller.shutdown);
@@ -172,6 +612,86 @@ void main() {
     expect(controller.result?.segments.single.text, '外部字幕');
     expect(find.text('外部字幕'), findsOneWidget);
     expect(find.textContaining('已导入字幕：captions.srt'), findsOneWidget);
+  });
+
+  testWidgets('双行字幕确认分轨，保留原样不改语种，取消不覆盖当前结果', (tester) async {
+    final controller = build();
+    addTearDown(controller.shutdown);
+    await show(
+      tester,
+      controller,
+      pickSubtitleFile: () async => SubtitleFileData(
+        name: '海岸.srt',
+        bytes: Uint8List.fromList(
+          utf8.encode(
+            '1\n00:00:00,000 --> 00:00:01,500\n[speaker:A] 早上好。\nGood morning.\n\n'
+            '2\n00:00:02,000 --> 00:00:04,000\n晚安。\nGood night.\n',
+          ),
+        ),
+      ),
+    );
+    Future<void> pick() async {
+      await tester.tap(find.byKey(const Key('importSubtitle')));
+      await tester.pumpAndSettle();
+      expect(find.text('按中英双语导入？'), findsOneWidget);
+    }
+
+    await pick();
+    await tester.tap(find.text('保留原样'));
+    await tester.pumpAndSettle();
+    final original = controller.result!;
+    expect(original.language, 'auto');
+    expect(original.segments.first.text, '早上好。\nGood morning.');
+    expect(original.segments.first.translation, isNull);
+    await pick();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(controller.result, same(original));
+    await pick();
+    await tester.tap(find.text('按双语导入'));
+    await tester.pumpAndSettle();
+    final result = controller.result!;
+    expect(result.language, 'zh');
+    expect(result.translationLanguage, 'en');
+    expect(result.length, 2);
+    expect(result.duration, original.duration);
+    expect(result.segments.first.text, '早上好。');
+    expect(result.segments.first.translation, 'Good morning.');
+    expect(result.segments.first.speaker, 'A');
+    expect(result.segments.last.start, 2);
+    expect(result.segments.last.end, 4);
+    expect(result.segments.last.index, 1);
+    expect(original.segments.first.translation, isNull);
+  });
+
+  test('双行字幕支持英语在前，单语换行、混排和未知语种不建议分轨', () {
+    const first = 'Good morning.\n早上好。';
+    TranscriptionResult? candidate(String line, [String other = first]) =>
+        suggestBilingualImport(
+          parseSubtitleText(
+            'WEBVTT\n\n00:00.000 --> 00:01.500\n$other\n\n'
+            '00:02.000 --> 00:04.000\n$line\n',
+            format: 'vtt',
+          ),
+        );
+    final reverse = candidate('Good night.\n晚安。')!;
+    expect(reverse.language, 'en');
+    expect(reverse.translationLanguage, 'zh');
+    expect(reverse.segments.first.text, 'Good morning.');
+    expect(reverse.segments.first.translation, '早上好。');
+    for (final text in [
+      '晚安。',
+      '晚安。\nGood night.',
+      'Good\nnight.\n晚安。',
+      'Good night.\nおやすみ。',
+      'Good night.\n2026',
+      'Good night.\n晚安 OK',
+    ]) {
+      expect(candidate(text), isNull, reason: text);
+    }
+    for (final text in ['Good\nnight.', '晚安。\n明天见。']) {
+      expect(candidate(text, text), isNull);
+    }
   });
 
   testWidgets('首页可以打开批量处理页并顺序完成多个文件', (WidgetTester tester) async {
@@ -319,7 +839,7 @@ void main() {
       DefaultTabController.of(tester.element(find.byType(TabBar))).index,
       1,
     );
-    expect(find.byKey(const Key('videoSubtitleLoadMode')), findsOneWidget);
+    expect(find.byKey(const Key('playerQuickOpenLocal')), findsOneWidget);
     expect(controller.busy, isTrue);
 
     await tester.tap(find.byKey(const Key('backgroundTaskCenter')));
@@ -540,8 +1060,8 @@ void main() {
     expect(find.textContaining('00:00:00.000 → 00:00:02.000'), findsOneWidget);
     expect(find.text('yue.wav'), findsOneWidget);
     // 底部统计与状态行都会提到段数，这里只认底部那条完整统计
-    expect(find.textContaining('1 段　音频 2.00s'), findsOneWidget);
-    expect(find.text('识别完成：1 段'), findsOneWidget);
+    expect(find.textContaining('1 句　音频 2.00s'), findsOneWidget);
+    expect(find.text('识别完成：1 句'), findsOneWidget);
     await tester.tap(find.byKey(const Key('performanceDiagnostics')));
     await tester.pumpAndSettle();
     expect(find.text('性能诊断报告'), findsOneWidget);
@@ -696,8 +1216,9 @@ void main() {
     await show(tester, controller, autosaveStore: autosave);
     await tester.pumpAndSettle();
 
-    expect(find.text('发现未完成的项目'), findsOneWidget);
-    await tester.tap(find.text('恢复项目'));
+    expect(find.text('发现未保存的字幕草稿'), findsOneWidget);
+    expect(find.textContaining('英语 · 1 句字幕'), findsOneWidget);
+    await tester.tap(find.text('恢复字幕草稿'));
     await tester.pumpAndSettle();
 
     expect(controller.filePath, recoveryMediaPath);
@@ -976,8 +1497,13 @@ void main() {
     final _FakeSecretStore secrets = _FakeSecretStore()
       ..values[kTranslationApiKeyStorageKey] = 'test-key';
     final AppSettingsRepository settings = AppSettingsRepository(
-      preferences: _FakePreferenceStore(),
+      preferences: _MemoryPreferenceStore(),
       secrets: TranslationSecrets(store: secrets),
+    );
+    await settings.saveTranslationApiSettings(
+      const TranslationApiSettings(
+        endpoint: 'https://mock.example:8443/v1/test?token=private-value',
+      ),
     );
     final _FakeTranslationProvider provider = _FakeTranslationProvider();
     final TranscribeController controller = build(text: 'hello');
@@ -1003,7 +1529,34 @@ void main() {
     expect(provider.calls, 1);
     expect(controller.result?.segments.single.translation, '译文：hello');
     expect(find.text('译文：hello'), findsOneWidget);
-    expect(find.text('翻译完成：1 段'), findsOneWidget);
+    expect(find.text('翻译完成：1 句'), findsOneWidget);
+    final original = controller.result;
+    expect(original?.translationLanguage, 'zh-CN');
+
+    await settings.saveTranslationApiSettings(
+      const TranslationApiSettings(
+        endpoint: 'https://mock.example:8443/v1/test?token=private-value',
+        targetLanguage: 'ja',
+      ),
+    );
+    final translate = find.byKey(const Key('translateSubtitle'));
+    await tester.tap(translate);
+    await tester.pumpAndSettle();
+    expect(find.text('重新翻译字幕？'), findsOneWidget);
+    expect(find.textContaining('mock.example:8443'), findsOneWidget);
+    expect(find.textContaining('private-value'), findsNothing);
+    expect(find.textContaining('目标语言  日文'), findsOneWidget);
+    expect(find.textContaining('替换当前文稿的全部译文'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(provider.calls, 1);
+    expect(controller.result, same(original));
+    await tester.tap(translate);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新翻译全文'));
+    await tester.pumpAndSettle();
+    expect(provider.calls, 2);
+    expect(controller.result?.translationLanguage, 'ja');
   });
 
   testWidgets('没有 API Key 时翻译入口提示先配置设置', (WidgetTester tester) async {
@@ -1027,7 +1580,9 @@ void main() {
     await tester.tap(find.byKey(const Key('translateSubtitle')));
     await tester.pump();
 
-    expect(find.text('请先在设置中保存第三方翻译 API Key'), findsOneWidget);
+    expect(find.text('尚未配置翻译服务，本机字幕可继续使用。'), findsOneWidget);
+    expect(find.text('连接服务'), findsOneWidget);
+    expect(controller.result?.isEmpty, isFalse);
   });
 
   testWidgets('切换语言后新识别结果用新语言', (WidgetTester tester) async {
@@ -1073,7 +1628,10 @@ void main() {
     );
     await settings.saveLibraryPath(libraryDir.path);
 
+    // 等待断言进度后再返回音频，避免替身在下一帧前完成整次识别。
+    final decoded = Completer<Float32List>();
     final TranscribeController controller = build(
+      decoder: _BlockingDecoder(decoded.future),
       // 手动识别走后台流式转写：结果来自 live 会话段流（isFinal 段），
       // 不是 transcribe() 的返回值。
       liveSegments: <Segment>[
@@ -1098,21 +1656,29 @@ void main() {
       }
     }
 
-    // 影视墙扫描是真实 IO，等卡片出现；此时卡片标着「还没有字幕」。
+    // 尚未打开过，库内没有轨道也不能据此判定原片没有内嵌字幕。
     await pumpUntil(() => find.text('手动识别.mp4').evaluate().isNotEmpty);
     expect(find.text('手动识别.mp4'), findsWidgets);
-    expect(find.text('还没有字幕'), findsOneWidget);
+    expect(find.text('字幕待检查'), findsOneWidget);
+    final wall = tester.widget<WallView>(find.byType(WallView));
+    expect(wall.items.single.awaitingRecognition, isFalse);
 
     // 点卡片进播放器，再点「开始识别字幕」。
     await tester.tap(find.text('手动识别.mp4').first);
+    await pumpUntil(() => find.byTooltip('展开侧栏').evaluate().isNotEmpty);
+    await tester.tap(find.byTooltip('展开侧栏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     await pumpUntil(() => find.text('开始识别字幕').evaluate().isNotEmpty);
     expect(find.text('开始识别字幕'), findsOneWidget);
     await tester.tap(find.text('开始识别字幕'));
-    await tester.pump();
+    // 点击时缓存可能仍在读取。确认未命中后才会创建识别任务。
+    await pumpUntil(() => find.textContaining('后台识别中').evaluate().isNotEmpty);
     // 手动识别走后台通道：主控制器不进入忙碌态，播放与切换影片都不受影响；
     // 播放器用自己的状态文案提示识别中。
     expect(controller.busy, isFalse, reason: '播放器手动识别不该占用主控制器');
     expect(find.textContaining('后台识别中'), findsWidgets);
+    decoded.complete(Float32List(16000));
 
     // 识别与写库都是真实 IO：等 item.json 并进字幕轨、srt 落盘。
     final File itemFile = File(p.join(itemDir.path, 'item.json'));
@@ -1138,22 +1704,32 @@ void main() {
     expect(item.linkedVideo, video, reason: '写回只并字幕轨，其余字段原样保留');
     expect(srtFile.readAsStringSync(), contains('呢几个字都表达唔到'));
 
-    // 完成提示收进消息通知中心：等待未读徽标就绪后点开查看。
+    // 播放时导航栏已收起，返回片库查看通知。
+    await tester.tap(find.byKey(const Key('playerBackButton')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await pumpUntil(
       () => find.byTooltip('消息通知（1 条未读）').evaluate().isNotEmpty,
       rounds: 100,
     );
     await tester.tap(find.byKey(const Key('messageCenterButton')));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('字幕已写入影视库'), findsOneWidget);
+    expect(find.textContaining('已写入影视库'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pump(const Duration(milliseconds: 300));
-    // 仍停在这个条目：识别结果直接上屏，不用重新打开。
+    await tester.tap(find.text('当前播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // 返回当前条目后重新展开文稿，识别结果仍在。
+    await tester.tap(find.byTooltip('展开侧栏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
     await pumpUntil(
-      () => find.textContaining('识别完成：1 段').evaluate().isNotEmpty,
+      () => find.textContaining('已写入影视库').evaluate().isNotEmpty,
       rounds: 100,
     );
-    expect(find.textContaining('识别完成：1 段'), findsWidgets);
+    expect(find.textContaining('已写入影视库'), findsWidgets);
+    expect(controller.statusText, endsWith('1 句'));
     expect(find.text('呢几个字都表达唔到'), findsWidgets);
     expect(controller.busy, isFalse);
     await pumpUntil(
@@ -1208,7 +1784,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('选择音频/视频'));
+    await tester.tap(find.text('加入影视库'));
     await tester.pump();
 
     // 导入流水线含真实文件 IO 与后台识别，交给真实事件循环推进；
@@ -1430,6 +2006,8 @@ void main() {
     /// 在影视墙顶部的链接框里粘贴并回车；工具探测与下载页里都有真实文件 IO，
     /// 要在真实事件循环上多走几轮。
     Future<void> pasteLink(WidgetTester tester, String url) async {
+      await tester.tap(find.byTooltip('链接与工具'));
+      await tester.pump();
       final Finder field = find
           .descendant(of: find.byType(WallView), matching: find.byType(TextField))
           .first;
@@ -1816,6 +2394,7 @@ class _FakeAutosaveStore implements ProjectAutosaveStore {
 /// 带真实读写的内存偏好存储：自动导入用例必须真正存住影视库路径。
 class _MemoryPreferenceStore implements PreferenceStore {
   final Map<String, Object?> _values = <String, Object?>{};
+  bool failClipWrites = false;
 
   @override
   Future<String?> readString(String key) async => _values[key] as String?;
@@ -1830,8 +2409,12 @@ class _MemoryPreferenceStore implements PreferenceStore {
   Future<double?> readDouble(String key) async => _values[key] as double?;
 
   @override
-  Future<void> writeString(String key, String value) async =>
-      _values[key] = value;
+  Future<void> writeString(String key, String value) async {
+    if (failClipWrites && key.startsWith('library.directClips.')) {
+      throw const FileSystemException('模拟只读存储');
+    }
+    _values[key] = value;
+  }
 
   @override
   Future<void> writeBool(String key, bool value) async => _values[key] = value;

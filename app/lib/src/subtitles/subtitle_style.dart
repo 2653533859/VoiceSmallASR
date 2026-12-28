@@ -106,6 +106,8 @@ class SubtitleStyle {
     this.bilingualOrder = SubtitleBilingualOrder.originalFirst,
     this.secondaryFontSize,
     this.secondaryTextColor,
+    this.secondaryBold,
+    this.secondaryOutlineWidth,
   });
 
   /// 默认样式：白字、半透明底框、离底部 92（正好在控制条上方）。
@@ -196,6 +198,13 @@ class SubtitleStyle {
           : SubtitleBilingualOrder.originalFirst,
       secondaryFontSize: secondaryFontSize,
       secondaryTextColor: secondaryTextColor,
+      secondaryBold: value['secondaryBold'] is bool
+          ? value['secondaryBold'] as bool
+          : null,
+      secondaryOutlineWidth: switch (value['secondaryOutlineWidth']) {
+        final num width when width.isFinite => width.clamp(0, 6).toDouble(),
+        _ => null,
+      },
     );
   }
 
@@ -225,9 +234,18 @@ class SubtitleStyle {
   /// 译文行的颜色；null 表示跟随 [textColor]。
   final int? secondaryTextColor;
 
-  /// 译文是否单独设置过字号或颜色。预设命中判定与面板开关都看它。
+  final bool? secondaryBold;
+  final double? secondaryOutlineWidth;
+
+  bool get effectiveSecondaryBold => secondaryBold ?? bold;
+  double get effectiveSecondaryOutlineWidth =>
+      secondaryOutlineWidth ?? outlineWidth;
+
   bool get hasSecondaryOverride =>
-      secondaryFontSize != null || secondaryTextColor != null;
+      secondaryFontSize != null ||
+      secondaryTextColor != null ||
+      secondaryBold != null ||
+      secondaryOutlineWidth != null;
 
   /// 译文行实际使用的字号（未单独设置时跟随原文）。
   double get effectiveSecondaryFontSize => secondaryFontSize ?? fontSize;
@@ -255,12 +273,19 @@ class SubtitleStyle {
   /// 只看「观感相关」的字段，忽略与预设无关的差异。
   bool matchesVisually(SubtitleStyle other) =>
       fontSize == other.fontSize &&
+      fontFamily == other.fontFamily &&
+      textColor == other.textColor &&
+      backgroundColor == other.backgroundColor &&
+      position == other.position &&
+      outlineColor == other.outlineColor &&
       bold == other.bold &&
       outlineWidth == other.outlineWidth &&
       bottomMargin == other.bottomMargin &&
       boxEnabled == other.boxEnabled &&
       secondaryFontSize == other.secondaryFontSize &&
-      secondaryTextColor == other.secondaryTextColor;
+      secondaryTextColor == other.secondaryTextColor &&
+      secondaryBold == other.secondaryBold &&
+      secondaryOutlineWidth == other.secondaryOutlineWidth;
 
   SubtitleStyle copyWith({
     double? fontSize,
@@ -277,6 +302,8 @@ class SubtitleStyle {
     bool clearFontFamily = false,
     double? secondaryFontSize,
     int? secondaryTextColor,
+    bool? secondaryBold,
+    double? secondaryOutlineWidth,
     bool clearSecondary = false,
   }) {
     return SubtitleStyle(
@@ -291,7 +318,12 @@ class SubtitleStyle {
       bottomMargin: bottomMargin ?? this.bottomMargin,
       position: position ?? this.position,
       bilingualOrder: bilingualOrder ?? this.bilingualOrder,
-      // clearSecondary 一次性清掉两个译文覆盖字段（「跟随原文」）。
+      secondaryBold: clearSecondary
+          ? null
+          : (secondaryBold ?? this.secondaryBold),
+      secondaryOutlineWidth: clearSecondary
+          ? null
+          : (secondaryOutlineWidth ?? this.secondaryOutlineWidth),
       secondaryFontSize: clearSecondary
           ? null
           : (secondaryFontSize ?? this.secondaryFontSize),
@@ -314,6 +346,9 @@ class SubtitleStyle {
     'position': position.name,
     'bilingualOrder': bilingualOrder.name,
     if (secondaryFontSize != null) 'secondaryFontSize': secondaryFontSize,
+    if (secondaryBold != null) 'secondaryBold': secondaryBold,
+    if (secondaryOutlineWidth != null)
+      'secondaryOutlineWidth': secondaryOutlineWidth,
     if (secondaryTextColor != null) 'secondaryTextColor': secondaryTextColor,
   };
 
@@ -332,7 +367,9 @@ class SubtitleStyle {
         other.position == position &&
         other.bilingualOrder == bilingualOrder &&
         other.secondaryFontSize == secondaryFontSize &&
-        other.secondaryTextColor == secondaryTextColor;
+        other.secondaryTextColor == secondaryTextColor &&
+        other.secondaryBold == secondaryBold &&
+        other.secondaryOutlineWidth == secondaryOutlineWidth;
   }
 
   @override
@@ -350,6 +387,8 @@ class SubtitleStyle {
     bilingualOrder,
     secondaryFontSize,
     secondaryTextColor,
+    secondaryBold,
+    secondaryOutlineWidth,
   );
 }
 

@@ -145,7 +145,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
                 ),
                 const Spacer(),
                 Text(
-                  '${segments.length} 段',
+                  '${segments.length} 句',
                   style: TextStyle(
                     fontSize: 11,
                     color: StudioColors.textMuted,

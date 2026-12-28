@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:vsasr_app/src/asr/asr_config.dart';
@@ -9,6 +10,7 @@ import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/onboarding_page.dart';
+import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
@@ -102,18 +104,24 @@ void main() {
     expect(find.byKey(const Key('onboardingStepIndicator')), findsOneWidget);
     expect(find.textContaining('第 1 步，共 4 步'), findsOneWidget);
     expect(find.byKey(const Key('onboardingTitle-0')), findsOneWidget);
+    expect(find.text('直接播放'), findsOneWidget);
+    expect(find.textContaining('无需先导入影视库或下载模型'), findsOneWidget);
     // 第一步没有上一步。
     expect(find.byKey(const Key('onboardingBack')), findsNothing);
 
     await tester.tap(find.byKey(const Key('onboardingNext')));
     await tester.pumpAndSettle();
     expect(find.textContaining('第 2 步，共 4 步'), findsOneWidget);
+    expect(find.text('本地 AI 字幕'), findsOneWidget);
+    expect(find.textContaining('本机离线识别'), findsOneWidget);
     expect(find.byKey(const Key('onboardingBack')), findsOneWidget);
 
     // 第二步的「跳过，用到时再下载」也是前进。
     await tester.tap(find.byKey(const Key('onboardingSkipAction')));
     await tester.pumpAndSettle();
     expect(find.textContaining('第 3 步，共 4 步'), findsOneWidget);
+    expect(find.text('字幕翻译'), findsOneWidget);
+    expect(find.textContaining('字幕文本会发送给你选择的服务'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('onboardingBack')));
     await tester.pumpAndSettle();
@@ -124,6 +132,7 @@ void main() {
     await tester.tap(find.byKey(const Key('onboardingNext')));
     await tester.pumpAndSettle();
     expect(find.textContaining('第 4 步，共 4 步'), findsOneWidget);
+    expect(find.text('影视库与工作室'), findsOneWidget);
     expect(find.text('开始使用'), findsOneWidget);
     expect(finished, isFalse);
 
@@ -165,7 +174,11 @@ void main() {
 
     // 引导挡在主界面前面。
     expect(find.byKey(const Key('onboardingCard')), findsOneWidget);
-    expect(find.text('欢迎使用本应用'), findsOneWidget);
+    expect(find.text('欢迎使用 VoiceSmallASR'), findsOneWidget);
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).title,
+      'VoiceSmallASR · 本地 AI 字幕播放器',
+    );
 
     // 一路走完。
     for (int step = 0; step < 4; step++) {
@@ -177,7 +190,155 @@ void main() {
     expect(preferences.bools['settings.onboarding.done'], isTrue);
   });
 
+  testWidgets('首启支持打开快捷键，点浏览片库可跳过教程', (tester) async {
+    tester.view.physicalSize = const Size(480, 320);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final actions = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OnboardingPage(
+          onOpenFile: () => actions.add('file'),
+          onOpenUrl: () => actions.add('url'),
+          onFinished: () => actions.add('library'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.tap(
+      find.byKey(const Key('playerQuickOpenLibrary')).hitTestable(),
+    );
+    expect(actions, ['file', 'url', 'library']);
+  });
+
+  testWidgets('欢迎页直接回车打开文件，Tab 后回车打开网址', (tester) async {
+    final actions = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingPage(
+        onOpenFile: () => actions.add('file'),
+        onOpenUrl: () => actions.add('url'),
+        onFinished: () => actions.add('library'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final label in ['打开文件播放', '打开网址']) {
+      expect(
+        tester.getSemantics(find.text(label)),
+        isSemantics(isButton: true, label: label, hasTapAction: true),
+      );
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(actions, ['file', 'url']);
+  });
+
+  testWidgets('首启挂接文件菜单，网址命令不重叠，取消后回车可重开', (tester) async {
+    const channel = MethodChannel('vsasr/file_menu');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final root = Directory.systemTemp.createTempSync('vsasr_open_url');
+    addTearDown(() => root.deleteSync(recursive: true));
+    var attached = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'attach') attached++;
+      if (call.method == 'hasOpenFiles') return false;
+      if (call.method == 'takeOpenFiles') return <String>[];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final controller = _controller(root.path);
+    addTearDown(controller.shutdown);
+    await tester.pumpWidget(
+      VsasrApp(
+        controller: controller,
+        video: _video(),
+        settings: AppSettingsRepository(preferences: _FakePreferenceStore()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(attached, 1);
+    Future<void> command() => messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('command', 'file.stream'),
+      ),
+      null,
+    );
+    await command();
+    await command();
+    final input = find.byKey(const Key('videoStreamUrl'));
+    for (var i = 0; i < 40 && input.evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(input, findsOneWidget);
+    await command();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(input, findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, '打开网址');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(input, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('首启可以直接输入网址，取消后回到播放器首页', (tester) async {
+    final root = Directory.systemTemp.createTempSync('vsasr_launch');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final prefs = _FakePreferenceStore();
+    final controller = _controller(root.path);
+    addTearDown(controller.shutdown);
+    await tester.pumpWidget(
+      VsasrApp(
+        controller: controller,
+        video: _video(),
+        settings: AppSettingsRepository(preferences: prefs),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('playerQuickOpenLocal')), findsOneWidget);
+    final open = find.byKey(const Key('playerQuickOpenStream'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    // 主窗口先完成异步模型检查和 Finder 文件交接。
+    final input = find.byKey(const Key('videoStreamUrl'));
+    for (var i = 0; i < 30 && input.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('onboardingCard')), findsNothing);
+    expect(input, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(input, findsNothing);
+    expect(find.byKey(const Key('playerQuickOpenLocal')), findsOneWidget);
+    expect(prefs.bools['settings.onboarding.done'], isTrue);
+  });
+
   testWidgets('引导页在英文界面下全是英文', (tester) async {
+    // 在紧凑窗口下检查较长的英文标题、正文和按钮。
+    tester.view.physicalSize = const Size(640, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       AppStringsScope(
         strings: const AppStrings(UiLanguage.english),
@@ -186,7 +347,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Welcome to VoiceSmallASR'), findsOneWidget);
+    expect(find.text('Play a file'), findsOneWidget);
+    expect(find.textContaining('Open a local video'), findsOneWidget);
     expect(find.textContaining('Step 1 of 4'), findsOneWidget);
     // 第一步不是最后一步，按钮是「继续」
     expect(find.text('Continue'), findsOneWidget);
@@ -195,18 +358,28 @@ void main() {
     await tester.tap(find.byKey(const Key('onboardingNext')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Step 2 of 4'), findsOneWidget);
+    expect(find.text('On-device AI subtitles'), findsOneWidget);
+    expect(find.textContaining('transcribe offline'), findsOneWidget);
     expect(find.text('Skip until needed'), findsOneWidget);
-    expect(find.text('Back'), findsOneWidget);
+    expect(find.text('Back').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const Key('onboardingSkipAction')).hitTestable(),
+      findsOneWidget,
+    );
 
-    // 最后一步是「开始使用」
-    for (int step = 0; step < 2; step++) {
-      await tester.tap(find.byKey(const Key('onboardingNext')));
-      await tester.pumpAndSettle();
-    }
-    expect(find.text('Get started'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('onboardingNext')));
+    await tester.pumpAndSettle();
+    expect(find.text('Subtitle translation'), findsOneWidget);
+    expect(find.textContaining('sends subtitle text'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('onboardingNext')));
+    await tester.pumpAndSettle();
+    expect(find.text('Library and Studio'), findsOneWidget);
+    expect(find.textContaining('keep generated subtitles'), findsOneWidget);
+    expect(find.text('Get started').hitTestable(), findsOneWidget);
 
     for (final String zh in <String>[
-      '欢迎使用本应用',
+      '欢迎使用 VoiceSmallASR',
       '上一步',
       '开始使用',
       '继续',
@@ -217,7 +390,105 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('小窗滚动说明时底部按钮固定，换步后从顶部开始', (tester) async {
+    tester.view.physicalSize = const Size(480, 320);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(home: OnboardingPage(onFinished: () {})),
+    );
+    await tester.pumpAndSettle();
+
+    final next = find.byKey(const Key('onboardingNext'));
+    final welcome = find.byKey(const Key('onboardingWelcome'));
+    final buttonPosition = tester.getTopLeft(next);
+    final initialTop = tester.getTopLeft(welcome).dy;
+    await tester.drag(
+      find.byKey(const Key('onboardingContent-0')),
+      const Offset(0, -180),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(welcome).dy, lessThan(initialTop));
+    expect(tester.getTopLeft(next), buttonPosition);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(find.text('本地 AI 字幕'), findsOneWidget);
+    expect(tester.getTopLeft(welcome).dy, initialTop);
+    expect(next.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Finder 冷启动跳过本次引导，热打开等待对话框关闭并保留文件顺序', (tester) async {
+    const channel = MethodChannel('vsasr/file_menu');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final root = Directory.systemTemp.createTempSync('vsasr_open_files');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final preferences = _FakePreferenceStore();
+    final controller = _controller(root.path);
+    addTearDown(controller.shutdown);
+    final video = _video();
+    final batches = [
+      ['/tmp/A 1.mp4', '/tmp/横屏.MKV', '/tmp/A 1.mp4'],
+    ];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'hasOpenFiles') return batches.isNotEmpty;
+      if (call.method == 'takeOpenFiles') {
+        return batches.isEmpty ? <String>[] : batches.removeAt(0);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      VsasrApp(
+        controller: controller,
+        video: video,
+        settings: AppSettingsRepository(preferences: preferences),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 20 && video.filePath == null; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('onboardingCard')), findsNothing);
+    expect(preferences.bools['settings.onboarding.done'], isNull);
+    expect(video.filePath, '/tmp/A 1.mp4');
+    final player = find.byType(VimpoPlayerView);
+    expect(
+      tester.widget<VimpoPlayerView>(player).playlist.map((e) => e.mediaPath),
+      ['/tmp/A 1.mp4', '/tmp/横屏.MKV'],
+    );
+    final context = tester.element(player);
+    final dialog = showDialog<void>(
+      context: context,
+      builder: (_) => const AlertDialog(title: Text('待确认')),
+    );
+    await tester.pumpAndSettle();
+    batches.add(['/tmp/第二次打开.mov']);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(const MethodCall('filesAvailable')),
+      null,
+    );
+    await tester.pump();
+    expect(video.filePath, '/tmp/A 1.mp4');
+    expect(batches, hasLength(1));
+    Navigator.of(tester.element(find.text('待确认'))).pop();
+    await tester.pumpAndSettle();
+    await dialog;
+    expect(video.filePath, '/tmp/第二次打开.mov');
+    expect(batches, isEmpty);
+    expect(controller.filePath, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !Platform.isMacOS);
+
   testWidgets('引导已完成时直接进主界面', (tester) async {
+    tester.platformDispatcher.localeTestValue = const Locale('en', 'US');
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
     final Directory root = Directory.systemTemp.createTempSync('vsasr_onboard');
     addTearDown(() => root.deleteSync(recursive: true));
     writeFakeModel(root.path);
@@ -241,6 +512,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('onboardingCard')), findsNothing);
-    expect(find.text('欢迎使用本应用'), findsNothing);
+    expect(find.byKey(const Key('onboardingWelcome')), findsNothing);
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).title,
+      'VoiceSmallASR · Media Player with On-Device AI Subtitles',
+    );
   });
 }

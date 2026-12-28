@@ -1,18 +1,46 @@
-/// 工作室多轨时间轴视图（对齐 Vimpo StudioTimeline 规范）。
-///
-/// 底部内嵌常驻：
-/// - 顶部时间码、播放控制与缩放（- / +）
-/// - 毫秒刻度尺 (Ruler Track)
-/// - 字幕分段块状排布轨 (Subtitle Track)
-/// - 红色穿梭指针 (Playhead Needle)
+/// 工作室精剪时间轴。缩略图、波形、字幕、选区与已保存片段共用同一视口。
 library;
 
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/player/clip_marker.dart';
+import 'package:vsasr_app/src/player/frame_extractor.dart';
+import 'package:vsasr_app/src/player/frame_stepper.dart';
+import 'package:vsasr_app/src/ui/player/frame_timeline.dart';
+import 'package:vsasr_app/src/ui/studio/studio_media_window.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/audio/waveform.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
+
+double _subtitleHeight(double height) => (height - 50).clamp(0.0, 34.0);
+
+// 手柄可以左右错开，入出点实际位置和命中坐标始终共用这套换算。
+(double?, double?) _markerCenters(
+  double? start,
+  double? end,
+  double origin,
+  double scale,
+  double width,
+) {
+  double? center(double? time) {
+    if (time == null) return null;
+    final x = (time - origin) * scale;
+    if (x < 0 || x > width) return null;
+    return width < 20 ? width / 2 : x.clamp(10.0, width - 10);
+  }
+
+  final left = center(start), right = center(end);
+  if (left == null || right == null || right - left >= 24 || width < 44) {
+    return (left, right);
+  }
+  final middle = ((left + right) / 2).clamp(22.0, width - 22);
+  return (middle - 12, middle + 12);
+}
 
 class StudioTimeline extends StatefulWidget {
   const StudioTimeline({
@@ -29,6 +57,29 @@ class StudioTimeline extends StatefulWidget {
     this.onOutPointChanged,
     this.onSegmentSelected,
     this.onClose,
+    this.controlled = false,
+    this.subtitleOffset = Duration.zero,
+    this.onSaveClip,
+    this.onAddToEditor,
+    this.onLoopSelection,
+    this.onPreviewSelection,
+    this.onUndo,
+    this.onRedo,
+    this.loopSelection = false,
+    this.playingSelection = false,
+    this.savingClip = false,
+    this.onPlayClip,
+    this.onRangeChanged,
+    this.onStepFrame,
+    this.onJumpToTime,
+    this.feedback,
+    this.onToggleSubtitles,
+    this.subtitlesHidden = false,
+    this.clips = const [],
+    this.height = 174,
+    this.mediaPath,
+    this.frames,
+    this.framesDirectory,
   });
 
   final double? inPoint;
@@ -44,341 +95,1051 @@ class StudioTimeline extends StatefulWidget {
   final void Function(int index, double start, double end)? onTimingChanged;
   final ValueChanged<Segment>? onSegmentSelected;
   final VoidCallback? onClose;
-
+  final bool controlled;
+  final Duration subtitleOffset;
+  final VoidCallback? onSaveClip;
+  final VoidCallback? onAddToEditor;
+  final VoidCallback? onLoopSelection;
+  final VoidCallback? onPreviewSelection;
+  final VoidCallback? onUndo;
+  final VoidCallback? onRedo;
+  final bool loopSelection;
+  final bool playingSelection;
+  final bool savingClip;
+  final ValueChanged<LibraryClip>? onPlayClip;
+  final void Function(Duration, Duration)? onRangeChanged;
+  final ValueChanged<int>? onStepFrame;
+  final VoidCallback? onJumpToTime;
+  final String? feedback;
+  final VoidCallback? onToggleSubtitles;
+  final bool subtitlesHidden;
+  final List<LibraryClip> clips;
+  final double height;
+  final String? mediaPath;
+  final FrameSetMeta? frames;
+  final String? framesDirectory;
 
   @override
-  State<StudioTimeline> createState() => _StudioTimelineState();
+  StudioTimelineState createState() => StudioTimelineState();
 }
 
-class _StudioTimelineState extends State<StudioTimeline> {
-  // 视口显示的秒数跨度（缩放级别）
-  double _spanSeconds = 30.0;
-  final ScrollController _scrollController = ScrollController();
+class StudioTimelineState extends State<StudioTimeline> {
+  late final _media = StudioMediaWindow()..addListener(_refreshMedia);
+  bool _snap = true;
+  double? _rangeAnchor;
+  double? _rangeEdge;
+  double? _hoverX;
+  double? _gestureSpan;
+  double _gestureTime = 0;
+  double _gestureX = 0;
+  void _refreshMedia() => setState(() {});
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.controlled) widget.controller.ensureFrameRate();
+  }
+
+  @override
+  void dispose() {
+    _media.dispose();
+    super.dispose();
+  }
+
+  double _spanSeconds = 30;
+  double _origin = 0;
+  double? _lastPosition;
+  int? _pointer;
   int? _editingIndex;
   double? _draftStart;
   double? _draftEnd;
   bool _isDraggingStart = false;
-  bool _isDraggingEnd = false;
+  bool? _dragIn;
+  double _dragOffset = 0;
+  bool get _audio =>
+      widget.controller.isLocalAudioOnly &&
+      !widget.controller.usingPictureOverride;
+  FrameStepper? get _frames {
+    final rate = widget.controller.frameRate;
+    if (_audio || rate == null || !rate.isFinite || rate <= 0) return null;
+    return FrameStepper(frameRate: rate);
+  }
+
   double? _internalInPoint;
   double? _internalOutPoint;
 
-  double? get _effectiveInPoint => widget.inPoint ?? _internalInPoint;
-  double? get _effectiveOutPoint => widget.outPoint ?? _internalOutPoint;
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
+  double? get _effectiveInPoint =>
+      widget.controlled ? widget.inPoint : widget.inPoint ?? _internalInPoint;
+  double? get _effectiveOutPoint => widget.controlled
+      ? widget.outPoint
+      : widget.outPoint ?? _internalOutPoint;
+  double get _offset => widget.subtitleOffset.inMicroseconds / 1e6;
+  double get _current {
+    final time = widget.controller.position;
+    return (_frames?.alignReportedTime(time, widget.controller.duration) ??
+                time)
+            .inMicroseconds /
+        1e6;
   }
 
-  void _zoom(double factor) {
+  double get _total => math.max(widget.duration, _current);
+  // 至少留出约 12 帧，使高帧率素材的相邻手柄也可分辨。
+  double get _minimumSpan {
+    final fps = widget.controller.frameRate;
+    if (widget.controller.isLocalAudioOnly) return .25;
+    return fps != null && fps > 0 ? (12 / fps).clamp(.25, 1.0) : 1.0;
+  }
+
+  double get _span => _total > 0 ? math.min(_total, _spanSeconds) : 30;
+  double _limit(double value) =>
+      value.clamp(0.0, math.max(0.0, _total - _span));
+
+  void zoom(bool closer) => _zoom(closer ? _span / 2 : _span * 2);
+
+  void toggleSnap() => setState(() => _snap = !_snap);
+
+  void fitSelection() {
+    final start = _effectiveInPoint, end = _effectiveOutPoint;
+    if (start == null || end == null || start >= end) return;
     setState(() {
-      _spanSeconds = (_spanSeconds * factor).clamp(5.0, 300.0);
+      _spanSeconds = ((end - start) * 1.25).clamp(
+        _minimumSpan,
+        math.max(_minimumSpan, _total),
+      );
+      _origin = _limit((start + end - _span) / 2);
+    });
+  }
+
+  // 触控板的 scale 为手势开始以来的倍率。保持指尖下的时间点不变。
+  void _beginGesture(double x, double width) {
+    _gestureSpan = _span;
+    _gestureX = x;
+    _gestureTime = _origin + x / width * _span;
+  }
+
+  void _updateGesture(PointerPanZoomUpdateEvent event, double width) {
+    if (_gestureSpan == null) _beginGesture(event.localPosition.dx, width);
+    if (event.scale <= 0 || _pointer != null) return;
+    setState(() {
+      _spanSeconds = (_gestureSpan! / event.scale).clamp(
+        _minimumSpan,
+        math.max(_minimumSpan, _total),
+      );
+      _origin = _limit(
+        _gestureTime - (_gestureX + event.pan.dx) / width * _span,
+      );
+    });
+  }
+
+  void _zoom(double span) {
+    final anchor = ((_current - _origin) / _span).clamp(0.0, 1.0);
+    setState(() {
+      _spanSeconds = span.clamp(_minimumSpan, math.max(30.0, _total));
+      _origin = _limit(
+        _current - _span * (anchor == 0 || anchor == 1 ? .5 : anchor),
+      );
     });
   }
 
   String _formatTimecode(double seconds) {
-    final int totalSec = seconds.floor();
-    final int millis = ((seconds - totalSec) * 100).round();
-    final int h = totalSec ~/ 3600;
-    final int m = (totalSec % 3600) ~/ 60;
-    final int s = totalSec % 60;
-    final String msStr = millis.toString().padLeft(2, '0');
-    final String sStr = s.toString().padLeft(2, '0');
-    final String mStr = m.toString().padLeft(2, '0');
-    if (h > 0) {
-      return '${h.toString().padLeft(2, '0')}:$mStr:$sStr.$msStr';
+    if (widget.controlled) {
+      return formatEditTimecode(_time(seconds));
     }
-    return '$mStr:$sStr.$msStr';
+    final ticks = (seconds * 100).round();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final hours = ticks ~/ 360000;
+    return "${hours > 0 ? '${two(hours)}:' : ''}${two(ticks ~/ 6000 % 60)}:${two(ticks ~/ 100 % 60)}.${two(ticks % 100)}";
   }
 
-  void _handlePointerDown(Offset localPos, double pixelsPerSecond, double totalSec) {
-    final double dx = localPos.dx;
-    _editingIndex = null;
-    _isDraggingStart = false;
-    _isDraggingEnd = false;
-
-    for (int i = 0; i < widget.segments.length; i++) {
-      final Segment s = widget.segments[i];
-      final double sX = s.start * pixelsPerSecond;
-      final double eX = s.end * pixelsPerSecond;
-      if ((dx - sX).abs() <= 12.0) {
-        _editingIndex = i;
-        _isDraggingStart = true;
-        _draftStart = s.start;
-        _draftEnd = s.end;
-        setState(() {});
-        return;
+  double _snapTime(double value, double pixelsPerSecond) {
+    if (!_snap || HardwareKeyboard.instance.isAltPressed) return value;
+    final points = <double>[
+      0,
+      _total,
+      for (final clip in widget.clips) ...[
+        clip.start.inMicroseconds / 1e6,
+        clip.end.inMicroseconds / 1e6,
+      ],
+    ];
+    final inPoint = _effectiveInPoint;
+    final outPoint = _effectiveOutPoint;
+    // 拖动时排除手柄自身，否则小幅微调会被吸回原位置。
+    if (_dragIn == null) {
+      if (inPoint != null) points.add(inPoint);
+      if (outPoint != null) points.add(outPoint);
+    }
+    for (final (index, segment) in widget.segments.indexed) {
+      if (index != _editingIndex || !_isDraggingStart) {
+        points.add(_offset + segment.start);
       }
-      if ((dx - eX).abs() <= 12.0) {
-        _editingIndex = i;
-        _isDraggingEnd = true;
-        _draftStart = s.start;
-        _draftEnd = s.end;
-        setState(() {});
-        return;
+      if (index != _editingIndex || _isDraggingStart) {
+        points.add(_offset + segment.end);
       }
     }
-    final double targetSec = (dx / pixelsPerSecond).clamp(0.0, totalSec);
-    widget.onSeek(Duration(microseconds: (targetSec * 1000000).round()));
-  }
-
-  void _handlePointerMove(Offset localPos, double pixelsPerSecond, double totalSec) {
-    final double dx = localPos.dx;
-    final double targetSec = (dx / pixelsPerSecond).clamp(0.0, totalSec);
-
-    if (_editingIndex != null) {
-      final Segment s = widget.segments[_editingIndex!];
-      if (_isDraggingStart) {
-        final double prevEnd = _editingIndex! > 0 ? widget.segments[_editingIndex! - 1].end : 0.0;
-        setState(() {
-          _draftStart = targetSec.clamp(prevEnd, s.end - 0.2);
-        });
-        return;
-      } else if (_isDraggingEnd) {
-        final double nextStart = _editingIndex! + 1 < widget.segments.length
-            ? widget.segments[_editingIndex! + 1].start
-            : totalSec;
-        setState(() {
-          _draftEnd = targetSec.clamp(s.start + 0.2, nextStart);
-        });
-        return;
+    var best = value;
+    var distance = double.infinity;
+    for (final point in points) {
+      final candidate = point.clamp(0.0, _total);
+      if (_dragIn == true && outPoint != null && candidate >= outPoint) {
+        continue;
+      }
+      if (_dragIn == false && inPoint != null && candidate <= inPoint) {
+        continue;
+      }
+      final delta = (candidate - value).abs() * pixelsPerSecond;
+      if (delta < distance) {
+        distance = delta;
+        best = candidate;
       }
     }
-    widget.onSeek(Duration(microseconds: (targetSec * 1000000).round()));
+    // 全片模式下一个像素可能对应数十秒，不能仅靠像素距离判断吸附。
+    final tolerance = _editingIndex != null || _dragIn != null ? .2 : .5;
+    if (distance <= 8 && (best - value).abs() <= tolerance) return best;
+    final stepper = _frames;
+    if (widget.controlled && stepper != null) {
+      return stepper
+              .step(current: _time(value), frames: 0, total: _time(_total))
+              .inMicroseconds /
+          1e6;
+    }
+    return value;
   }
 
-  void _handlePointerUp() {
-    if (_editingIndex != null && (_draftStart != null || _draftEnd != null)) {
-      final Segment s = widget.segments[_editingIndex!];
-      widget.onTimingChanged?.call(
-        _editingIndex!,
-        _draftStart ?? s.start,
-        _draftEnd ?? s.end,
+  Duration _time(double seconds) =>
+      Duration(microseconds: (seconds * 1e6).round());
+
+  void _seek(double seconds) {
+    if (widget.controller.playing) widget.controller.pause();
+    widget.onSeek(_time(seconds));
+  }
+
+  void _mark(bool start, double? value) {
+    if (!widget.controlled) {
+      setState(() {
+        if (start) {
+          _internalInPoint = value;
+        } else {
+          _internalOutPoint = value;
+        }
+      });
+    }
+    (start ? widget.onInPointChanged : widget.onOutPointChanged)?.call(value);
+  }
+
+  void _down(PointerDownEvent event, double scale, double height) {
+    if (_pointer != null || event.buttons != 1) return;
+    _pointer = event.pointer;
+    final pos = event.localPosition;
+    final raw = (_origin + pos.dx / scale).clamp(0.0, _total);
+    final time = _snapTime(raw, scale);
+    if (HardwareKeyboard.instance.isShiftPressed &&
+        widget.onRangeChanged != null) {
+      setState(() => _rangeAnchor = _rangeEdge = time);
+      _seek(time);
+      return;
+    }
+    if (pos.dy >= height - 24) {
+      final (inX, outX) = _markerCenters(
+        _effectiveInPoint,
+        _effectiveOutPoint,
+        _origin,
+        scale,
+        scale * _span,
       );
+      final left = (pos.dx - (inX ?? double.infinity)).abs();
+      final right = (pos.dx - (outX ?? double.infinity)).abs();
+      if (math.min(left, right) <= 12) {
+        _dragIn = left <= right;
+        final point = _dragIn! ? _effectiveInPoint! : _effectiveOutPoint!;
+        _dragOffset = (point - _origin) * scale - pos.dx;
+        _seek(point);
+        return;
+      }
+      if (widget.onPlayClip != null) {
+        for (final clip in widget.clips.reversed) {
+          if (_time(raw) >= clip.start && _time(raw) < clip.end) {
+            _pointer = null;
+            widget.onPlayClip!(clip);
+            return;
+          }
+        }
+      }
+    } else if (pos.dy >= 26 &&
+        pos.dy <= 26 + _subtitleHeight(height) &&
+        widget.onTimingChanged != null) {
+      double nearest = 10;
+      for (int i = 0; i < widget.segments.length; i++) {
+        final s = widget.segments[i];
+        final left = (time - _offset - s.start).abs() * scale;
+        final right = (time - _offset - s.end).abs() * scale;
+        if (math.min(left, right) > nearest) continue;
+        nearest = math.min(left, right);
+        _editingIndex = i;
+        _isDraggingStart = left <= right;
+        _draftStart = s.start;
+        _draftEnd = s.end;
+      }
+      if (_editingIndex != null) {
+        setState(() {});
+        return;
+      }
     }
-    _editingIndex = null;
-    _isDraggingStart = false;
-    _isDraggingEnd = false;
-    _draftStart = null;
-    _draftEnd = null;
-    setState(() {});
+    _seek(time.clamp(0.0, _total));
+  }
+
+  void _move(PointerMoveEvent event, double scale) {
+    if (_pointer != event.pointer) return;
+    final time = _snapTime(
+      (_origin + (event.localPosition.dx + _dragOffset) / scale).clamp(
+        0.0,
+        _total,
+      ),
+      scale,
+    );
+    final index = _editingIndex;
+    if (_rangeAnchor != null) {
+      setState(() => _rangeEdge = time);
+    } else if (_dragIn != null) {
+      final other = _dragIn! ? _effectiveOutPoint : _effectiveInPoint;
+      if (other != null && (_dragIn! ? time >= other : time <= other)) return;
+      _mark(_dragIn!, time);
+    } else if (index != null) {
+      if (index >= widget.segments.length) return;
+      final s = widget.segments[index];
+      final minLength = math.min(.2, s.end - s.start);
+      final low = _isDraggingStart
+          ? (index == 0 ? 0.0 : widget.segments[index - 1].end)
+          : s.start + minLength;
+      final high = _isDraggingStart
+          ? s.end - minLength
+          : (index + 1 < widget.segments.length
+                ? widget.segments[index + 1].start
+                : _total);
+      if (low > high) return;
+      final edge = (time - _offset).clamp(low, high);
+      setState(() {
+        if (_isDraggingStart) {
+          _draftStart = edge;
+        } else {
+          _draftEnd = edge;
+        }
+      });
+      _seek(edge + _offset);
+      return;
+    }
+    _seek(time);
+  }
+
+  void _finish(PointerEvent event) {
+    if (event.pointer != _pointer) return;
+    final index = _editingIndex;
+    if (event is PointerUpEvent &&
+        _rangeAnchor != null &&
+        _rangeEdge != _rangeAnchor) {
+      widget.onRangeChanged?.call(_time(_rangeAnchor!), _time(_rangeEdge!));
+    }
+    if (event is PointerUpEvent &&
+        index != null &&
+        index < widget.segments.length) {
+      final s = widget.segments[index];
+      if (_draftStart != s.start || _draftEnd != s.end) {
+        widget.onTimingChanged?.call(index, _draftStart!, _draftEnd!);
+      }
+    }
+    setState(() {
+      _pointer = null;
+      _rangeAnchor = _rangeEdge = null;
+      _dragIn = null;
+      _dragOffset = 0;
+      _editingIndex = null;
+      _draftStart = _draftEnd = null;
+    });
+  }
+
+  Widget _icon(
+    String tip,
+    IconData icon,
+    VoidCallback? action, {
+    bool active = false,
+    Key? key,
+  }) => SizedBox.square(
+    key: key,
+    dimension: 30,
+    child: IconButton(
+      tooltip: tip,
+      iconSize: 18,
+      padding: EdgeInsets.zero,
+      onPressed: action,
+      icon: Icon(
+        icon,
+        semanticLabel: tip,
+        color: active ? StudioColors.primaryBright : null,
+      ),
+    ),
+  );
+
+  Widget _action(
+    String id,
+    String label,
+    String tip,
+    IconData icon,
+    VoidCallback? callback,
+    bool compact, {
+    bool primary = false,
+  }) {
+    final style = TextButton.styleFrom(
+      minimumSize: const Size(32, 30),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.standard,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+      foregroundColor: primary
+          ? StudioColors.onPrimary
+          : StudioColors.textPrimary,
+      backgroundColor: primary ? StudioColors.primary : StudioColors.chromeFill,
+      disabledBackgroundColor: StudioColors.chromeFill,
+    );
+    return Padding(
+      padding: EdgeInsets.only(left: compact ? 3 : 6),
+      child: Tooltip(
+        message: tip,
+        child: TextButton(
+          key: Key(id),
+          style: style,
+          onPressed: callback,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                semanticLabel: compact ? label : null,
+                color: callback == null
+                    ? StudioColors.textMuted
+                    : primary
+                    ? StudioColors.onPrimary
+                    : StudioColors.textPrimary,
+              ),
+              if (!compact) ...[
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 入点不得越过出点。出点是开区间端点，允许刚好落在片尾。
+  VoidCallback? _adjustMarker(bool start, int direction) {
+    final value = start ? _effectiveInPoint : _effectiveOutPoint;
+    if (value == null) return null;
+    final stepper = _audio ? const FrameStepper(frameRate: 100) : _frames;
+    if (stepper == null) return null;
+    final frame = stepper.frameIndex(_time(value)) + direction;
+    final target = stepper.timeAtFrame(frame).inMicroseconds / 1e6;
+    final other = start ? _effectiveOutPoint : _effectiveInPoint;
+    if (target < 0 ||
+        target > _total ||
+        (other != null && (start ? target >= other : target <= other))) {
+      return null;
+    }
+    return () {
+      _mark(start, target);
+      _seek(target);
+    };
+  }
+
+  Widget _marker(bool start, bool compact) {
+    final value = start ? _effectiveInPoint : _effectiveOutPoint;
+    final name = start ? '入点' : '出点';
+    final key = start ? 'I' : 'O';
+    final unit = _audio ? '10 毫秒' : '一帧';
+    final adjust = widget.controlled && (_audio || _frames != null);
+    final earlier = _adjustMarker(start, -1);
+    final later = _adjustMarker(start, 1);
+    final id = start ? 'timelineIn' : 'timelineOut';
+    Widget arrow(bool back) => SizedBox.square(
+      dimension: 25,
+      child: IconButton(
+        key: Key('$id${back ? 'Earlier' : 'Later'}'),
+        tooltip: '$name${back ? '提前' : '延后'}$unit',
+        padding: EdgeInsets.zero,
+        iconSize: 17,
+        icon: Icon(back ? Icons.chevron_left : Icons.chevron_right),
+        onPressed: back ? earlier : later,
+      ),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tooltip(
+          message: '设置$name ($key)',
+          child: TextButton(
+            key: Key(start ? 'timelineMarkIn' : 'timelineMarkOut'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(32, 28),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              backgroundColor: value == null
+                  ? StudioColors.chromeFill
+                  : StudioColors.primarySubtle,
+              foregroundColor: value == null
+                  ? StudioColors.textSecondary
+                  : StudioColors.primary,
+            ),
+            onPressed: () => _mark(start, _current),
+            child: Text(
+              compact ? key : '$key  $name',
+              semanticsLabel: '设置$name ($key)',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+        if (compact && adjust && value != null)
+          SizedBox.square(
+            dimension: 30,
+            child: PopupMenuButton<int>(
+              key: Key('${id}Menu'),
+              tooltip: '跳到或微调$name',
+              padding: EdgeInsets.zero,
+              iconSize: 18,
+              icon: Icon(
+                Icons.arrow_drop_down_rounded,
+                semanticLabel: '跳到或微调$name',
+              ),
+              onSelected: (choice) {
+                if (choice == 0) _seek(value);
+                if (choice == -1) earlier?.call();
+                if (choice == 1) later?.call();
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 0,
+                  child: Text('跳到$name  ${_formatTimecode(value)}'),
+                ),
+                PopupMenuItem(
+                  value: -1,
+                  enabled: earlier != null,
+                  child: Text('$name提前$unit'),
+                ),
+                PopupMenuItem(
+                  value: 1,
+                  enabled: later != null,
+                  child: Text('$name延后$unit'),
+                ),
+              ],
+            ),
+          )
+        else if (compact)
+          _icon(
+            '跳到$name',
+            start ? Icons.first_page : Icons.last_page,
+            value == null ? null : () => _seek(value),
+          )
+        else ...[
+          if (adjust) arrow(true),
+          Tooltip(
+            message: '跳到$name',
+            child: TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(78, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                foregroundColor: StudioColors.textPrimary,
+              ),
+              onPressed: value == null ? null : () => _seek(value),
+              child: Text(
+                value == null ? '--:--.--' : _formatTimecode(value),
+                semanticsLabel: value == null
+                    ? '尚未设置$name'
+                    : '跳到$name ${_formatTimecode(value)}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ),
+          if (adjust) arrow(false),
+        ],
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final double currentSec =
-        widget.controller.position.inMicroseconds / 1000000.0;
-    final double totalSec = math.max(widget.duration, currentSec);
-
+    final start = _rangeAnchor == null
+        ? _effectiveInPoint
+        : math.min(_rangeAnchor!, _rangeEdge!);
+    final end = _rangeAnchor == null
+        ? _effectiveOutPoint
+        : math.max(_rangeAnchor!, _rangeEdge!);
+    final ready = start != null && end != null && end > start;
+    _origin = _limit(_origin);
+    if (_pointer == null &&
+        _lastPosition != _current &&
+        (_current < _origin || _current >= _origin + _span)) {
+      _origin = _limit(_current - _span * .25);
+    }
+    _lastPosition = _current;
     return Container(
-      height: 140,
+      height: widget.height,
       decoration: BoxDecoration(
-        color: StudioColors.surface,
-        border: Border(
-          top: BorderSide(color: StudioColors.border, width: 1),
-        ),
+        color: StudioColors.chromePanel,
+        border: Border(top: BorderSide(color: StudioColors.border)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // 顶部控制栏
-          Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: StudioColors.surfaceElevated,
-              border: Border(
-                bottom: BorderSide(color: StudioColors.border, width: 0.8),
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                // 左半：播放、时间码、入出点。抽屉 340 常开时窄窗主区只有 360～460 宽，
-                // 固定子项约 300px，之前整行右溢；现在左半 Expanded、时间码可省略，
-                // 右侧缩放按钮始终可见。
-                Expanded(
-                  child: Row(
-                    children: <Widget>[
-                      // 播放 / 暂停
-                      IconButton(
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
-                        style: IconButton.styleFrom(
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final canInsert =
+              widget.onAddToEditor != null &&
+              (ready || widget.clips.isNotEmpty);
+          // 超过一小时，两侧时间码会各多出三位。
+          final timeWidth = (end ?? start ?? 0) >= 3600 ? 72 : 0;
+          final microWidth = widget.controlled && (_audio || _frames != null)
+              ? 100
+              : 0;
+          final compact =
+              width < (canInsert ? 760 : 620) + timeWidth + microWidth;
+          final compactPreview =
+              width <
+              (canInsert ? 840 : 780) + timeWidth + (compact ? 0 : microWidth);
+          final scale = width / _span;
+          final audio = _audio;
+          final frames = _frames;
+          final fps = frames?.effectiveFrameRate;
+          final frameCount = ready
+              ? frames?.frameCount(_time(end - start))
+              : null;
+          final feedback = widget.feedback;
+          final inlineFeedback = feedback != null && width < 905;
+          final frameLabel = frames == null
+              ? null
+              : '帧  ${frames.frameIndex(_time(_current))}';
+          final clock = _formatTimecode(_current);
+          final timeLabel = !compact
+              ? '$clock / ${_formatTimecode(_total)}'
+              : frameLabel != null && width >= 460 && width < 620
+              ? '$clock  ·  $frameLabel'
+              : clock;
+          final stripHeight =
+              widget.mediaPath != null && !audio && constraints.maxHeight >= 192
+              ? (constraints.maxHeight - 184).clamp(28.0, 54.0)
+              : 0.0;
+          final trackHeight = constraints.maxHeight - 80 - stripHeight;
+          _media.show(
+            _total > 0 ? widget.mediaPath : null,
+            _origin,
+            _span,
+            video: stripHeight > 0,
+          );
+          void step(int frames) {
+            final action = widget.onStepFrame;
+            if (action != null) {
+              action(frames);
+            } else {
+              widget.controller.stepFrames(frames);
+            }
+          }
+
+          return Listener(
+            onPointerSignal: (event) {
+              if (event is! PointerScrollEvent || _pointer != null) return;
+              final delta = event.scrollDelta;
+              final dx = delta.dx != 0 ? delta.dx : delta.dy;
+              setState(() => _origin = _limit(_origin + dx / scale));
+            },
+            onPointerPanZoomStart: (e) =>
+                _beginGesture(e.localPosition.dx, width),
+            onPointerPanZoomUpdate: (e) => _updateGesture(e, width),
+            onPointerPanZoomEnd: (_) => _gestureSpan = null,
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 40,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        _icon(
+                          audio ? '后退 10 毫秒 ([)' : '上一帧 ([)',
+                          Icons.skip_previous_rounded,
+                          () => step(-1),
                         ),
-                        icon: Icon(
+                        _icon(
+                          widget.controller.playing ? '暂停 (空格)' : '播放 (空格)',
                           widget.controller.playing
                               ? Icons.pause_rounded
                               : Icons.play_arrow_rounded,
-                          size: 18,
-                          color: StudioColors.textPrimary,
+                          widget.controller.playOrPause,
                         ),
-                        onPressed: () => widget.controller.playOrPause(),
-                      ),
-                      const SizedBox(width: 8),
-                      // 时间码：窄窗放不下时先省略它，而不是整行右溢
-                      Flexible(
-                        child: Text(
-                          '${_formatTimecode(currentSec)} / ${_formatTimecode(totalSec)}',
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: StudioColors.textPrimary,
+                        _icon(
+                          audio ? '前进 10 毫秒 (])' : '下一帧 (])',
+                          Icons.skip_next_rounded,
+                          () => step(1),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Tooltip(
+                              message: widget.onJumpToTime == null
+                                  ? ''
+                                  : '跳转到时间码 (⌘J)',
+                              child: Semantics(
+                                button: widget.onJumpToTime != null,
+                                label: widget.onJumpToTime == null
+                                    ? null
+                                    : '跳转到时间码 (⌘J)',
+                                child: InkWell(
+                                  key: const Key('studioTimecode'),
+                                  onTap: widget.onJumpToTime,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 5,
+                                    ),
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        inlineFeedback ? feedback : timeLabel,
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          color: StudioColors.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      // 入点与出点
-                      TextButton(
-                        key: const Key('timelineMarkIn'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        if (feedback != null && !inlineFeedback)
+                          SizedBox(
+                            width: (width * .28).clamp(90.0, 235.0),
+                            child: Align(
+                              alignment: Alignment.center,
+                              child: Tooltip(
+                                message: feedback,
+                                child: Text(
+                                  feedback,
+                                  key: const Key('studioMarkerFeedback'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: StudioColors.primaryBright,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (widget.onToggleSubtitles != null)
+                          _icon(
+                            widget.subtitlesHidden ? '在监看画面显示字幕' : '仅在监看画面隐藏字幕',
+                            widget.subtitlesHidden
+                                ? Icons.subtitles_off_outlined
+                                : Icons.subtitles_outlined,
+                            widget.onToggleSubtitles,
+                            active: widget.subtitlesHidden,
+                            key: const Key('studioToggleSubtitles'),
+                          ),
+                        if (frameLabel != null && width >= 620)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6, right: 14),
+                            child: Text(
+                              frameLabel,
+                              key: const Key('studioFrameNumber'),
+                              style: TextStyle(
+                                color: StudioColors.textSecondary,
+                                fontSize: 11,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (widget.onUndo != null || widget.onRedo != null) ...[
+                          if (width < 395)
+                            SizedBox.square(
+                              dimension: 30,
+                              child: PopupMenuButton<bool>(
+                                iconSize: 18,
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(Icons.history_rounded),
+                                tooltip: '时间修改记录',
+                                itemBuilder: (_) => [
+                                  PopupMenuItem(
+                                    value: false,
+                                    enabled: widget.onUndo != null,
+                                    child: const Text('撤销时间修改'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: true,
+                                    enabled: widget.onRedo != null,
+                                    child: const Text('重做时间修改'),
+                                  ),
+                                ],
+                                onSelected: (redo) =>
+                                    (redo ? widget.onRedo : widget.onUndo)
+                                        ?.call(),
+                              ),
+                            )
+                          else ...[
+                            _icon('撤销时间修改', Icons.undo_rounded, widget.onUndo),
+                            _icon('重做时间修改', Icons.redo_rounded, widget.onRedo),
+                            const SizedBox(width: 6),
+                          ],
+                        ],
+                        if (width >= 760 && fps != null)
+                          Text(
+                            '${fps.toStringAsFixed(2)} fps',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: StudioColors.textMuted,
+                            ),
+                          ),
+                        if (width >= 460)
+                          _icon(
+                            _snap ? '关闭吸附 (N) · 按住 ⌥ 临时关闭' : '开启吸附 (N)',
+                            Icons.align_horizontal_center_rounded,
+                            toggleSnap,
+                            active: _snap,
+                          ),
+                        if (width >= 510)
+                          _icon(
+                            '放大到选区 (Z)',
+                            Icons.fit_screen_rounded,
+                            ready ? fitSelection : null,
+                          ),
+                        _icon(
+                          '缩小时间轴 (-)',
+                          Icons.remove_rounded,
+                          _span >= _total ? null : () => _zoom(_span * 2),
                         ),
-                        onPressed: () {
-                          final double newIn = currentSec;
-                          widget.onInPointChanged?.call(newIn);
-                          setState(() => _internalInPoint = newIn);
-                        },
-                        child: Text(
-                          _effectiveInPoint == null
-                              ? '[ I 入点'
-                              : '[ I ${_effectiveInPoint!.toStringAsFixed(1)}s',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: _effectiveInPoint != null
-                                ? StudioColors.primary
-                                : StudioColors.textSecondary,
+                        Tooltip(
+                          message: '显示全片',
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(44, 28),
+                              padding: EdgeInsets.zero,
+                            ),
+                            onPressed: () => _zoom(_total),
+                            child: Text(
+                              _span >= _total
+                                  ? '全片'
+                                  : _span < 1
+                                  ? '${(_span * 1000).round()} ms'
+                                  : '${_span.toStringAsFixed(_span % 1 == 0 ? 0 : 1)} s',
+                              style: const TextStyle(fontSize: 11),
+                            ),
                           ),
                         ),
-                      ),
-                      TextButton(
-                        key: const Key('timelineMarkOut'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        _icon(
+                          '放大时间轴 (+)',
+                          Icons.add_rounded,
+                          _span <= _minimumSpan ? null : () => _zoom(_span / 2),
                         ),
-                        onPressed: () {
-                          final double newOut = currentSec;
-                          widget.onOutPointChanged?.call(newOut);
-                          setState(() => _internalOutPoint = newOut);
-                        },
-                        child: Text(
-                          _effectiveOutPoint == null
-                              ? 'O 出点 ]'
-                              : '${_effectiveOutPoint!.toStringAsFixed(1)}s ]',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: _effectiveOutPoint != null
-                                ? StudioColors.primary
-                                : StudioColors.textSecondary,
-                          ),
-                        ),
-                      ),
-                      if (_effectiveInPoint != null || _effectiveOutPoint != null)
-                        IconButton(
-                          tooltip: '清除选区',
-                          constraints: const BoxConstraints(maxWidth: 24, maxHeight: 24),
-                          // M3 的 48px 点击区会把布局撑到 48 宽；按 24 的本意收紧，
-                          // 抽屉常开的 700 宽窗口设了入出点后才放得下。
-                          style: IconButton.styleFrom(
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          icon: const Icon(Icons.clear_rounded, size: 14),
-                          onPressed: () {
-                            widget.onInPointChanged?.call(null);
-                            widget.onOutPointChanged?.call(null);
-                            setState(() {
-                              _internalInPoint = null;
-                              _internalOutPoint = null;
-                            });
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-                // 缩放按钮
-                IconButton(
-                  tooltip: '缩小时间轴 (-)',
-                  constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.remove_rounded, size: 16),
-                  onPressed: () => _zoom(1.4),
-                ),
-                IconButton(
-                  tooltip: '放大时间轴 (+)',
-                  constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: const Icon(Icons.add_rounded, size: 16),
-                  onPressed: () => _zoom(0.7),
-                ),
-                const SizedBox(width: 8),
-                if (widget.onClose != null)
-                  IconButton(
-                    tooltip: '收起时间轴',
-                    constraints: const BoxConstraints(maxWidth: 28, maxHeight: 28),
-                    style: IconButton.styleFrom(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        if (widget.onClose != null)
+                          _icon('收起时间轴', Icons.close_rounded, widget.onClose),
+                      ],
                     ),
-                    icon: const Icon(Icons.close_rounded, size: 16),
-                    onPressed: widget.onClose,
                   ),
+                ),
+                if (stripHeight > 0)
+                  SizedBox(
+                    height: stripHeight,
+                    child: FrameTimeline(
+                      duration: _time(_total),
+                      visibleStart: _time(_origin),
+                      visibleDuration: _time(_span),
+                      position: widget.controller.position,
+                      frames: widget.frames,
+                      framesDirectory: widget.framesDirectory,
+                      framesLoading: _media.loading,
+                      localVideo: widget.mediaPath,
+                      frameRate: widget.controller.frameRate,
+                      strip: _media.strip,
+                      stripCount: StudioMediaWindow.tileCount,
+                      snap: false,
+                      frameHeight: stripHeight,
+                      markIn: start == null ? null : _time(start),
+                      markOut: end == null ? null : _time(end),
+                      onSeek: (target) =>
+                          _seek(_snapTime(target.inMicroseconds / 1e6, scale)),
+                    ),
+                  ),
+                Expanded(
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.precise,
+                    onHover: (e) =>
+                        setState(() => _hoverX = e.localPosition.dx),
+                    onExit: (_) => setState(() => _hoverX = null),
+                    child: Listener(
+                      key: const Key('studioRuler'),
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: (e) => _down(e, scale, trackHeight),
+                      onPointerMove: (e) => _move(e, scale),
+                      onPointerUp: _finish,
+                      onPointerCancel: _finish,
+                      child: ClipRect(
+                        child: CustomPaint(
+                          key: _media.waveform != null
+                              ? const Key('studioWindowWaveform')
+                              : null,
+                          size: Size.infinite,
+                          painter: _StudioTimelinePainter(
+                            origin: _origin,
+                            subtitleOffset: _offset,
+                            currentSeconds: _current,
+                            frameRate: fps,
+                            totalSeconds: _total,
+                            pixelsPerSecond: scale,
+                            segments: widget.segments,
+                            waveform: _media.waveform ?? widget.waveform,
+                            windowWaveform: _media.waveform != null,
+                            clips: widget.clips,
+                            editingIndex: _editingIndex,
+                            draftStart: _draftStart,
+                            draftEnd: _draftEnd,
+                            inPoint: start,
+                            outPoint: end,
+                            hover: _hoverX == null || _pointer != null
+                                ? null
+                                : _snapTime(_origin + _hoverX! / scale, scale),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 40,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        _marker(true, compact),
+                        const SizedBox(width: 6),
+                        _marker(false, compact),
+                        _icon(
+                          '清除选区',
+                          Icons.close_rounded,
+                          start == null && end == null
+                              ? null
+                              : () {
+                                  _mark(true, null);
+                                  _mark(false, null);
+                                },
+                        ),
+                        Expanded(
+                          child: ready
+                              ? LayoutBuilder(
+                                  builder: (context, space) {
+                                    if (space.maxWidth < 68) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Align(
+                                      alignment: Alignment.centerRight,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          '${space.maxWidth >= 108 ? "时长  " : ""}${_formatTimecode(end - start)}'
+                                          '${frameCount != null && space.maxWidth >= 128 ? "  ·  $frameCount 帧" : ""}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: StudioColors.primary,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        if (widget.onPreviewSelection != null)
+                          _action(
+                            'studioPreviewSelection',
+                            widget.playingSelection ? '停止预览' : '预览选区',
+                            widget.playingSelection
+                                ? '停止预览 (Esc)'
+                                : '从入点播放至出点 (↩)',
+                            widget.playingSelection
+                                ? Icons.stop_circle_outlined
+                                : Icons.play_circle_outline,
+                            widget.onPreviewSelection,
+                            compactPreview,
+                          )
+                        else if (!ready &&
+                            widget.clips.isNotEmpty &&
+                            widget.onPlayClip != null)
+                          _action(
+                            'studioReplayLast',
+                            '回放上个片段',
+                            '回放上次保存的片段',
+                            Icons.replay_rounded,
+                            () => widget.onPlayClip!(widget.clips.last),
+                            width < 710,
+                          ),
+                        if (widget.onLoopSelection != null)
+                          _action(
+                            'studioLoopSelection',
+                            widget.loopSelection ? '停止循环' : '循环预览',
+                            widget.loopSelection ? '停止循环' : '循环播放选区',
+                            widget.loopSelection
+                                ? Icons.stop_rounded
+                                : Icons.repeat_rounded,
+                            widget.onLoopSelection,
+                            compactPreview,
+                          ),
+                        if (widget.onSaveClip != null)
+                          _action(
+                            'studioSaveClip',
+                            widget.savingClip ? '保存中…' : '保存片段',
+                            '保存片段标记并回放，不生成视频 (⌘B)',
+                            Icons.bookmark_add_outlined,
+                            ready && !widget.savingClip
+                                ? widget.onSaveClip
+                                : null,
+                            width < (canInsert ? 660 : 470),
+                            primary: !canInsert,
+                          ),
+                        if (canInsert)
+                          _action(
+                            'studioAddToEditor',
+                            '加入剪辑',
+                            ready ? '将当前选区加入多轨剪辑' : '将最近保存的片段加入多轨剪辑',
+                            Icons.playlist_add_rounded,
+                            widget.savingClip ? null : widget.onAddToEditor,
+                            width < 550,
+                            primary: true,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
-          ),
-          // 多轨画布
-          Expanded(
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                final double viewportWidth = constraints.maxWidth;
-                final double pixelsPerSecond = viewportWidth / _spanSeconds;
-                final double contentWidth = math.max(viewportWidth, totalSec * pixelsPerSecond);
-
-                return SingleChildScrollView(
-                  controller: _scrollController,
-                  scrollDirection: Axis.horizontal,
-                  child: Listener(
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown: (PointerDownEvent event) =>
-                        _handlePointerDown(event.localPosition, pixelsPerSecond, totalSec),
-                    onPointerMove: (PointerMoveEvent event) =>
-                        _handlePointerMove(event.localPosition, pixelsPerSecond, totalSec),
-                    onPointerUp: (PointerUpEvent event) => _handlePointerUp(),
-                    child: SizedBox(
-                      width: contentWidth,
-                      height: double.infinity,
-                      child: CustomPaint(
-                        painter: _StudioTimelinePainter(
-                          currentSeconds: currentSec,
-                          totalSeconds: totalSec,
-                          pixelsPerSecond: pixelsPerSecond,
-                          segments: widget.segments,
-                          waveform: widget.waveform,
-                          editingIndex: _editingIndex,
-                          draftStart: _draftStart,
-                          draftEnd: _draftEnd,
-                          inPoint: _effectiveInPoint,
-                          outPoint: _effectiveOutPoint,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -386,10 +1147,16 @@ class _StudioTimelineState extends State<StudioTimeline> {
 
 class _StudioTimelinePainter extends CustomPainter {
   const _StudioTimelinePainter({
+    required this.origin,
+    required this.subtitleOffset,
     required this.currentSeconds,
+    required this.frameRate,
     required this.totalSeconds,
     required this.pixelsPerSecond,
     required this.segments,
+    required this.clips,
+    required this.windowWaveform,
+    required this.hover,
     this.waveform,
     this.editingIndex,
     this.draftStart,
@@ -401,9 +1168,15 @@ class _StudioTimelinePainter extends CustomPainter {
   final double? inPoint;
   final double? outPoint;
 
+  final double origin;
+  final double subtitleOffset;
   final double currentSeconds;
+  final double? frameRate;
   final double totalSeconds;
   final double pixelsPerSecond;
+  final List<LibraryClip> clips;
+  final bool windowWaveform;
+  final double? hover;
   final List<Segment> segments;
   final WaveformData? waveform;
   final int? editingIndex;
@@ -411,26 +1184,69 @@ class _StudioTimelinePainter extends CustomPainter {
   final double? draftEnd;
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. 背景网格与刻度尺
+    final offset = origin * pixelsPerSecond;
+    canvas.translate(-offset, 0);
+    canvas.drawRect(
+      Rect.fromLTWH(offset, 0, size.width, size.height),
+      Paint()..color = StudioColors.background,
+    );
+    // 仅绘制视口内的刻度和字幕。
+
     final Paint rulerBg = Paint()..color = StudioColors.surfaceElevated;
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, 22), rulerBg);
+    canvas.drawRect(Rect.fromLTWH(offset, 0, size.width, 22), rulerBg);
 
     final Paint tickPaint = Paint()
       ..color = StudioColors.border
       ..strokeWidth = 1.0;
 
-    final double step = pixelsPerSecond >= 40.0 ? 1.0 : (pixelsPerSecond >= 10.0 ? 5.0 : 10.0);
-    for (double sec = 0.0; sec <= totalSeconds; sec += step) {
+    final step =
+        const [
+          .02,
+          .05,
+          .1,
+          .2,
+          .5,
+          1.0,
+          2.0,
+          5.0,
+          10.0,
+          15.0,
+          30.0,
+          60.0,
+          120.0,
+          300.0,
+          600.0,
+          1800.0,
+          3600.0,
+        ].firstWhere(
+          (v) => v * pixelsPerSecond >= (totalSeconds >= 3600 ? 90 : 64),
+          orElse: () => 3600.0,
+        );
+    final stop = math.min(totalSeconds, origin + size.width / pixelsPerSecond);
+    for (int i = (origin * 5 / step).floor(); i * step / 5 <= stop; i++) {
+      final sec = i * step / 5;
       final double x = sec * pixelsPerSecond;
-      canvas.drawLine(Offset(x, 14), Offset(x, 22), tickPaint);
-
-      // 绘制时间文字
+      canvas.drawLine(
+        Offset(x, i % 5 == 0 ? 14 : 18),
+        Offset(x, 22),
+        tickPaint,
+      );
+      if (i % 5 != 0) continue;
+      // 与监看时间码使用同一套时分秒，跨小时后不显示成 60:00。
+      final code = formatEditTimecode(
+        Duration(milliseconds: (sec * 1000).round()),
+      );
+      final digits = step < .1
+          ? 0
+          : step < 1
+          ? 2
+          : 4;
       final TextPainter tp = TextPainter(
         text: TextSpan(
-          text: _formatTick(sec),
+          text: code.substring(0, code.length - digits),
           style: TextStyle(
-            fontSize: 9,
-            color: StudioColors.textMuted,
+            fontSize: 11,
+            color: StudioColors.textSecondary,
             fontFamily: 'monospace',
           ),
         ),
@@ -439,41 +1255,84 @@ class _StudioTimelinePainter extends CustomPainter {
       tp.paint(canvas, Offset(x + 2, 2));
     }
 
-    // 2. 字幕轨背景与分块
-    final double trackTop = 26.0;
-    final double trackHeight = 46.0;
-    final Paint trackBg = Paint()..color = StudioColors.surface;
-    canvas.drawRect(Rect.fromLTWH(0, trackTop, size.width, trackHeight), trackBg);
-
-    // 绘制音频波形峰值采样条 (Waveform Peaks)
-    if (waveform != null && waveform!.peaks.isNotEmpty) {
-      final double waveMidY = trackTop + trackHeight / 2;
-      final double waveHalfH = (trackHeight - 6) / 2;
-      final Paint wavePaint = Paint()
-        ..color = StudioColors.primary.withValues(alpha: 0.22)
-        ..strokeWidth = 2.0
-        ..strokeCap = StrokeCap.round;
-
-      final double binWidth = (totalSeconds * pixelsPerSecond) / waveform!.peaks.length;
-      for (int i = 0; i < waveform!.peaks.length; i++) {
-        final double peak = waveform!.peaks[i];
-        if (peak <= 0.01) continue;
-        final double x = i * binWidth;
-        final double h = peak * waveHalfH;
-        canvas.drawLine(Offset(x, waveMidY - h), Offset(x, waveMidY + h), wavePaint);
+    final fps = frameRate;
+    if (fps != null && fps.isFinite && fps > 0 && pixelsPerSecond / fps >= 6) {
+      final framePaint = Paint()..color = StudioColors.textMuted;
+      for (int i = (origin * fps).ceil(); i / fps <= stop; i++) {
+        final x = i / fps * pixelsPerSecond;
+        canvas.drawLine(Offset(x, 22), Offset(x, 25), framePaint);
       }
     }
 
-    // 3. 字幕分段块状排布
+    // 2. 字幕和波形分轨，同一个 x 对应同一个媒体时间。
+    final double trackTop = 26.0;
+    final double trackHeight = _subtitleHeight(size.height);
+    final Paint trackBg = Paint()..color = StudioColors.surface;
+    canvas.drawRect(
+      Rect.fromLTWH(offset, trackTop, size.width, trackHeight),
+      trackBg,
+    );
+
+    if (segments.isEmpty && trackHeight >= 18) {
+      _label(
+        canvas,
+        'I / O 标记入出点    ·    ⇧ 拖动划定选区',
+        offset + 10,
+        trackTop + trackHeight / 2 - 7,
+        size.width - 20,
+        StudioColors.textMuted,
+      );
+    }
+    final waveTop = trackTop + trackHeight + 2;
+    final waveHeight = size.height - 26 - waveTop;
+    final peaks = waveform?.peaks;
+    if (peaks != null && peaks.isNotEmpty && waveHeight > 4) {
+      final mid = waveTop + waveHeight / 2;
+      final paint = Paint()
+        ..color = StudioColors.primaryBright.withValues(alpha: .82)
+        ..strokeWidth = 1.3;
+      final window = windowWaveform
+          ? size.width
+          : totalSeconds * pixelsPerSecond;
+      final base = windowWaveform ? offset : 0.0;
+      final bin = window / peaks.length;
+      final highest = peaks.fold<double>(0, math.max);
+      final gain = highest > .0001 ? (waveHeight - 3) / (2 * highest) : 0;
+      if (bin > 0) {
+        final first = ((offset - base) / bin).floor().clamp(0, peaks.length);
+        final last = ((offset + size.width - base) / bin).ceil().clamp(
+          first,
+          peaks.length,
+        );
+        for (int i = first; i < last; i++) {
+          final x = base + (i + .5) * bin;
+          final h = math.max(.6, peaks[i] * gain);
+          canvas.drawLine(Offset(x, mid - h), Offset(x, mid + h), paint);
+        }
+      }
+    }
+
+    // 3. 与画面和文稿一致，只高亮第一条覆盖播放头的字幕，结束时间不含在内。
+    final currentMicros = (currentSeconds * 1e6).round();
+    var found = false;
     for (int i = 0; i < segments.length; i++) {
       final Segment s = segments[i];
-      final double segStart = (editingIndex == i && draftStart != null) ? draftStart! : s.start;
-      final double segEnd = (editingIndex == i && draftEnd != null) ? draftEnd! : s.end;
+      final double segStart =
+          subtitleOffset +
+          ((editingIndex == i && draftStart != null) ? draftStart! : s.start);
+      final double segEnd =
+          subtitleOffset +
+          ((editingIndex == i && draftEnd != null) ? draftEnd! : s.end);
+      if (segEnd < origin || segStart > stop || trackHeight <= 8) continue;
       final double startX = segStart * pixelsPerSecond;
       final double endX = segEnd * pixelsPerSecond;
       final double blockWidth = math.max(4.0, endX - startX);
 
-      final bool isActive = currentSeconds >= segStart && currentSeconds <= segEnd;
+      final isActive =
+          !found &&
+          currentMicros >= (segStart * 1e6).round() &&
+          currentMicros < (segEnd * 1e6).round();
+      if (isActive) found = true;
 
       final RRect blockRect = RRect.fromRectAndRadius(
         Rect.fromLTWH(startX, trackTop + 4, blockWidth, trackHeight - 8),
@@ -484,8 +1343,8 @@ class _StudioTimelinePainter extends CustomPainter {
         ..color = isActive
             ? StudioColors.primary
             : (editingIndex == i
-                ? StudioColors.primarySubtle
-                : StudioColors.surfaceElevated);
+                  ? StudioColors.primarySubtle
+                  : StudioColors.surfaceElevated);
       canvas.drawRRect(blockRect, blockPaint);
 
       final Paint borderPaint = Paint()
@@ -499,34 +1358,126 @@ class _StudioTimelinePainter extends CustomPainter {
         final Paint handlePaint = Paint()
           ..color = StudioColors.primary
           ..strokeWidth = 2.5;
-        canvas.drawLine(Offset(startX, trackTop + 4), Offset(startX, trackTop + trackHeight - 4), handlePaint);
-        canvas.drawLine(Offset(endX, trackTop + 4), Offset(endX, trackTop + trackHeight - 4), handlePaint);
+        canvas.drawLine(
+          Offset(startX, trackTop + 4),
+          Offset(startX, trackTop + trackHeight - 4),
+          handlePaint,
+        );
+        canvas.drawLine(
+          Offset(endX, trackTop + 4),
+          Offset(endX, trackTop + trackHeight - 4),
+          handlePaint,
+        );
       }
 
-      if (blockWidth > 20) {
+      if (blockWidth > 20 && trackHeight >= 20) {
         final TextPainter tp = TextPainter(
           text: TextSpan(
             text: s.text,
             style: TextStyle(
               fontSize: 10,
-              color: isActive ? Colors.white : StudioColors.textPrimary,
+              color: isActive
+                  ? StudioColors.onPrimary
+                  : StudioColors.textPrimary,
               overflow: TextOverflow.ellipsis,
             ),
           ),
           textDirection: TextDirection.ltr,
           maxLines: 1,
         )..layout(maxWidth: blockWidth - 8);
-        tp.paint(canvas, Offset(startX + 4, trackTop + 10));
+        tp.paint(
+          canvas,
+          Offset(startX + 4, trackTop + (trackHeight - tp.height) / 2),
+        );
       }
     }
 
+    final lane = size.height - 23;
+    canvas.drawRect(
+      Rect.fromLTWH(offset, lane, size.width, 21),
+      Paint()..color = StudioColors.chromeFill,
+    );
+    if (clips.isEmpty &&
+        inPoint == null &&
+        outPoint == null &&
+        size.height >= 86) {
+      _label(canvas, '片段', offset + 10, lane + 3, 64, StudioColors.textMuted);
+    }
+    for (final (i, clip) in clips.indexed) {
+      final left = clip.start.inMicroseconds / 1e6 * pixelsPerSecond;
+      final right = clip.end.inMicroseconds / 1e6 * pixelsPerSecond;
+      if (right <= offset || left >= offset + size.width || right <= left) {
+        continue;
+      }
+      final x = math.max(left, offset);
+      final width = math.max(2.0, math.min(right, offset + size.width) - x);
+      final active =
+          currentSeconds >= clip.start.inMicroseconds / 1e6 &&
+          currentSeconds < clip.end.inMicroseconds / 1e6;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, lane, width, 21),
+          const Radius.circular(4),
+        ),
+        Paint()
+          ..color = StudioColors.primary.withValues(alpha: active ? .86 : .32),
+      );
+      if (width > 38) {
+        _label(
+          canvas,
+          clip.label ?? '片段 ${i + 1}',
+          x + 6,
+          lane + 3,
+          width - 12,
+          active ? StudioColors.onPrimary : StudioColors.textPrimary,
+        );
+      }
+    }
+    final (inX, outX) = _markerCenters(
+      inPoint,
+      outPoint,
+      origin,
+      pixelsPerSecond,
+      size.width,
+    );
+    for (final (left, center) in [(true, inX), (false, outX)]) {
+      if (center == null) continue;
+      final x = (left ? inPoint! : outPoint!) * pixelsPerSecond;
+      final boxX = offset + center - 9;
+      canvas.drawLine(
+        Offset(x, lane - 3),
+        Offset(offset + center, lane + 4),
+        Paint()
+          ..color = StudioColors.primary
+          ..strokeWidth = 1.5,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(boxX, lane, 18, 21),
+          const Radius.circular(4),
+        ),
+        Paint()..color = StudioColors.primary,
+      );
+      final label = TextPainter(
+        text: TextSpan(
+          text: left ? 'I' : 'O',
+          style: TextStyle(
+            color: StudioColors.onPrimary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      label.paint(canvas, Offset(boxX + 9 - label.width / 2, lane + 3));
+    }
     // 3. 红色穿梭指针 (Playhead Needle)
     final double needleX = currentSeconds * pixelsPerSecond;
     final Paint needlePaint = Paint()
       ..color = Colors.redAccent
       ..strokeWidth = 2.0;
 
-    canvas.drawLine(Offset(needleX, 0), Offset(needleX, size.height), needlePaint);
+    canvas.drawLine(Offset(needleX, 0), Offset(needleX, lane), needlePaint);
 
     // 指针头部菱形
     final Path diamond = Path()
@@ -549,31 +1500,101 @@ class _StudioTimelinePainter extends CustomPainter {
         ..color = StudioColors.primary
         ..strokeWidth = 2.0;
       if (inPoint != null) {
-        canvas.drawLine(Offset(selStart, 0), Offset(selStart, size.height), bracketPaint);
-        canvas.drawLine(Offset(selStart, 0), Offset(selStart + 6, 0), bracketPaint);
-        canvas.drawLine(Offset(selStart, size.height), Offset(selStart + 6, size.height), bracketPaint);
+        canvas.drawLine(
+          Offset(selStart, 0),
+          Offset(selStart, lane),
+          bracketPaint,
+        );
+        canvas.drawLine(
+          Offset(selStart, 0),
+          Offset(selStart + 6, 0),
+          bracketPaint,
+        );
+        canvas.drawLine(
+          Offset(selStart, lane),
+          Offset(selStart + 6, lane),
+          bracketPaint,
+        );
       }
       if (outPoint != null) {
-        canvas.drawLine(Offset(selEnd, 0), Offset(selEnd, size.height), bracketPaint);
+        canvas.drawLine(Offset(selEnd, 0), Offset(selEnd, lane), bracketPaint);
         canvas.drawLine(Offset(selEnd, 0), Offset(selEnd - 6, 0), bracketPaint);
-        canvas.drawLine(Offset(selEnd, size.height), Offset(selEnd - 6, size.height), bracketPaint);
+        canvas.drawLine(
+          Offset(selEnd, lane),
+          Offset(selEnd - 6, lane),
+          bracketPaint,
+        );
       }
+    }
+    if (hover != null && size.width >= 112) {
+      final x = hover! * pixelsPerSecond;
+      final time = Duration(microseconds: (hover! * 1e6).round());
+      final showFrame = fps != null && size.width >= 220;
+      final labelWidth = showFrame ? 174.0 : 96.0;
+      final left = (x + 6).clamp(offset, offset + size.width - labelWidth);
+      canvas.drawLine(
+        Offset(x, 0),
+        Offset(x, size.height),
+        Paint()..color = StudioColors.textSecondary,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(left, 0, labelWidth, 21),
+          const Radius.circular(4),
+        ),
+        Paint()..color = StudioColors.textPrimary,
+      );
+      _label(
+        canvas,
+        showFrame
+            ? '${formatEditTimecode(time)}  ·  帧 ${FrameStepper(frameRate: fps).frameIndex(time)}'
+            : formatEditTimecode(time),
+        left + 6,
+        3,
+        labelWidth - 10,
+        StudioColors.background,
+      );
     }
   }
 
-  String _formatTick(double sec) {
-    final int s = sec.round();
-    final int m = s ~/ 60;
-    return '${m.toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  void _label(
+    Canvas canvas,
+    String text,
+    double x,
+    double y,
+    double width,
+    Color color,
+  ) {
+    if (width <= 0) return;
+    final label = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: width);
+    label.paint(canvas, Offset(x, y));
   }
 
   @override
   bool shouldRepaint(covariant _StudioTimelinePainter oldDelegate) {
-    return oldDelegate.currentSeconds != currentSeconds ||
+    return oldDelegate.subtitleOffset != subtitleOffset ||
+        oldDelegate.origin != origin ||
+        oldDelegate.currentSeconds != currentSeconds ||
         oldDelegate.totalSeconds != totalSeconds ||
         oldDelegate.pixelsPerSecond != pixelsPerSecond ||
         oldDelegate.segments != segments ||
         oldDelegate.waveform != waveform ||
+        oldDelegate.windowWaveform != windowWaveform ||
+        oldDelegate.frameRate != frameRate ||
+        oldDelegate.hover != hover ||
+        oldDelegate.clips != clips ||
         oldDelegate.editingIndex != editingIndex ||
         oldDelegate.draftStart != draftStart ||
         oldDelegate.draftEnd != draftEnd ||

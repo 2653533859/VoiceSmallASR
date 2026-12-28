@@ -33,6 +33,7 @@ class StudioSubtitlePanel extends StatefulWidget {
   const StudioSubtitlePanel({
     super.key,
     required this.segments,
+    this.countLabel,
     required this.videoController,
     this.onSeek,
     this.onUpdateSegment,
@@ -46,6 +47,7 @@ class StudioSubtitlePanel extends StatefulWidget {
   });
 
   final List<Segment> segments;
+  final String? countLabel;
   final VideoPlaybackController videoController;
   final ValueChanged<Duration>? onSeek;
   final UpdateSegmentCallback? onUpdateSegment;
@@ -481,11 +483,18 @@ class _StudioSubtitlePanelState extends State<StudioSubtitlePanel> {
           ),
           const SizedBox(width: 6),
           // 统计
-          Text(
-            '共 $totalCount 句',
-            style: TextStyle(
-              fontSize: 11,
-              color: StudioColors.textSecondary,
+          Flexible(
+            child: Tooltip(
+              message: widget.countLabel ?? '$totalCount 句',
+              child: Text(
+                '共 ${widget.countLabel ?? '$totalCount 句'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: StudioColors.textSecondary,
+                ),
+              ),
             ),
           ),
         ],

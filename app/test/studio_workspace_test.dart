@@ -215,11 +215,16 @@ void main() {
     );
     expect(retry.onPressed, isNotNull);
     retry.onPressed!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(provider.targets, isEmpty);
+    expect(find.textContaining('第 1 句'), findsOneWidget);
+    await tester.tap(find.text('继续翻译'));
     await tester.pumpAndSettle();
-
     expect(provider.targets, <String>['ja']);
     expect(provider.closed, isTrue);
     expect(transcription.result?.segments.single.translation, 'ja:hello');
+    expect(transcription.result?.translationLanguage, 'ja');
   });
 
   testWidgets('编辑字幕期间会丢弃迟到的单句译文', (WidgetTester tester) async {
@@ -258,6 +263,10 @@ void main() {
         )
         .onPressed!();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(provider.targets, isEmpty);
+    await tester.tap(find.text('继续翻译'));
+    await tester.pump(const Duration(milliseconds: 350));
     expect(provider.targets, <String>['zh-CN']);
     tester
         .widget<IconButton>(

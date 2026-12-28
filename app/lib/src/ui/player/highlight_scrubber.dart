@@ -21,6 +21,7 @@ class HighlightScrubber extends StatelessWidget {
     this.clips = const <LibraryClip>[],
     this.onSeek,
     this.enabled = true,
+    this.cinema = false,
     this.padding = const EdgeInsets.symmetric(horizontal: 24),
   });
 
@@ -33,6 +34,7 @@ class HighlightScrubber extends StatelessWidget {
   final ValueChanged<Duration>? onSeek;
 
   final bool enabled;
+  final bool cinema;
 
   /// 轨道左右留白。Material 的 Slider 本身带 24 内边距，
   /// 这里保持一致，换掉 Slider 后视觉位置不会跳。
@@ -93,15 +95,21 @@ class HighlightScrubber extends StatelessWidget {
                     ),
                 ],
                 padding: padding,
-                trackColor: StudioColors.timelineTrack,
-                playedColor: enabled
+                trackColor: cinema
+                    ? Colors.white30
+                    : StudioColors.timelineTrack,
+                playedColor: cinema
+                    ? Colors.white
+                    : enabled
                     ? StudioColors.primary
                     : StudioColors.textMuted,
                 clipColor: StudioColors.warning,
-                thumbColor: enabled
+                thumbColor: cinema
+                    ? Colors.white
+                    : enabled
                     ? StudioColors.primary
                     : StudioColors.textMuted,
-                surfaceColor: StudioColors.surface,
+                surfaceColor: cinema ? Colors.black26 : StudioColors.surface,
               ),
               child: const SizedBox.expand(),
             ),

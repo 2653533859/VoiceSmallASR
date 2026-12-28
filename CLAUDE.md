@@ -4,18 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目概览
 
-**定位：面向影视与视频爱好者的本地媒体库 + AI 双语字幕播放器（Local Media Library & AI Player）**。
-核心融合本地影视库管理、智能双语字幕播放与剪辑、多语种（中/英/粤/日/韩）离线语音识别与第三方翻译。基于 sherpa-onnx 跑 SenseVoice-Small（int8 ONNX）+ silero-vad，纯 CPU，模型仅首次运行联网下载。
+VoiceSmallASR 是一款**具有本地 AI 字幕能力的 macOS 原生风格播放器**。
+用户可直接播放本地影片，按需下载识别模型。通过 sherpa-onnx 在本机 CPU 上运行 SenseVoice-Small（int8 ONNX）和 silero-vad，支持中、英、粤、日、韩语离线识别。第三方翻译是可选功能。
 
 仓库有两端，共用同一个模型与同一套业务语义：
 
 | 端 | 位置 | 角色与定位 | 状态 |
 | --- | --- | --- | --- |
 | Python 库 + CLI | `src/voice_small_asr/` | 算法底座、命令行工具与转写基准 | 已完成，119 项测试 |
-| Flutter 客户端（Windows/macOS/Android） | `app/` | **本地媒体库 + AI 播放器（影视墙 WallView + 影院/工作室播放器 + 多轨波形字幕时间轴）** | 562 项 `flutter test` 全部通过，macOS / Android / Windows 全端构建验证 |
+| Flutter 客户端（Windows/macOS/Android） | `app/` | 支持本地 AI 字幕的播放器，含影视库和剪辑工作室 | 562 项 `flutter test` 全部通过，macOS / Android / Windows 全端构建验证 |
 
 两端固定 sherpa-onnx **1.13.5**，因此识别结果应逐字一致 —— **Python 端是客户端的算法与转写对照基准**。
-客户端以影视库管理（`.vimpo` 格式与本地视频目录）、影院沉浸播放（双语字幕、智能片段）、工作室微调（波形时间轴、剪辑导出）为主界面交互，将转写与翻译作为底层原生服务静默赋能，告别传统单一的“文件转写工具”心智。
+播放器提供沉浸观影和字幕识别入口。用户可通过影视库管理影片（`.vimpo` 格式与本地视频目录），进入工作室调整波形时间轴和导出片段。具体场景见[后续开发计划](NEXT_DEVELOPMENT_PLAN.md)。
+
 ## 常用命令
 
 Python 端（仓库根目录，用 uv 管理）：

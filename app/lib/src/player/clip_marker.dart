@@ -19,6 +19,16 @@ String formatClipTimestamp(Duration value) {
   return '$mm:$ss.$tenths';
 }
 
+/// 精剪与片段列表显示到毫秒，避免一帧内的两个标记显示为相同时间。
+String formatEditTimecode(Duration value) {
+  final ms = value.isNegative ? 0 : value.inMilliseconds;
+  String two(int n) => n.toString().padLeft(2, '0');
+  final hours = ms ~/ 3600000;
+  final minutes = two(ms ~/ 60000 % 60);
+  final seconds = two(ms ~/ 1000 % 60);
+  return "${hours == 0 ? '' : '${two(hours)}:'}$minutes:$seconds.${(ms % 1000).toString().padLeft(3, '0')}";
+}
+
 /// 入出点标记状态。
 class ClipMarker extends ChangeNotifier {
   Duration? _markIn;

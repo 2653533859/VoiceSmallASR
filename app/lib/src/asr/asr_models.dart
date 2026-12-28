@@ -16,7 +16,7 @@ class AsrModelOption {
     required this.archiveName,
     required this.directoryName,
     required this.minArchiveBytes,
-    required this.sizeLabel,
+    required this.downloadMB,
     required this.note,
     this.whisperPrefix,
   });
@@ -39,7 +39,8 @@ class AsrModelOption {
   final int minArchiveBytes;
 
   /// 界面上显示的体积，例如「约 208 MB」。
-  final String sizeLabel;
+  final int downloadMB;
+  String get sizeLabel => '约 $downloadMB MB';
 
   /// 能力与代价说明。
   final String note;
@@ -47,6 +48,7 @@ class AsrModelOption {
   /// whisper 家族的文件前缀（`turbo` / `tiny` / `base` / `small`）。
   final String? whisperPrefix;
 
+  String get displayName => label.split('（').first;
   bool get isWhisper => family == AsrModelFamily.whisper;
 }
 
@@ -61,11 +63,10 @@ const List<AsrModelOption> kAsrModelOptions = <AsrModelOption>[
     family: AsrModelFamily.senseVoice,
     archiveName:
         'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2',
-    directoryName:
-        'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17',
+    directoryName: 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17',
     minArchiveBytes: 100 * 1024 * 1024,
-    sizeLabel: '约 155 MB',
-    note: '中/英/粤/日/韩，CPU 极快、内存小、带标点。粤语首选。',
+    downloadMB: 155,
+    note: '普通话、粤语、英语、日语和韩语。支持自动标点，CPU 和内存开销较低。',
   ),
   AsrModelOption(
     id: 'whisper-turbo',
@@ -74,8 +75,8 @@ const List<AsrModelOption> kAsrModelOptions = <AsrModelOption>[
     archiveName: 'sherpa-onnx-whisper-turbo.tar.bz2',
     directoryName: 'sherpa-onnx-whisper-turbo',
     minArchiveBytes: 400 * 1024 * 1024,
-    sizeLabel: '约 538 MB',
-    note: 'OpenAI 官方 Turbo 蒸馏版，多语种超高精度，耗时大幅缩减。不支持粤语。',
+    downloadMB: 538,
+    note: '适合多语种对白，模型加载时内存占用较高。粤语请选 SenseVoice。',
     whisperPrefix: 'turbo',
   ),
   AsrModelOption(
@@ -85,8 +86,8 @@ const List<AsrModelOption> kAsrModelOptions = <AsrModelOption>[
     archiveName: 'sherpa-onnx-whisper-small.tar.bz2',
     directoryName: 'sherpa-onnx-whisper-small',
     minArchiveBytes: 500 * 1024 * 1024,
-    sizeLabel: '约 639 MB',
-    note: '标准小模型，精度良好但纯 CPU 推理耗时较长。不支持粤语。',
+    downloadMB: 639,
+    note: '适合多语种长句，使用 CPU 识别时耗时较长。粤语请选 SenseVoice。',
     whisperPrefix: 'small',
   ),
   AsrModelOption(
@@ -96,8 +97,8 @@ const List<AsrModelOption> kAsrModelOptions = <AsrModelOption>[
     archiveName: 'sherpa-onnx-whisper-base.tar.bz2',
     directoryName: 'sherpa-onnx-whisper-base',
     minArchiveBytes: 180 * 1024 * 1024,
-    sizeLabel: '约 208 MB',
-    note: '轻量多语种模型，资源消耗适中。不支持粤语。',
+    downloadMB: 208,
+    note: '适合日常多语种对白，计算和内存开销适中。粤语请选 SenseVoice。',
     whisperPrefix: 'base',
   ),
   AsrModelOption(
@@ -107,8 +108,8 @@ const List<AsrModelOption> kAsrModelOptions = <AsrModelOption>[
     archiveName: 'sherpa-onnx-whisper-tiny.tar.bz2',
     directoryName: 'sherpa-onnx-whisper-tiny',
     minArchiveBytes: 100 * 1024 * 1024,
-    sizeLabel: '约 116 MB',
-    note: '超轻量模型，推理快但词错率较高。不支持粤语。',
+    downloadMB: 116,
+    note: '适合快速预览多语种内容，内存开销较低，复杂对白可能有更多错字。粤语请选 SenseVoice。',
     whisperPrefix: 'tiny',
   ),
 ];

@@ -173,15 +173,16 @@ void main() {
 
   testWidgets('录音时禁用语言下拉：切语言会把正在用的会话拆掉', (WidgetTester tester) async {
     await show(tester);
-    final Finder picker = find.byType(DropdownButton<String>);
-    expect(tester.widget<DropdownButton<String>>(picker).onChanged, isNotNull);
+    final Finder picker = find.byKey(const Key('languagePickerButton'));
+    bool enabled() => tester.widget<PopupMenuButton<String>>(picker).enabled;
+    expect(enabled(), isTrue);
 
     await tester.tap(find.text('开始录音'));
     await pumpUi(tester);
-    expect(tester.widget<DropdownButton<String>>(picker).onChanged, isNull);
+    expect(enabled(), isFalse);
 
     await stopRecording(tester);
-    expect(tester.widget<DropdownButton<String>>(picker).onChanged, isNotNull);
+    expect(enabled(), isTrue);
   });
 
   testWidgets('没有定稿结果时导出与清空都是禁用的', (WidgetTester tester) async {

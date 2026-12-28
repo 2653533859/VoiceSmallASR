@@ -163,7 +163,7 @@ void main() {
     expect(c.result?.segments.single.language, 'yue');
     expect(c.result?.duration, closeTo(2.0, 1e-9));
     expect(c.progress, 1);
-    expect(c.statusText, '识别完成：1 段');
+    expect(c.statusText, '识别完成：1 句');
     expect(c.elapsed, isNotNull);
     expect(c.performanceReport?.fileName, 'a.wav');
     expect(c.performanceReport?.sampleCount, 2 * kSampleRate);
@@ -411,7 +411,7 @@ void main() {
 
     expect(provider.calls, 1);
     expect(c.result?.segments.single.translation, '译文：hello');
-    expect(c.statusText, '翻译完成：1 段');
+    expect(c.statusText, '翻译完成：1 句');
     expect(c.progress, 1);
     expect(c.errorText, isNull);
     await c.shutdown();
@@ -444,8 +444,51 @@ void main() {
     provider.complete('two');
     await future;
     expect(c.result!.segments.last.translation, '译文：two');
-    expect(c.statusText, '翻译完成：2 段');
+    expect(c.statusText, '翻译完成：2 句');
     await c.shutdown();
+  });
+
+  test('整轨重译在所有批次成功后才替换，出错保留原译文与语言', () async {
+    const original = TranscriptionResult(
+      language: 'en',
+      translationLanguage: 'ja',
+      unalignedTranslationCount: 3,
+      segments: [
+        Segment(text: 'one', start: 0, end: 1, translation: '一つ'),
+        Segment(text: 'two', start: 1, end: 2, translation: '二つ'),
+      ],
+    );
+    final c = TranscribeController()..applyImportedResult(original);
+    addTearDown(c.shutdown);
+    final before = c.result;
+    final provider = _ControlledTranslationProvider();
+    final future = c.translateCurrentResult(
+      provider,
+      targetLanguage: 'zh-CN',
+      replaceExisting: true,
+      batchSize: 1,
+      maxConcurrentBatches: 1,
+      maxRetries: 0,
+    );
+    await Future<void>.delayed(Duration.zero);
+    provider.complete('one');
+    await Future<void>.delayed(Duration.zero);
+    expect(c.busy, isTrue);
+    expect(c.result, same(before));
+    provider.fail('two');
+    expect(await future, isNull);
+    expect(c.result, same(before));
+    expect(c.errorText, isNotEmpty);
+    final done = await c.translateCurrentResult(
+      _FakeTranslationProvider(),
+      targetLanguage: 'zh-CN',
+      replaceExisting: true,
+    );
+    expect(c.result, same(done));
+    expect(done!.translationLanguage, 'zh-CN');
+    expect(done.unalignedTranslationCount, isNull);
+    expect(done.segments.map((s) => s.translation), ['译文：one', '译文：two']);
+    expect(done.segments.last.start, 1);
   });
 
   test('翻译失败时保留原结果并回到空闲状态', () async {
@@ -866,6 +909,8 @@ class _FakeTranslationProvider implements TranslationProvider {
 class _ControlledTranslationProvider implements TranslationProvider {
   final Map<String, Completer<List<String>>> _pending =
       <String, Completer<List<String>>>{};
+
+  void fail(String text) => _pending[text]!.completeError(StateError('翻译失败'));
 
   void complete(String text) {
     _pending[text]!.complete(<String>['译文：$text']);

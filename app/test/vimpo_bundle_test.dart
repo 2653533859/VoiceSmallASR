@@ -7,7 +7,9 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
+import 'package:vsasr_app/src/project/vimpo_library_loader.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
+import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 
 void main() {
   late Directory tempDir;
@@ -83,6 +85,76 @@ void main() {
     expect(restored.result.segments[1].translation, '今天天气真好呢');
     expect(restored.result.segments[1].start, 3.0);
     expect(restored.result.segments[1].end, 6.0);
+  });
+
+  test('双语长句只计一次，重开工程和扫描片库使用同一对时间码', () async {
+    const longText =
+        'We walked along the shore for a very long time, past the quiet woods, '
+        'and could still hear the distant whistle at the end of the bay.';
+    const result = TranscriptionResult(
+      language: 'zh',
+      translationLanguage: 'en',
+      duration: 12,
+      segments: [
+        Segment(text: '第一班车', start: 0, end: 4, translation: 'First bus'),
+        Segment(text: '我们沿着岸边走了很久。', start: 4, end: 8, translation: longText),
+        Segment(text: '灯塔', start: 8, end: 12, translation: 'Lighthouse'),
+      ],
+    );
+    final dir = await exportVimpoBundle(
+      targetParentDir: tempDir,
+      bundleName: '双语',
+      project: VsasrProject(
+        mediaPath: '/tmp/pair.mp4',
+        config: AsrConfig(language: 'zh'),
+        result: result,
+      ),
+    );
+    final restored = (await loadVimpoBundle(dir)).result;
+    expect(restored.translationLanguage, 'en');
+    expect(restored.segments[1].translation, longText);
+    expect(restored.subtitleCount, '3 句');
+    final record = (await scanVimpoLibrary(tempDir.path)).single;
+    expect(record.lineCount, 3);
+    expect(record.unalignedTranslationCount, isNull);
+    expect(record.targetLanguage, 'en');
+    final target = File(p.join(dir.path, 'video.en.srt'));
+    // 长度相同也可能错位。末条不匹配不能把后面的译文顺次塞给上一句。
+    await target.writeAsString(
+      renderSubtitleTrack(const [
+        Segment(text: 'First bus', start: 0, end: 4),
+        Segment(text: 'Lighthouse', start: 8, end: 12),
+        Segment(text: 'A different cue', start: 12, end: 16),
+      ]),
+    );
+    final shifted = (await loadVimpoBundle(dir)).result;
+    expect(shifted.subtitleCount, '中文 3 句 · 英语 3 句');
+    expect(shifted.segments.map((s) => s.translation), [
+      'First bus',
+      null,
+      'Lighthouse',
+    ]);
+    final json = TranscriptionResult.fromJson(shifted.toJson());
+    expect(json.subtitleCount, shifted.subtitleCount);
+    expect(
+      (await scanVimpoLibrary(tempDir.path)).single.unalignedTranslationCount,
+      3,
+    );
+    await target.writeAsString(
+      renderSubtitleTrack(const [Segment(text: 'Only one', start: 4, end: 8)]),
+    );
+    final partial = (await loadVimpoBundle(dir)).result;
+    expect(partial.subtitleCount, '中文 3 句 · 英语 1 句');
+    expect(
+      (await scanVimpoLibrary(tempDir.path)).single.unalignedTranslationCount,
+      1,
+    );
+    expect(subtitleCountLabel(3, unaligned: 1), '原文 3 句 · 译文 1 句');
+    expect(subtitleLanguageName('und'), '未知语种');
+    expect(restored.languageAfterPartialTranslation('ja', replacingIndex: 1), 'mul');
+    expect(partial.languageAfterPartialTranslation('ja', replacingIndex: 1), 'ja');
+    final unknown = restored.copyWith(translationLanguage: '');
+    expect(unknown.languageAfterPartialTranslation('en', replacingIndex: 1), isEmpty);
   });
 
   test('如果存在真实 Vimpo 归档，可以无缝解析 item.json 与多语字幕', () async {

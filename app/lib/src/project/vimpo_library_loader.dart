@@ -5,11 +5,67 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/video/media_source.dart';
+
+// 缓存已验证的字幕概要。只读字幕文件，不在扫描时打开影片。
+final _countCache = <Object, SubtitleAvailability>{};
+
+Future<SubtitleAvailability> _librarySubtitles(
+  Directory directory,
+  VimpoItemMetadata item,
+) async {
+  final original = item.originalTrack;
+  final translated = item.translatedTrack;
+  // 库中没有字幕轨时，仍需等待本机缓存和内嵌轨检查。
+  if (original == null && translated == null) {
+    return SubtitleAvailability.unknown;
+  }
+  const invalid = SubtitleAvailability(SubtitleSource.libraryMissing);
+  if (original == null || p.basename(original.fileName) != original.fileName) {
+    return invalid;
+  }
+  Future<Object?> fingerprint(VimpoSubtitleMetadata? track) async {
+    if (track == null || p.basename(track.fileName) != track.fileName) {
+      return null;
+    }
+    final file = File(p.join(directory.path, track.fileName));
+    final stat = await file.stat();
+    return (
+      file.path,
+      stat.size,
+      stat.modified,
+      stat.changed,
+      track.languageCode,
+    );
+  }
+
+  try {
+    final key = (await fingerprint(original), await fingerprint(translated));
+    final cached = _countCache[key];
+    if (cached != null) return cached;
+    final result = await readVimpoSubtitles(directory, item);
+    final info = SubtitleAvailability.fromResult(
+      SubtitleSource.library,
+      result,
+    );
+    if (_countCache.length >= 512) _countCache.remove(_countCache.keys.first);
+    return _countCache[key] = info.available ? info : invalid;
+  } on FileSystemException {
+    return invalid;
+  } on FormatException {
+    return invalid;
+  }
+}
 
 /// 扫描指定的 Vimpo 资料库目录（例如 /Volumes/EAGET/VV/影视库.vimpo），
 /// 解析其中的全部影片条目（item.json 与 cover.jpg）。
-Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
+Future<List<MediaItemRecord>> scanVimpoLibrary(
+  String libraryPath, {
+  Set<String> previouslyMissing = const {},
+}) async {
   final Directory dir = Directory(libraryPath);
   if (!await dir.exists()) return const <MediaItemRecord>[];
 
@@ -29,29 +85,26 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
         final String title = data['title'] as String? ?? p.basename(entity.path);
         final double duration = (data['duration'] as num?)?.toDouble() ?? 0.0;
         final String linkedVideo = data['linkedVideo'] as String? ?? '';
+        final signature = data['mediaSignature'];
+        // 只对曾失效又出现的原路径复核采样，正常浏览不用读取整库的视频。
+        final available =
+            linkedVideo.trim().isNotEmpty &&
+            (isNetworkMediaSource(linkedVideo) ||
+                await File(linkedVideo).exists() &&
+                    (!previouslyMissing.contains(linkedVideo) ||
+                        signature is! String ||
+                        await LibraryItem.sampleMedia(linkedVideo) ==
+                            signature));
         final String? coverName = data['cover'] as String?;
         final DateTime createdAt =
             DateTime.tryParse((data['createdAt'] as String? ?? '').trim()) ??
             await itemJson.lastModified();
         final File coverFile = File(p.join(entity.path, coverName ?? 'cover.jpg'));
 
-        final List<dynamic> subs = data['subtitles'] as List<dynamic>? ?? <dynamic>[];
-        final bool hasTranslation = subs.any((s) => s is Map && s['isOriginal'] == false);
-        // 影视墙卡片的语言标牌取自字幕轨：原文轨的语言是原声，译文轨的语言是目标语言。
-        String spokenLanguage = 'auto';
-        String? targetLanguage;
-        for (final Object? s in subs) {
-          if (s is! Map) continue;
-          final String code = (s['languageCode'] as String?)?.trim() ?? '';
-          if (code.isEmpty) continue;
-          if (s['isOriginal'] == true) {
-            if (spokenLanguage == 'auto') spokenLanguage = code;
-          } else {
-            targetLanguage ??= code;
-          }
-        }
+        final metadata = VimpoItemMetadata.fromJson(data);
+        final captions = await _librarySubtitles(entity, metadata);
 
-        String resolution = 'HD';
+        String resolution = '';
         if (title.contains('1080p') || title.contains('FHD')) {
           resolution = '1080p';
         } else if (title.contains('720p')) {
@@ -60,23 +113,30 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(String libraryPath) async {
           resolution = '4K';
         }
 
-        items.add(MediaItemRecord(
-          id: data['id'] as String? ?? entity.path,
-          title: title,
-          mediaPath: linkedVideo.isNotEmpty ? linkedVideo : entity.path,
-          itemDirectory: entity.path,
-          coverPath: await coverFile.exists() ? coverFile.path : null,
-          duration: Duration(seconds: duration.round()),
-          resolution: resolution,
-          spokenLanguage: spokenLanguage,
-          targetLanguage: targetLanguage,
-          subtitleState: hasTranslation
-              ? SubtitleState.bilingual
-              : (subs.isNotEmpty ? SubtitleState.recognizedOnly : SubtitleState.none),
-          lineCount: subs.fold<int>(0, (sum, s) => sum + ((s is Map ? s['lineCount'] as int? : 0) ?? 0)),
-          taskPhase: MediaTaskPhase.completed,
-          createdAt: createdAt,
-        ));
+        items.add(
+          MediaItemRecord(
+            id: data['id'] as String? ?? entity.path,
+            title: title,
+            mediaPath: linkedVideo.isNotEmpty ? linkedVideo : entity.path,
+            itemDirectory: entity.path,
+            coverPath: await coverFile.exists() ? coverFile.path : null,
+            duration: Duration(
+              microseconds: (duration * Duration.microsecondsPerSecond).round(),
+            ),
+            resolution: resolution,
+            mediaSignature: signature is String ? signature : null,
+            spokenLanguage: captions.language,
+            targetLanguage: captions.target,
+            availability: captions,
+            subtitleState: captions.state,
+            lineCount: captions.lines,
+            unalignedTranslationCount: captions.unaligned,
+            taskPhase: available
+                ? MediaTaskPhase.completed
+                : MediaTaskPhase.missing,
+            createdAt: createdAt,
+          ),
+        );
       } catch (_) {
         // 忽略单个损坏条目
       }

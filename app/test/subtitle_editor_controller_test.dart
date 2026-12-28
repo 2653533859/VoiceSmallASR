@@ -4,6 +4,33 @@ import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 
 void main() {
+  test('整片替换清除旧译轨元数据，一次撤销完整恢复人工修订和语言', () {
+    const previous = TranscriptionResult(
+      duration: 5, language: 'en', translationLanguage: 'ja',
+      unalignedTranslationCount: 2,
+      segments: [Segment(text: 'corrected', start: .3, end: 2, translation: '修正')],
+    );
+    final editor = SubtitleEditorController(initial: previous);
+    addTearDown(editor.dispose);
+    editor.replaceTranscript(const TranscriptionResult(
+      duration: 4, language: 'zh',
+      segments: [Segment(text: '新原文', start: .5, end: 3)],
+    ));
+    expect(editor.result.language, 'zh');
+    expect(editor.result.translationLanguage, isEmpty);
+    expect(editor.result.unalignedTranslationCount, isNull);
+    expect(editor.result.segments.single.translation, isNull);
+    editor.undo();
+    expect(editor.result.text, 'corrected');
+    expect(editor.result.language, 'en');
+    expect(editor.result.translationLanguage, 'ja');
+    expect(editor.result.unalignedTranslationCount, 2);
+    expect(editor.result.segments.single.translation, '修正');
+    expect(editor.result.segments.single.start, .3);
+    editor.redo();
+    expect(editor.result.text, '新原文');
+  });
+
   TranscriptionResult sample() => const TranscriptionResult(
     duration: 4.0,
     language: 'en',

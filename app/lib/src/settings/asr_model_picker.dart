@@ -7,9 +7,34 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
+import 'package:vsasr_app/src/video/video_cache_manager_dialog.dart';
+
+/// 设置中心和播放器第一次准备模型时使用同一组语言。
+class AsrLanguagePicker extends StatelessWidget {
+  const AsrLanguagePicker({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String value;
+  final ValueChanged<String?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => AppleDropdown<String>(
+    value: value,
+    items: [
+      for (final code in kLanguages)
+        DropdownMenuItem(value: code, child: Text(kLanguageLabels[code]!)),
+    ],
+    onChanged: onChanged,
+  );
+}
 
 /// 可选识别模型列表。
 class AsrModelPicker extends StatefulWidget {
@@ -72,10 +97,15 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
   }
 
   Future<void> _select(AsrModelOption option) async {
-    if (!widget.enabled) return;
+    if (!widget.enabled || widget.controller.busy || _pendingId != null) return;
     if (option.id == widget.controller.currentModel.id) return;
-    await widget.controller.selectModel(option);
-    if (!mounted) return;
+    setState(() => _pendingId = option.id);
+    try {
+      await widget.controller.selectModel(option);
+    } finally {
+      if (mounted) setState(() => _pendingId = null);
+    }
+    if (!mounted || widget.controller.currentModel.id != option.id) return;
     widget.onChanged?.call();
     // 选中的模型没下过就顺势问一句要不要下；Vimpo 也是选完即下。
     if (!_ready.contains(option.id)) await _askDownload(option);
@@ -83,12 +113,15 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
 
   /// 下载确认。返回是否继续。
   Future<bool> _askDownload(AsrModelOption option) async {
+    final scan = widget.controller.inspectionFor(option);
+    final repair = scan?.repair ?? false;
     final bool? go = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('下载识别模型？'),
-        content: Text(
-          '${option.label}（${option.sizeLabel}）尚未下载。'
+        title: Text(repair ? '修复识别模型？' : '下载识别模型？'),
+        content: Text(repair
+          ? '${option.label} · ${scan!.detail}。需下载${scan.downloadLabel}，保留完整文件。'
+          : '${option.label}（${option.sizeLabel}）尚未下载。'
           '现在下载后即可用于识别，也可以稍后手动下载。\n\n${option.note}',
         ),
         actions: <Widget>[
@@ -98,7 +131,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('下载'),
+            child: Text(repair ? '修复' : '下载'),
           ),
         ],
       ),
@@ -109,6 +142,12 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
   }
 
   Future<void> _download(AsrModelOption option) async {
+    if (!mounted ||
+        !widget.enabled ||
+        widget.controller.busy ||
+        _pendingId != null) {
+      return;
+    }
     setState(() => _pendingId = option.id);
     await widget.controller.downloadModel(option: option);
     if (!mounted) return;
@@ -123,7 +162,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('删除这个模型？'),
-        content: Text('将删除 ${option.label}（${option.sizeLabel}）的本地文件。'),
+        content: Text('将删除 ${option.label} 的本地模型文件。已识别的字幕和缓存会保留。'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -137,7 +176,12 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
       ),
     );
     if (go != true) return;
-    if (!mounted) return;
+    if (!mounted ||
+        !widget.enabled ||
+        widget.controller.busy ||
+        _pendingId != null) {
+      return;
+    }
     setState(() => _pendingId = option.id);
     await widget.controller.deleteModel(option: option);
     if (!mounted) return;
@@ -151,7 +195,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final String currentId = widget.controller.currentModel.id;
-    final bool enabled = widget.enabled;
+    final bool enabled = widget.enabled && !widget.controller.busy;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -178,6 +222,10 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
                     ready: _ready.contains(option.id),
                     loading: _loading,
                     pending: _pendingId == option.id,
+                    progress: widget.controller.progress,
+                    size: _size(option),
+                    repair: widget.controller.inspectionFor(option)?.repair ?? false,
+                    status: _status(option, currentId),
                     enabled: enabled && _pendingId == null,
                     onSelect: () => _select(option),
                     onDownload: () => _download(option),
@@ -200,6 +248,25 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
         ],
       ],
     );
+  }
+
+  String _size(AsrModelOption option) {
+    final scan = widget.controller.inspectionFor(option);
+    return [
+      if (scan != null && scan.bytes > 0)
+        '占用 ${formatVideoCacheBytes(scan.bytes)}',
+      if (!_ready.contains(option.id))
+        '需下载${scan?.downloadLabel ?? option.sizeLabel}',
+    ].join(' · ');
+  }
+
+  String _status(AsrModelOption option, String currentId) {
+    final scan = widget.controller.inspectionFor(option);
+    if (!_ready.contains(option.id)) {
+      return scan?.repair == true ? scan!.detail : '未安装';
+    }
+    if (option.id != currentId) return '已就绪';
+    return widget.controller.modelStatus == '使用中' ? '使用中' : '已就绪 · 已选中';
   }
 
   /// 按 id 找模型；找不到返回 null（[asrModelById] 会回落到默认，这里要区分）。
@@ -227,6 +294,10 @@ class _AsrModelTile extends StatelessWidget {
     required this.ready,
     required this.loading,
     required this.pending,
+    required this.progress,
+    required this.size,
+    required this.repair,
+    required this.status,
     required this.enabled,
     required this.onSelect,
     required this.onDownload,
@@ -241,6 +312,10 @@ class _AsrModelTile extends StatelessWidget {
   final bool ready;
   final bool loading;
   final bool pending;
+  final double? progress;
+  final String size;
+  final bool repair;
+  final String status;
   final bool enabled;
   final VoidCallback onSelect;
   final VoidCallback onDownload;
@@ -250,13 +325,17 @@ class _AsrModelTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       key: Key('asrModelTile-${option.id}'),
+      selected: groupId == option.id,
       contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       enabled: enabled,
-      leading: Radio<String>(
-        key: Key('asrModelRadio-${option.id}'),
-        value: option.id,
-        activeColor: StudioColors.primary,
-        enabled: enabled && !pending,
+      leading: Semantics(
+        label: option.label,
+        child: Radio<String>(
+          key: Key('asrModelRadio-${option.id}'),
+          value: option.id,
+          activeColor: StudioColors.primary,
+          enabled: enabled && !pending,
+        ),
       ),
       title: Text(
         option.label,
@@ -271,7 +350,7 @@ class _AsrModelTile extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            '${option.sizeLabel} · ${_stateText()}',
+            size.isEmpty ? _stateText() : '$size · ${_stateText()}',
             key: Key('asrModelState-${option.id}'),
             style: TextStyle(
               fontSize: 10.5,
@@ -281,7 +360,11 @@ class _AsrModelTile extends StatelessWidget {
           ),
           if (pending) ...<Widget>[
             const SizedBox(height: 6),
-            LinearProgressIndicator(minHeight: 2, color: StudioColors.primary),
+            LinearProgressIndicator(
+              value: progress?.clamp(0, 1),
+              minHeight: 2,
+              color: StudioColors.primary,
+            ),
           ],
         ],
       ),
@@ -300,7 +383,7 @@ class _AsrModelTile extends StatelessWidget {
           : TextButton(
               key: Key('asrModelDownload-${option.id}'),
               onPressed: enabled ? onDownload : null,
-              child: Text('下载', style: TextStyle(color: StudioColors.primary)),
+              child: Text(repair ? '修复' : '下载', style: TextStyle(color: StudioColors.primary)),
             ),
       onTap: enabled ? onSelect : null,
     );
@@ -309,6 +392,6 @@ class _AsrModelTile extends StatelessWidget {
   String _stateText() {
     if (loading) return '检查中…';
     if (pending) return '处理中…';
-    return ready ? (groupId == option.id ? '已下载 · 使用中' : '已下载') : '未下载';
+    return status;
   }
 }

@@ -529,6 +529,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
             ? null
             : _playlistResults[path];
         String subtitleSource = result == null ? '字幕' : '当前会话';
+        bool generated = false;
         // 保留当前会话中的编辑；首次处理优先读取媒体旁字幕，再查缓存。
         if (result == null) {
           var sidecarLabel = '配套字幕';
@@ -697,6 +698,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
             result = _mergeTranslations(result, _playlistResults[path]);
             _partialPlaylistResults.remove(path);
             storePlaylistResult(path, result);
+            generated = true;
             subtitleSource = '自动识别';
           } on Object catch (error) {
             if (_disposed || generation != _playlistGeneration) return;
@@ -751,6 +753,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
             ),
           );
         }
+        var cached = false;
         if (_subtitleCacheEnabled && result.segments.isNotEmpty) {
           try {
             _cacheWritePaths.add(path);
@@ -759,6 +762,7 @@ class VideoPlaylistCoordinator extends ChangeNotifier
               result,
               configurationScope: cacheScope,
             );
+            cached = true;
             _cacheDirectory = p.dirname(saved);
             _partialPlaylistResults.remove(path);
             _setPlaylistReadyStatus(path, '$subtitleSource · 已缓存');
@@ -776,7 +780,11 @@ class VideoPlaylistCoordinator extends ChangeNotifier
           _setPlaylistReadyStatus(path, '$subtitleSource · 已就绪');
         }
         if (path == controller.filePath && !transcription.busy) {
-          transcription.applyImportedResult(result, mediaPath: path);
+          transcription.applyImportedResult(
+            result,
+            mediaPath: path,
+            markProjectChange: generated && !cached && !result.isEmpty,
+          );
         }
         _processingPath = null;
         _notifyListeners();
@@ -908,16 +916,17 @@ class VideoPlaylistCoordinator extends ChangeNotifier
   }
 
   String videoSubtitleCacheScope(TranslationApiSettings translationSettings) {
+    if (!_translationEnabled) {
+      return localSubtitleCacheScope(transcription.config);
+    }
     final Map<String, Object?> scope = <String, Object?>{
       'asr': transcription.config.toJson(),
-      'translation': _translationEnabled
-          ? <String, String>{
-              'endpoint': translationSettings.endpoint.trim(),
-              'model': translationSettings.model.trim(),
-              'target_language': translationSettings.targetLanguage.trim(),
-              'glossary': translationSettings.glossary,
-            }
-          : null,
+      'translation': <String, String>{
+        'endpoint': translationSettings.endpoint.trim(),
+        'model': translationSettings.model.trim(),
+        'target_language': translationSettings.targetLanguage.trim(),
+        'glossary': translationSettings.glossary,
+      },
     };
     return sha256.convert(utf8.encode(jsonEncode(scope))).toString();
   }

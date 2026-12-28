@@ -156,6 +156,8 @@ class TranscriptionResult {
     this.segments = const <Segment>[],
     this.duration = 0.0,
     this.language = 'auto',
+    this.translationLanguage = '',
+    this.unalignedTranslationCount,
   });
 
   factory TranscriptionResult.fromJson(Object? value) {
@@ -168,6 +170,18 @@ class TranscriptionResult {
       segments: segments,
       duration: _jsonDouble(map['duration'], 'result.duration'),
       language: _jsonString(map['language'], 'result.language'),
+      translationLanguage: map['translation_language'] == null
+          ? ''
+          : _jsonString(
+              map['translation_language'],
+              'result.translation_language',
+            ),
+      unalignedTranslationCount: map['unaligned_translation_count'] == null
+          ? null
+          : _jsonInt(
+              map['unaligned_translation_count'],
+              'result.unaligned_translation_count',
+            ),
     );
   }
 
@@ -178,6 +192,12 @@ class TranscriptionResult {
 
   /// 调用方请求的语言。
   final String language;
+
+  /// 来自实际译轨或已完成的翻译。旧稿和未标注的外挂保持未知。
+  final String translationLanguage;
+
+  /// 仅双轨时间码不完全对应时记录译轨原始句数，主时间轴仍沿用原文。
+  final int? unalignedTranslationCount;
 
   /// 拼接所有定稿段的文本。
   String get text => segments
@@ -190,20 +210,45 @@ class TranscriptionResult {
 
   int get length => segments.length;
 
+  /// 补译部分句子时，保留的旧译文不能被标记为这次选择的目标语言。
+  String languageAfterPartialTranslation(String target, {int? replacingIndex}) {
+    final previous = translationLanguage.trim();
+    final keep = segments.indexed.any(
+      (entry) =>
+          entry.$1 != replacingIndex &&
+          (entry.$2.translation?.trim().isNotEmpty ?? false),
+    );
+    if (!keep || previous.toLowerCase() == target.toLowerCase()) return target;
+    return switch (previous.toLowerCase()) {
+      '' || 'auto' || 'unknown' || 'und' => '',
+      _ => 'mul',
+    };
+  }
+
   TranscriptionResult copyWith({
     List<Segment>? segments,
     double? duration,
     String? language,
+    String? translationLanguage,
+    bool resetAlignment = false,
   }) {
     return TranscriptionResult(
       segments: segments ?? this.segments,
       duration: duration ?? this.duration,
       language: language ?? this.language,
+      translationLanguage: translationLanguage ?? this.translationLanguage,
+      unalignedTranslationCount: resetAlignment
+          ? null
+          : unalignedTranslationCount,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'language': language,
+    if (translationLanguage.isNotEmpty)
+      'translation_language': translationLanguage,
+    if (unalignedTranslationCount != null)
+      'unaligned_translation_count': unalignedTranslationCount,
     'duration': _round3(duration),
     'text': text,
     'segments': segments.map((Segment s) => s.toJson()).toList(),

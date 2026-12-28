@@ -3,7 +3,7 @@
 /// 字段与 Vimpo 1.x 的 `.vimpo` 资料库保持兼容：写入时同时包含它认识的
 /// `library.json`（`createdAt` / `format` / `id`）与 `item.json` 公开字段，
 /// 因此本应用建立的资料库仍可被 Vimpo 读取，反过来也能直接打开 Vimpo 资料库。
-/// `linkedVideoBookmark` 是 macOS 安全作用域书签，本应用不解析，只在回写时原样保留。
+/// `linkedVideoBookmark` 是 macOS 安全作用域书签，本应用不解析；除显式重新定位外原样保留。
 library;
 
 import 'dart:convert';
@@ -177,20 +177,22 @@ class LibraryClip {
     }
     return LibraryClip(
       start: Duration(
-        milliseconds: ((value['start'] is num ? value['start']! as num : 0) * 1000)
-            .round(),
+        microseconds:
+            ((value['start'] is num ? value['start']! as num : 0) * 1000000)
+                .round(),
       ),
       end: Duration(
-        milliseconds: ((value['end'] is num ? value['end']! as num : 0) * 1000)
-            .round(),
+        microseconds:
+            ((value['end'] is num ? value['end']! as num : 0) * 1000000)
+                .round(),
       ),
       label: value['label'] is String ? value['label'] as String : null,
     );
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
-    'start': start.inMilliseconds / 1000,
-    'end': end.inMilliseconds / 1000,
+    'start': start.inMicroseconds / 1000000,
+    'end': end.inMicroseconds / 1000000,
     if (label != null) 'label': label,
   };
 }
@@ -207,6 +209,7 @@ class LibraryItem {
     this.createdAt,
     this.linkedVideo,
     this.linkedVideoBookmark,
+    this.mediaSignature,
     this.remoteSource,
     this.playbackPosition = Duration.zero,
     this.subtitles = const <LibrarySubtitleTrack>[],
@@ -225,6 +228,32 @@ class LibraryItem {
 
   /// macOS 安全作用域书签（base64）。本应用不解析，回写时原样保留。
   final String? linkedVideoBookmark;
+
+  /// 可选的本机文件采样，用于找回原片。旧版和外部资料库没有此字段。
+  final String? mediaSignature;
+
+  /// 入库、直接打开和找回文件时抽样，普通浏览无需逐个读取媒体。
+  static Future<String?> sampleMedia(String path) async {
+    try {
+      final file = await File(path).open();
+      try {
+        final size = await file.length();
+        if (size <= 0) return null;
+        const block = 4096;
+        final bytes = <int>[];
+        final last = (size - block).clamp(0, size);
+        for (final offset in {0, last ~/ 2, last}) {
+          await file.setPosition(offset);
+          bytes.addAll(await file.read(block));
+        }
+        return 'v1-$size-${sha256.convert(bytes)}';
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      return null;
+    }
+  }
 
   /// 这条媒体的网页来源。只存了声音的条目靠它联网补画面。
   ///
@@ -286,6 +315,9 @@ class LibraryItem {
       linkedVideo: value['linkedVideo'] is String
           ? value['linkedVideo'] as String
           : null,
+      mediaSignature: value['mediaSignature'] is String
+          ? value['mediaSignature'] as String
+          : null,
       linkedVideoBookmark: value['linkedVideoBookmark'] is String
           ? value['linkedVideoBookmark'] as String
           : null,
@@ -318,8 +350,8 @@ class LibraryItem {
     'duration': duration.inMilliseconds / 1000,
     if (createdAt != null) 'createdAt': createdAt!.toUtc().toIso8601String(),
     if (linkedVideo != null) 'linkedVideo': linkedVideo,
-    if (linkedVideoBookmark != null)
-      'linkedVideoBookmark': linkedVideoBookmark,
+    if (mediaSignature != null) 'mediaSignature': mediaSignature,
+    if (linkedVideoBookmark != null) 'linkedVideoBookmark': linkedVideoBookmark,
     if (remoteSource != null) 'remoteSource': remoteSource!.toJson(),
     'playbackPosition': playbackPosition.inMilliseconds / 1000,
     'subtitles': subtitles
@@ -338,6 +370,7 @@ class LibraryItem {
     DateTime? createdAt,
     String? linkedVideo,
     String? linkedVideoBookmark,
+    String? mediaSignature,
     RemoteSourceRef? remoteSource,
     bool clearRemoteSource = false,
     Duration? playbackPosition,
@@ -353,6 +386,11 @@ class LibraryItem {
       createdAt: createdAt ?? this.createdAt,
       linkedVideo: linkedVideo ?? this.linkedVideo,
       linkedVideoBookmark: linkedVideoBookmark ?? this.linkedVideoBookmark,
+      mediaSignature:
+          mediaSignature ??
+          (linkedVideo == null || linkedVideo == this.linkedVideo
+              ? this.mediaSignature
+              : null),
       remoteSource: clearRemoteSource
           ? null
           : (remoteSource ?? this.remoteSource),

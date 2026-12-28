@@ -3,6 +3,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/video/audio_peaks.dart';
@@ -15,6 +16,7 @@ class AudioWaveform extends StatelessWidget {
     required this.position,
     required this.duration,
     this.loading = false,
+    this.compact = false,
     this.onSeek,
     this.hint,
   });
@@ -25,6 +27,7 @@ class AudioWaveform extends StatelessWidget {
 
   /// 峰值还在解码时画占位线，避免先是一条断续的短波形再突然变长。
   final bool loading;
+  final bool compact;
   final ValueChanged<Duration>? onSeek;
 
   /// 波形下方的补充说明，例如「只有声音 · 可联网补画面」。
@@ -71,8 +74,19 @@ class AudioWaveform extends StatelessWidget {
           8,
           (width * (coveredFraction > 0 ? coveredFraction : 1) / 3).floor(),
         );
+        final values = peaks.isEmpty
+            ? const <double>[]
+            : peaks.resample(columns);
+        if (compact && values.isNotEmpty) {
+          // 迷你窗口只有 30 点高。按本段峰值显示轻声对白，保留静音和原始音量。
+          final peak = values.fold<double>(0.005, math.max);
+          for (var i = 0; i < values.length; i++) {
+            values[i] /= peak;
+          }
+        }
         return GestureDetector(
           key: const Key('audioWaveformSeek'),
+          dragStartBehavior: DragStartBehavior.down,
           behavior: HitTestBehavior.opaque,
           onTapDown: (TapDownDetails details) =>
               _seekTo(width <= 0 ? 0 : details.localPosition.dx / width),
@@ -81,9 +95,7 @@ class AudioWaveform extends StatelessWidget {
           child: CustomPaint(
             size: Size(width, height),
             painter: _WaveformPainter(
-              values: peaks.isEmpty
-                  ? const <double>[]
-                  : peaks.resample(columns),
+              values: values,
               coveredFraction: coveredFraction,
               progress: _progress,
               playedColor: theme.colorScheme.primary,

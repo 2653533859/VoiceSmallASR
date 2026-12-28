@@ -10,6 +10,7 @@ import 'package:vsasr_app/src/library/library_controller.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
 import 'package:vsasr_app/src/library/trash.dart';
+import 'package:vsasr_app/src/project/vimpo_library_loader.dart';
 
 Directory _tempRoot() => Directory.systemTemp.createTempSync('vsasr_libc_test');
 
@@ -208,6 +209,91 @@ void main() {
 
       expect(reopened.items.first.subtitles.single.languageCode, 'ko');
       expect(reopened.items.first.subtitles.single.lineCount, 42);
+    });
+
+    test('重新定位合并最新条目，保留外部字段和片段，旧书签不跟随路径', () async {
+      final controller = LibraryController();
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final source = await File(p.join(root.path, '片.mp4'))
+          .writeAsString('content');
+      final item = (await controller.addVideo(source.path, title: '片名'))!;
+      final dir = controller.itemDirectoryFor(item.id)!;
+      final json = File(p.join(dir, 'item.json'));
+      final latest =
+          jsonDecode(await json.readAsString()) as Map<String, dynamic>;
+      latest['linkedVideoBookmark'] = 'old-file';
+      latest['external'] = {'保留': true};
+      latest['clips'] = [
+        {'start': 0.2, 'end': 1.3, 'label': '刚刚保存'},
+      ];
+      latest['playbackPosition'] = 3.5;
+      await json.writeAsString(jsonEncode(latest));
+      final moved = await source.rename(p.join(root.path, '新名字.mp4'));
+      await controller.relinkMedia(
+        item.id,
+        moved.path,
+        expectedDirectory: dir,
+        expectedPath: source.path,
+      );
+      expect(controller.error, isNull);
+      expect(controller.itemById(item.id)?.clips.single.label, '刚刚保存');
+      latest['linkedVideo'] = moved.path;
+      latest.remove('linkedVideoBookmark');
+      expect(jsonDecode(await json.readAsString()), latest);
+    });
+
+    test('内容不同的同名文件和过期的定位确认都不能改写条目', () async {
+      final controller = LibraryController();
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final original = await File(p.join(root.path, '影片.mp4'))
+          .writeAsBytes(List.filled(80000, 7));
+      final item = (await controller.addVideo(original.path))!;
+      final target = await original.rename(p.join(root.path, '已移动.mp4'));
+      final dir = controller.itemDirectoryFor(item.id)!;
+      final info = File(p.join(dir, 'item.json'));
+      final before = await info.readAsString();
+      expect(item.mediaSignature, isNotNull);
+      for (final offset in [0, 40000, 79999]) {
+        final bytes = await target.readAsBytes();
+        bytes[offset] = 1;
+        await original.writeAsBytes(bytes);
+        await controller.relinkMedia(
+          item.id,
+          original.path,
+          expectedPath: original.path,
+        );
+        expect(controller.error, contains('内容与原片不符'));
+        expect(await info.readAsString(), before);
+      }
+      final checked = await scanVimpoLibrary(
+        controller.libraryPath!,
+        previouslyMissing: {original.path},
+      );
+      expect(checked.single.missing, isTrue);
+      await controller.relinkMedia(
+        item.id,
+        target.path,
+        expectedSignature: await LibraryItem.sampleMedia(original.path),
+      );
+      expect(controller.error, contains('已被移动或更改'));
+      expect(await info.readAsString(), before);
+      await controller.relinkMedia(
+        item.id,
+        target.path,
+        expectedDirectory: '其他目录',
+      );
+      expect(controller.error, contains('已发生变化'));
+      await controller.relinkMedia(item.id, target.path, expectedPath: '其他引用');
+      expect(controller.error, contains('已发生变化'));
+      expect(await info.readAsString(), before);
+      await controller.relinkMedia(
+        item.id,
+        target.path,
+        expectedPath: original.path,
+      );
+      expect(controller.itemById(item.id)?.linkedVideo, target.path);
     });
 
     test('重新定位媒体会更新引用，但保留用户改过的标题', () async {

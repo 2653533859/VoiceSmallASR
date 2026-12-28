@@ -4,6 +4,17 @@ import 'package:vsasr_app/src/ui/batch_transcription_controller.dart';
 import 'package:vsasr_app/src/ui/home_export_coordinator.dart';
 
 void main() {
+  test('导出位置显示中文和空格，文件路径只解码一次并保留内容 URI', () {
+    final exporter = HomeExportCoordinator();
+    const path = '/tmp/电影 1/独立导出.srt';
+    expect(exporter.savedLocation(Uri.parse(path)), path);
+    expect(exporter.savedLocation(Uri.file(path)), path);
+    expect(exporter.savedLocation(Uri.file('/tmp/原文%20.srt')), '/tmp/原文%20.srt');
+    final content = Uri.parse('content://files/subtitles/%E5%AD%97%E5%B9%95');
+    expect(exporter.savedLocation(content), content.toString());
+    expect(exporter.savedLocation(Uri.parse('/tmp/x%EE.srt')), '/tmp/x%EE.srt');
+  });
+
   const TranscriptionResult result = TranscriptionResult(
     language: 'en',
     duration: 1,

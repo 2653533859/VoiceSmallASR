@@ -1,8 +1,10 @@
 /// 应用外壳：主题与首页。
 library;
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/diagnostics/telemetry.dart';
@@ -76,7 +78,7 @@ class VsasrApp extends StatefulWidget {
 
 class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
   ThemeMode _themeMode = ThemeMode.dark;
-  AppThemeAccent _themeAccent = AppThemeAccent.amber;
+  AppThemeAccent _themeAccent = AppThemeAccent.graphite;
 
   /// 界面语言。默认跟随系统，读到偏好后替换。
   UiLanguage _uiLanguage = UiLanguage.system;
@@ -147,6 +149,16 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
 
   /// 首次启动标记。null 表示还没读到，先垫一块中性底色，读完后决定进引导还是主界面。
   bool? _onboardingDone;
+  static const _fileMenu = MethodChannel('vsasr/file_menu');
+  bool _listeningForFiles = false;
+
+  void _leaveOnboarding() {
+    if (_listeningForFiles) {
+      _fileMenu.setMethodCallHandler(null);
+      _listeningForFiles = false;
+    }
+    setState(() => _onboardingDone = true);
+  }
 
   Future<void> _loadOnboardingDone() async {
     final AppSettingsRepository repository =
@@ -160,10 +172,35 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     setState(() => _onboardingDone = done);
+    if (done || !Platform.isMacOS) return;
+    // 首次从 Finder 打开时只跳过本次引导。查询不阻塞首屏，文件仍留给主页取。
+    _listeningForFiles = true;
+    _fileMenu.setMethodCallHandler((call) async {
+      if (!mounted || !_listeningForFiles) return;
+      if (call.method == 'filesAvailable') {
+        _leaveOnboarding();
+      } else if (call.method == 'command') {
+        final action = StartupAction.fromMenu(call.arguments);
+        if (action != null) _finishOnboarding(action);
+      }
+    });
+    try {
+      // 欢迎页也需要原生菜单来接收 ⌘O 和 ⇧⌘O。
+      await _fileMenu.invokeMethod<void>('attach');
+      if (!mounted || !_listeningForFiles) return;
+      final pending = await _fileMenu.invokeMethod<bool>('hasOpenFiles');
+      if (mounted && _listeningForFiles && pending == true) _leaveOnboarding();
+    } on MissingPluginException {
+      // 测试宿主没有原生文件通道。
+    }
   }
 
-  void _finishOnboarding() {
-    setState(() => _onboardingDone = true);
+  StartupAction? _startupAction;
+
+  void _finishOnboarding([StartupAction? action]) {
+    if (_onboardingDone != false) return;
+    _startupAction = action;
+    _leaveOnboarding();
     final AppSettingsRepository repository =
         widget.settings ?? AppSettingsRepository();
     unawaited(repository.saveOnboardingDone());
@@ -211,6 +248,7 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (_listeningForFiles) _fileMenu.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     // 先收实时会话再关 worker：会话活在 worker 的 isolate 里。
     if (_ownsLive) _live.dispose();
@@ -236,7 +274,10 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
       themeAccent: _themeAccent,
       setTheme: _updateTheme,
       child: MaterialApp(
-        title: 'VoiceSmallASR · 本地媒体库与播放器',
+        title: strings.pick(
+          zh: 'VoiceSmallASR · 本地 AI 字幕播放器',
+          en: 'VoiceSmallASR · Media Player with On-Device AI Subtitles',
+        ),
         debugShowCheckedModeBanner: false,
         // 只声明支持的语言与当前语言：字体与文字方向由框架接管。
         locale: resolved.locale,
@@ -269,6 +310,7 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
           ),
           true => HomePage(
             controller: _controller,
+            startupAction: _startupAction,
             live: _live,
             video: _video,
             settings: widget.settings,
@@ -278,7 +320,11 @@ class _VsasrAppState extends State<VsasrApp> with WidgetsBindingObserver {
             uiLanguage: _uiLanguage,
             onUiLanguageChanged: _setUiLanguage,
           ),
-          false => OnboardingPage(onFinished: _finishOnboarding),
+          false => OnboardingPage(
+            onFinished: _finishOnboarding,
+            onOpenFile: () => _finishOnboarding(StartupAction.file),
+            onOpenUrl: () => _finishOnboarding(StartupAction.url),
+          ),
         },
       ),
     );

@@ -9,13 +9,19 @@ void main() {
 
   test('时间写成 值/刻度 s 的有理数，不用浮点秒', () {
     // 浮点秒在 Final Cut 里会被转成不整齐的帧数。
-    expect(fcpXmlTime(const Duration(seconds: 1)), '24000/24000 s');
-    expect(fcpXmlTime(const Duration(milliseconds: 500)), '12000/24000 s');
-    expect(fcpXmlTime(const Duration(seconds: 3, milliseconds: 750)), '90000/24000 s');
+    expect(fcpXmlTime(const Duration(seconds: 1)), '24000/24000s');
+    expect(fcpXmlTime(const Duration(milliseconds: 500)), '12000/24000s');
+    expect(
+      fcpXmlTime(const Duration(seconds: 3, milliseconds: 750)),
+      '90000/24000s',
+    );
     // 零和负值必须是 0s：Final Cut 不接受负时长。
     expect(fcpXmlTime(Duration.zero), '0s');
     expect(fcpXmlTime(const Duration(milliseconds: -100)), '0s');
-    expect(fcpXmlTime(const Duration(seconds: 2), timescale: 1000), '2000/1000 s');
+    expect(
+      fcpXmlTime(const Duration(seconds: 2), timescale: 1000),
+      '2000/1000s',
+    );
   });
 
   test('XML 特殊字符会被转义，文件名带 & 也不会让 XML 崩掉', () {
@@ -57,9 +63,9 @@ void main() {
     expect(xml, contains('name="开场"'));
     // 片段位置：第二个接在第一个后面。
     expect(xml, contains('offset="0s"'));
-    expect(xml, contains('offset="120000/24000 s"'));
+    expect(xml, contains('offset="120000/24000s"'));
     // 总时长 = 最后一个片段的结束。
-    expect(xml, contains('duration="312000/24000 s"'));
+    expect(xml, contains('duration="312000/24000s"'));
     // 文件名在 asset 的 name 与 media-rep 的 src 里。
     expect(xml, contains('file://'));
   });
@@ -142,7 +148,7 @@ void main() {
     final String xml = buildFcpXmlFromProject(built, projectName: '访谈');
     // 排序后：early（offset 0s）在前。
     final int earlyOffset = xml.indexOf('offset="0s"');
-    final int lateOffset = xml.indexOf('offset="240000/24000 s"');
+    final int lateOffset = xml.indexOf('offset="240000/24000s"');
     expect(earlyOffset, greaterThan(-1));
     expect(lateOffset, greaterThan(-1));
     expect(earlyOffset, lessThan(lateOffset));

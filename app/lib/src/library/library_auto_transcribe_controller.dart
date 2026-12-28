@@ -31,6 +31,7 @@ class LibraryAutoTask {
     required this.videoPath,
     required this.title,
     required this.translate,
+    this.translationBatch,
   });
 
   final String itemId;
@@ -40,6 +41,7 @@ class LibraryAutoTask {
 
   /// 该条目是否需要在识别后把非中文字幕翻译成中文。
   final bool translate;
+  final LibraryTranslationBatch? translationBatch;
 
   LibraryAutoPhase phase = LibraryAutoPhase.queued;
 
@@ -48,6 +50,8 @@ class LibraryAutoTask {
 
   /// 识别出的口播主语言码；未知为空串。
   String languageCode = '';
+
+  bool originalSaved = false;
 
   /// 是否产出了中文译文轨。
   bool translated = false;
@@ -70,6 +74,23 @@ typedef LibraryAutoTranscribe = Future<TranscriptionResult> Function(
   bool Function()? isCancelled,
 });
 
+/// 同次导入更换服务或发送范围需重新确认。选择只保留原文后，本批不再请求。
+class LibraryTranslationBatch {
+  LibraryTranslationBatch(this.fileCount);
+
+  final int fileCount;
+  final _decisions = <String, Future<bool>>{};
+
+  bool _declined = false;
+
+  Future<bool> confirm(String scope, Future<bool> Function() ask) async {
+    if (_declined) return false;
+    final allowed = await _decisions.putIfAbsent(scope, ask);
+    if (!allowed) _declined = true;
+    return !_declined;
+  }
+}
+
 /// 自动翻译依赖包：由界面层按当前设置装配（含密钥读取与 provider 创建）。
 class LibraryAutoTranslationConfig {
   const LibraryAutoTranslationConfig({
@@ -77,12 +98,14 @@ class LibraryAutoTranslationConfig {
     required this.targetLanguage,
     required this.providerScope,
     this.contextWindowSize = 15,
+    this.confirmSend,
   });
 
   final TranslationProvider provider;
   final String targetLanguage;
   final String providerScope;
   final int contextWindowSize;
+  final Future<bool> Function(LibraryAutoTask task, int count)? confirmSend;
 }
 
 /// 从识别结果推断口播主语言：按段落语言多数决，段落没有语言时退回结果级语言。
@@ -151,7 +174,8 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
     required String itemDirectory,
     required String videoPath,
     required String title,
-    bool translate = true,
+    bool translate = false,
+    LibraryTranslationBatch? translationBatch,
   }) {
     if (_disposed) return;
     final LibraryAutoTask task = LibraryAutoTask(
@@ -160,6 +184,7 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       videoPath: videoPath,
       title: title,
       translate: translate,
+      translationBatch: translationBatch,
     );
     _tasks.add(task);
     _pending.add(task);
@@ -184,6 +209,7 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
     bool translate = false,
     void Function(TranscriptionResult partial)? onUpdate,
     bool Function()? isCancelled,
+    Future<bool> Function(TranscriptionResult result)? beforeSave,
   }) async {
     if (_disposed) return null;
     final bool running = _tasks.any(
@@ -223,11 +249,30 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
         },
         isCancelled: () => _disposed || (isCancelled?.call() ?? false),
       );
-      task.note = await _persistAndTranslate(task, result);
+      if (_disposed || (isCancelled?.call() ?? false)) {
+        _tasks.remove(task);
+        return null;
+      }
+      final save = beforeSave == null || await beforeSave(result);
+      if (_disposed || (isCancelled?.call() ?? false)) {
+        _tasks.remove(task);
+        return null;
+      }
+      task.note = save
+          ? await _persistAndTranslate(
+              task,
+              result,
+              protectExisting: beforeSave != null,
+            )
+          : '已保留原有字幕文件';
       task.phase = LibraryAutoPhase.completed;
       task.progress = 1;
       return (result: result, note: task.note);
     } on Object catch (error) {
+      if (_disposed || (isCancelled?.call() ?? false)) {
+        _tasks.remove(task);
+        return null;
+      }
       task.phase = LibraryAutoPhase.failed;
       task.errorText = error.toString();
       task.progress = null;
@@ -246,7 +291,9 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
     required String videoPath,
     required String title,
     required TranscriptionResult result,
-    bool translate = true,
+    void Function(TranscriptionResult translated)? onTranslated,
+    bool translate = false,
+    LibraryTranslationBatch? translationBatch,
   }) async {
     final LibraryAutoTask task = LibraryAutoTask(
       itemId: itemId,
@@ -254,12 +301,15 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       videoPath: videoPath,
       title: title,
       translate: translate,
+      translationBatch: translationBatch,
     );
     task.phase = LibraryAutoPhase.transcribing;
     _tasks.add(task);
     notifyListeners();
     try {
-      final String? note = await _persistAndTranslate(task, result);
+      final String? note = await _persistAndTranslate(
+        task, result, onTranslated: onTranslated,
+      );
       task.phase = LibraryAutoPhase.completed;
       task.note = note;
       task.progress = 1;
@@ -299,16 +349,13 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       translate: true,
     );
     try {
-      if (await _readItem(itemDirectory) == null) {
+      final item = await _readItem(itemDirectory);
+      if (item == null) {
         return (ok: false, message: '条目已不在影视库，译文未写入');
       }
       final String language = detectSpokenLanguage(result);
-      final String translatedFile = librarySubtitleFileName(target);
-      final String translatedSrt = renderSubtitles(
-        _translationOnly(result),
-        'srt',
-        bilingual: false,
-      );
+      final translatedFile = _translationFile(item, target);
+      final translatedSrt = _translationSrt(result);
       await _writeSubtitleFile(itemDirectory, translatedFile, translatedSrt);
       await _mergeTrack(
         task,
@@ -382,8 +429,10 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
   /// 写入原文轨（必需），再按需翻译并写入译文轨；返回需要向用户提示的说明。
   Future<String?> _persistAndTranslate(
     LibraryAutoTask task,
-    TranscriptionResult result,
-  ) async {
+    TranscriptionResult result, {
+    bool protectExisting = false,
+    void Function(TranscriptionResult translated)? onTranslated,
+  }) async {
     final String language = detectSpokenLanguage(result);
     task.languageCode = language;
 
@@ -395,7 +444,12 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
     // 1) 原文字幕轨：`video.<lang>.srt`，来源记为「识别」。
     final String originalCode = language.isEmpty ? 'auto' : language;
     final String originalFile = librarySubtitleFileName(originalCode);
-    final String originalSrt = renderSubtitles(result, 'srt', bilingual: false);
+    if (protectExisting &&
+        (item.subtitles.isNotEmpty ||
+            await File(p.join(task.itemDirectory, originalFile)).exists())) {
+      return '已保留原有字幕文件';
+    }
+    final String originalSrt = renderSubtitleTrack(result.segments);
     await _writeSubtitleFile(task.itemDirectory, originalFile, originalSrt);
     await _mergeTrack(
       task,
@@ -413,8 +467,13 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       ),
     );
 
+    task.originalSaved = true;
+
     // 2) 翻译：中文（含粤语）与未知语言都不翻译。
     if (!task.translate) return null;
+    if (task.translationBatch?._declined == true) {
+      return '已跳过翻译，保留本机识别的原文字幕';
+    }
     if (language.isEmpty) return '未能识别媒体语言，已跳过自动翻译';
     if (isChineseLanguageCode(language)) return null;
 
@@ -437,6 +496,14 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       if (cached != null) {
         translated = cached;
       } else {
+        final ask = config.confirmSend;
+        final count = result.segments.where((s) =>
+            s.text.trim().isNotEmpty && (s.translation?.trim().isEmpty ?? true)).length;
+        if (_disposed || count == 0) return null;
+        final allowed = ask == null || await ask(task, count);
+        if (!allowed || _disposed) {
+          return '已跳过翻译，保留本机识别的原文字幕';
+        }
         translated = await translateResult(
           result,
           config.provider,
@@ -458,14 +525,12 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
         );
       }
 
-      final String translatedFile = librarySubtitleFileName(
+      final translatedFile = _translationFile(
+        item,
         config.targetLanguage,
+        originalFile,
       );
-      final String translatedSrt = renderSubtitles(
-        _translationOnly(translated),
-        'srt',
-        bilingual: false,
-      );
+      final translatedSrt = _translationSrt(translated);
       await _writeSubtitleFile(
         task.itemDirectory,
         translatedFile,
@@ -488,10 +553,11 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
       );
       task.translated = true;
       task.progress = 1;
+      onTranslated?.call(translated);
       return null;
-    } on Object catch (error) {
+    } on Object {
       // 翻译失败不回滚已写入的原文字幕，只记说明。
-      return '原文字幕已保存；自动翻译失败：$error';
+      return '原文字幕已保存，自动翻译失败，可在文稿中重试';
     } finally {
       final TranslationProvider provider = config.provider;
       if (provider is ClosableTranslationProvider) provider.close();
@@ -509,17 +575,32 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
     }
   }
 
-  /// 把「译文放在 translation 字段」的结果改写成「text 就是译文」的结果：
-  /// 单语 SRT 渲染只输出 text，直接用原结果会把原文写成译文轨。
-  TranscriptionResult _translationOnly(TranscriptionResult translated) {
-    return translated.copyWith(
-      segments: translated.segments.map((Segment segment) {
-        final String text = (segment.translation ?? '').trim();
-        if (text.isEmpty) return segment;
-        return segment.copyWith(text: text);
-      }).toList(growable: false),
-    );
+  // 手动和自动翻译都需保留原轨，包括刚写入尚未重新加载的原文。
+  String _translationFile(
+    LibraryItem item,
+    String target, [
+    String? newOriginal,
+  ]) {
+    final originals = {
+      if (newOriginal != null) newOriginal.toLowerCase(),
+      for (final track in item.subtitles)
+        if (track.isOriginal) track.fileName.toLowerCase(),
+    };
+    var fileName = librarySubtitleFileName(target);
+    if (p.basename(fileName) != fileName) {
+      throw const FormatException('译轨语言代码无效');
+    }
+    while (originals.contains(fileName.toLowerCase())) {
+      fileName = '${p.withoutExtension(fileName)}.translated.srt';
+    }
+    return fileName;
   }
+
+  String _translationSrt(TranscriptionResult result) => renderSubtitleTrack(
+    result.segments
+        .where((s) => s.translation?.trim().isNotEmpty ?? false)
+        .map((s) => s.copyWith(text: s.translation)),
+  );
 
   Future<void> _writeSubtitleFile(
     String itemDirectory,

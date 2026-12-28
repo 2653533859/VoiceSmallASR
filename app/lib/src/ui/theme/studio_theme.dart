@@ -3,8 +3,9 @@ library;
 
 import 'package:flutter/material.dart';
 
-/// 全局可选的主题强调色方案（6 种风格对齐现代 macOS 规范）。
+/// 全局可选的主题强调色方案。
 enum AppThemeAccent {
+  graphite('石墨蓝', Color(0xFF096DDF), Color(0xFF62ADFF), Color(0xFFFFFFFF)),
   amber('暖曜琥珀', Color(0xFFD97706), Color(0xFFF59E0B), Color(0xFF141210)),
   blue('极光冰蓝', Color(0xFF0284C7), Color(0xFF38BDF8), Color(0xFFFFFFFF)),
   green('翡翠青绿', Color(0xFF059669), Color(0xFF34D399), Color(0xFFFFFFFF)),
@@ -22,7 +23,7 @@ enum AppThemeAccent {
     for (final AppThemeAccent a in values) {
       if (a.name == name) return a;
     }
-    return AppThemeAccent.amber;
+    return AppThemeAccent.graphite;
   }
 }
 
@@ -232,6 +233,28 @@ abstract final class StudioColors {
   ///
   /// 强调色为琥珀时，暗色下全部像素与历史版本一致；其余强调色在琥珀常量基础上
   /// 按色相派生（悬停色、微光底、聚焦底等），明暗两套底色都能保证可读性。
+  // 石墨蓝使用中性的窗口底色。其他已保存的强调色保留原配色。
+  static const _graphiteDark = (
+    background: Color(0xFF18191C),
+    surface: Color(0xFF242529),
+    raised: Color(0xFF303136),
+    sidebar: Color(0xFF222327),
+    line: Color(0xFF37383D),
+    fill: Color(0xFF2C2D31),
+    ink: Color(0xFFF2F2F5),
+    secondary: Color(0xFFB7B8BF),
+  );
+  static const _graphiteLight = (
+    background: Color(0xFFFAFAFC),
+    surface: Color(0xFFFFFFFF),
+    raised: Color(0xFFFFFFFF),
+    sidebar: Color(0xFFECEEF2),
+    line: Color(0xFFDADCE1),
+    fill: Color(0xFFE5E7EC),
+    ink: Color(0xFF1C1C20),
+    secondary: Color(0xFF585A63),
+  );
+
   static void applyTheme({
     required Brightness brightness,
     required AppThemeAccent accent,
@@ -315,6 +338,35 @@ abstract final class StudioColors {
         isDark ? const Color(0x1FFFFFFF) : const Color(0x18000000);
     glassSidebar =
         isDark ? const Color(0xD8161412) : const Color(0xEEF4F2EE);
+
+    if (accent == AppThemeAccent.graphite) {
+      final palette = isDark ? _graphiteDark : _graphiteLight;
+      background = palette.background;
+      surface = palette.surface;
+      surfaceElevated = palette.raised;
+      surfaceSubtle = chromePanel = palette.sidebar;
+      border = inputBorder = chromeOutline = chromeOutlineStrong = palette.line;
+      borderSubtle = chromeFill = palette.fill;
+      chromeCard = palette.surface;
+      chromeHairline = isDark
+          ? const Color(0xFF505158)
+          : const Color(0xFFC7C9CE);
+      timelineTrack = palette.fill;
+      timelineBuffer = palette.line;
+      textPrimary = palette.ink;
+      textSecondary = warmTextSecondary = palette.secondary;
+      textMuted = warmTextTertiary = isDark
+          ? const Color(0xFF9A9CA6)
+          : const Color(0xFF676972);
+      warmTextQuaternary = warmTextFaint = warmTextPlaceholder = textMuted;
+      glassSurface = palette.surface.withValues(alpha: .88);
+      glassElevated = palette.raised.withValues(alpha: .94);
+      glassSidebar = palette.sidebar.withValues(alpha: .92);
+      primarySubtle = Color.alphaBlend(primary.withValues(alpha: .13), surface);
+      primaryFocus = Color.alphaBlend(primary.withValues(alpha: .28), surface);
+      onPrimarySubtle = isDark ? textPrimary : primary;
+      activeSegmentBg = primarySubtle;
+    }
   }
 }
 
@@ -335,12 +387,35 @@ class StudioTheme {
     final Color primary = accent.primary;
     final Color highlight = accent.highlight;
     final Color onPrimary = accent.onPrimary;
-    final Color background = isDark ? StudioColors._darkBackground : StudioColors._lightBackground;
-    final Color surface = isDark ? StudioColors._darkSurface : StudioColors._lightSurface;
-    final Color surfaceElevated = isDark ? StudioColors._darkSurfaceElevated : StudioColors._lightSurfaceElevated;
-    final Color border = isDark ? StudioColors._darkBorder : StudioColors._lightBorder;
-    final Color textPrimary = isDark ? StudioColors._darkTextPrimary : StudioColors._lightTextPrimary;
-    final Color textSecondary = isDark ? StudioColors._darkTextSecondary : StudioColors._lightTextSecondary;
+    final palette = accent != AppThemeAccent.graphite
+        ? null
+        : isDark
+        ? StudioColors._graphiteDark
+        : StudioColors._graphiteLight;
+    final Color background =
+        palette?.background ??
+        (isDark ? StudioColors._darkBackground : StudioColors._lightBackground);
+    final Color surface =
+        palette?.surface ??
+        (isDark ? StudioColors._darkSurface : StudioColors._lightSurface);
+    final Color surfaceElevated =
+        palette?.raised ??
+        (isDark
+            ? StudioColors._darkSurfaceElevated
+            : StudioColors._lightSurfaceElevated);
+    final Color border =
+        palette?.line ??
+        (isDark ? StudioColors._darkBorder : StudioColors._lightBorder);
+    final Color textPrimary =
+        palette?.ink ??
+        (isDark
+            ? StudioColors._darkTextPrimary
+            : StudioColors._lightTextPrimary);
+    final Color textSecondary =
+        palette?.secondary ??
+        (isDark
+            ? StudioColors._darkTextSecondary
+            : StudioColors._lightTextSecondary);
 
     final ColorScheme colorScheme = ColorScheme.fromSeed(
       seedColor: primary,
@@ -348,24 +423,24 @@ class StudioTheme {
     ).copyWith(
       surface: surface,
       surfaceContainerLowest: background,
-      surfaceContainerLow: isDark ? StudioColors._darkSurfaceSubtle : StudioColors._lightSurfaceSubtle,
+      surfaceContainerLow: palette?.sidebar ?? (isDark ? StudioColors._darkSurfaceSubtle : StudioColors._lightSurfaceSubtle),
       surfaceContainer: surfaceElevated,
-      surfaceContainerHigh: isDark ? StudioColors._darkChromeFill : StudioColors._lightChromePanel,
-      surfaceContainerHighest: isDark ? StudioColors._darkChromeOutlineStrong : StudioColors._lightChromeFill,
+      surfaceContainerHigh: palette?.fill ?? (isDark ? StudioColors._darkChromeFill : StudioColors._lightChromePanel),
+      surfaceContainerHighest: palette?.line ?? (isDark ? StudioColors._darkChromeOutlineStrong : StudioColors._lightChromeFill),
       surfaceTint: Colors.transparent,
       onSurface: textPrimary,
       onSurfaceVariant: textSecondary,
       outline: border,
-      outlineVariant: isDark ? StudioColors._darkBorderSubtle : StudioColors._lightBorderSubtle,
+      outlineVariant: palette?.fill ?? (isDark ? StudioColors._darkBorderSubtle : StudioColors._lightBorderSubtle),
       primary: primary,
       onPrimary: onPrimary,
       primaryContainer: isDark
           ? Color.lerp(primary, Colors.black, 0.75)!
           : Color.lerp(primary, Colors.white, 0.85)!,
       onPrimaryContainer: isDark ? Colors.white : primary,
-      secondary: isDark ? StudioColors._darkWarmTextTertiary : StudioColors._lightWarmTextTertiary,
+      secondary: palette?.secondary ?? (isDark ? StudioColors._darkWarmTextTertiary : StudioColors._lightWarmTextTertiary),
       onSecondary: onPrimary,
-      secondaryContainer: isDark ? StudioColors._darkChromeFill : StudioColors._lightChromeFill,
+      secondaryContainer: palette?.fill ?? (isDark ? StudioColors._darkChromeFill : StudioColors._lightChromeFill),
       onSecondaryContainer: textPrimary,
       tertiary: highlight,
       error: const Color(0xFFEF4444),
@@ -542,7 +617,9 @@ class StudioTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: isDark ? StudioColors._darkSurface : const Color(0xFFF5F3EF),
+        fillColor:
+            palette?.surface ??
+            (isDark ? StudioColors._darkSurface : const Color(0xFFF5F3EF)),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(StudioRadius.sm),
           borderSide: BorderSide(color: border),

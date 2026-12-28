@@ -155,7 +155,8 @@ class TranscriptionWorkerPool {
   bool _sameConfig(AsrConfig a, AsrConfig b) {
     final VadConfig av = a.vad;
     final VadConfig bv = b.vad;
-    return a.language == b.language &&
+    return a.modelId == b.modelId &&
+        a.language == b.language &&
         a.numThreads == b.numThreads &&
         a.provider == b.provider &&
         a.useItn == b.useItn &&

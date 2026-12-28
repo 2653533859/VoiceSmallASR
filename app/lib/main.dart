@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
@@ -27,6 +28,13 @@ Future<void> _prepareFilePickerForPersonalMacOS() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isMacOS) {
+    const MethodChannel('vsasr/termination').setMethodCallHandler((call) async {
+      if (call.method != 'requestExit') throw MissingPluginException();
+      return await WidgetsBinding.instance.handleRequestAppExit() ==
+          AppExitResponse.exit;
+    });
+  }
   MediaKit.ensureInitialized();
   await _prepareFilePickerForPersonalMacOS();
   final AppSettingsRepository settings = AppSettingsRepository();
@@ -40,9 +48,14 @@ Future<void> main() async {
   }
   String? appVersion;
   try {
-    appVersion = (await PackageInfo.fromPlatform().timeout(
+    final info = await PackageInfo.fromPlatform().timeout(
       const Duration(seconds: 2),
-    )).version.trim();
+    );
+    final version = info.version.trim();
+    final build = info.buildNumber.trim();
+    appVersion = version.isEmpty || build.isEmpty || version.contains('+')
+        ? version
+        : '$version+$build';
   } on Object {
     // 拿不到版本就留空，设置页显示「未知」，不影响检查更新的其它环节。
   }

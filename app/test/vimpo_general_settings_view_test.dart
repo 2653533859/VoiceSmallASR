@@ -41,7 +41,7 @@ void main() {
         home: Scaffold(
           body: VimpoGeneralSettingsView(
             currentLibraryPath: '/Volumes/EAGET/VV/影视库.vimpo',
-            currentVersion: '1.7.5 (100)',
+            currentVersion: '1.7.5+100',
             onSwitchLibrary: () => switchClicked = true,
             onCreateLibrary: () => createClicked = true,
             onCheckUpdate: () => updateClicked = true,
@@ -56,7 +56,8 @@ void main() {
     // 检查外观与全局主题分组
     expect(find.text('外观与全局主题'), findsOneWidget);
     expect(find.text('深色'), findsOneWidget);
-    expect(find.text('暖曜琥珀'), findsOneWidget);
+    expect(find.text('石墨蓝'), findsOneWidget);
+    expect(find.byTooltip('暖曜琥珀'), findsOneWidget);
     expect(find.byTooltip('极光冰蓝'), findsOneWidget);
 
     // 检查资料库分组
@@ -105,6 +106,7 @@ void main() {
     await tester.tap(find.text('切换…'));
     expect(switchClicked, isTrue);
 
+    expect(find.text('当前版本 1.7.5 (100)'), findsOneWidget);
     await tester.tap(find.text('检查更新…'));
     expect(updateClicked, isTrue);
 
@@ -150,5 +152,13 @@ void main() {
     await tester.tap(find.byKey(const Key('themeAccent_blue')));
     await tester.pumpAndSettle();
     expect(accent, AppThemeAccent.blue);
+    expect(
+      tester.getSemantics(find.byKey(const Key('themeAccent_blue'))),
+      isSemantics(
+        isButton: true,
+        isSelected: true,
+        label: '强调色，${accent.label}',
+      ),
+    );
   });
 }

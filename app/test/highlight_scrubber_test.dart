@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
+import 'package:vsasr_app/src/ui/player/cinema_scrubber.dart';
 import 'package:vsasr_app/src/ui/player/highlight_scrubber.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 import 'package:vsasr_app/src/video/video_player_widgets.dart';
@@ -24,6 +25,33 @@ HighlightScrubberPainter _painterOf(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('影院拖动只在松手时提交，向上精调且取消不跳转', (tester) async {
+    final seeks = <Duration>[];
+    final dragging = <bool>[];
+    await tester.pumpWidget(_host(CinemaScrubber(
+      duration: const Duration(seconds: 100),
+      position: Duration.zero,
+      clips: const [],
+      onSeek: seeks.add,
+      onPreview: dragging.add,
+    )));
+    final center = tester.getCenter(find.byType(CinemaScrubber));
+    final drag = await tester.startGesture(center);
+    await drag.moveBy(const Offset(98, -80));
+    await tester.pump();
+    expect(find.text('0:00:55'), findsOneWidget);
+    expect(seeks, isEmpty);
+    await drag.up();
+    expect(seeks, [const Duration(seconds: 55)]);
+    final cancel = await tester.startGesture(center);
+    await cancel.moveBy(const Offset(300, 0));
+    await cancel.cancel();
+    await tester.pump();
+    expect(seeks, hasLength(1));
+    expect(dragging, [true, false, true, false]);
+    expect(find.byKey(const Key('cinemaPreviewTime')), findsNothing);
+  });
+
   group('HighlightScrubber', () {
     testWidgets('已播放比例按位置换算', (tester) async {
       await tester.pumpWidget(

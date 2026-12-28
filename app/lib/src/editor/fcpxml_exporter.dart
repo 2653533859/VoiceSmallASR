@@ -4,7 +4,7 @@
 /// 不复制媒体，生成的是一个几百字节的 XML，素材仍在原处。这正是
 /// 「给 NLE 接着剪」该有的形态：粗剪在这里做完，精修交给专业软件。
 ///
-/// 时间一律写成 FCPXML 的 `值/时间刻度 s`（有理数）：浮点秒会在
+/// 时间一律写成 FCPXML 的 `值/时间刻度s`（有理数）：浮点秒会在
 /// Final Cut 里被转成不整齐的帧数，长片子还会累积误差。
 library;
 
@@ -75,11 +75,11 @@ class FcpXmlExportRequest {
   final int height;
 }
 
-/// 把时长写成 FCPXML 的 `值/刻度 s`。
+/// 把时长写成 FCPXML 的 `值/刻度s`。
 String fcpXmlTime(Duration value, {int timescale = kFcpXmlTimescale}) {
   final double seconds = value.inMicroseconds / 1000000;
   final int ticks = (seconds * timescale).round();
-  return ticks <= 0 ? '0s' : '$ticks/$timescale s';
+  return ticks <= 0 ? '0s' : '$ticks/${timescale}s';
 }
 
 /// XML 文本转义。文件名里出现 `&` `<` 会直接让 XML 解析失败。
@@ -100,6 +100,13 @@ String buildFcpXml(FcpXmlExportRequest request) {
   final List<String> assets = <String>[];
   final List<String> spine = <String>[];
   int assetIndex = 0;
+  final sourceEnds = <String, Duration>{};
+  for (final clip in request.clips) {
+    final end = clip.sourceStart + clip.duration;
+    if (end > (sourceEnds[clip.sourcePath] ?? Duration.zero)) {
+      sourceEnds[clip.sourcePath] = end;
+    }
+  }
 
   for (final FcpXmlClip clip in request.clips) {
     final String id = assetIds.putIfAbsent(clip.sourcePath, () {
@@ -108,7 +115,7 @@ String buildFcpXml(FcpXmlExportRequest request) {
       final String src = _fileUrl(clip.sourcePath);
       assets.add(
         '<asset id="$assetId" name="${escapeXmlText(name)}" '
-        'start="0s" duration="${fcpXmlTime(clip.duration, timescale: request.timescale)}" '
+        'start="0s" duration="${fcpXmlTime(sourceEnds[clip.sourcePath]!, timescale: request.timescale)}" '
         'hasVideo="1" hasAudio="1" format="r0">'
         '<media-rep kind="original-media" src="${escapeXmlText(src)}"/>'
         '</asset>',
@@ -184,8 +191,20 @@ String buildFcpXmlFromProject(
         (FcpXmlClip a, FcpXmlClip b) =>
             a.timelineStart.compareTo(b.timelineStart),
       );
+  final size = project.outputSize.split('x');
+  final rate = timelineRate(project.firstVideo?.frameRate ?? 24);
   return buildFcpXml(
-    FcpXmlExportRequest(clips: clips, projectName: projectName),
+    FcpXmlExportRequest(
+      clips: clips,
+      projectName: projectName,
+      width: int.parse(size.first),
+      height: int.parse(size.last),
+      timescale: kFcpXmlTimescale % rate.frames == 0
+          ? kFcpXmlTimescale
+          : rate.frames,
+      frameDurationNumerator: rate.seconds,
+      frameDurationTimescale: rate.frames,
+    ),
   );
 }
 

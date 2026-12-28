@@ -21,12 +21,14 @@ class RangeRetranscriptionDialog extends StatefulWidget {
     required this.initial,
     required this.position,
     this.mediaDuration,
+    this.mediaPath,
     this.initialEnd,
   });
   final TranscribeController controller;
   final TranscriptionResult initial;
   final double position;
   final double? mediaDuration;
+  final String? mediaPath;
   final double? initialEnd;
 
   @override
@@ -42,6 +44,7 @@ class _RangeRetranscriptionDialogState
   late AsrConfig _config;
   RangeReplacement? _preview;
   bool _running = false;
+  final _resultKey = GlobalKey();
   String? _error;
 
   @override
@@ -92,6 +95,7 @@ class _RangeRetranscriptionDialogState
         start: range.start,
         end: range.end,
         config: _config,
+        mediaPath: widget.mediaPath,
         mediaDuration: widget.mediaDuration,
         isCancelled: () => !mounted,
       );
@@ -114,6 +118,16 @@ class _RangeRetranscriptionDialogState
         setState(() {
           _running = false;
         });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final target = _resultKey.currentContext;
+          if (target != null) {
+            Scrollable.ensureVisible(
+              target,
+              duration: const Duration(milliseconds: 180),
+              alignment: .5,
+            );
+          }
+        });
       }
     }
   }
@@ -132,87 +146,120 @@ class _RangeRetranscriptionDialogState
     } catch (_) {
       rangeText = '请输入有效起止时间';
     }
+    final wide = MediaQuery.sizeOf(context).width >= 615;
+    Widget timeField(
+      String id,
+      TextEditingController controller,
+      String label,
+    ) {
+      return Expanded(
+        child: TextField(
+          key: Key(id),
+          controller: controller,
+          enabled: !_running,
+          decoration: InputDecoration(labelText: label),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (_) => setState(() {
+            _preview = null;
+            _error = null;
+          }),
+        ),
+      );
+    }
+
+    final language = DropdownButtonFormField<String>(
+      isExpanded: true,
+      initialValue: _config.language,
+      decoration: const InputDecoration(labelText: '识别语言（原音频）'),
+      items: kLanguages
+          .map(
+            (l) => DropdownMenuItem(value: l, child: Text(kLanguageLabels[l]!)),
+          )
+          .toList(),
+      onChanged: _running
+          ? null
+          : (value) => setState(() {
+              _config = _config.copyWith(language: value);
+              _preview = null;
+            }),
+    );
+    final gain = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('输入增益：+${_config.inputGainDb.toStringAsFixed(0)} dB'),
+        Slider(
+          value: _config.inputGainDb,
+          min: 0,
+          max: 12,
+          divisions: 12,
+          onChanged: _running
+              ? null
+              : (value) => setState(() {
+                  _config = _config.copyWith(inputGainDb: value);
+                  _preview = null;
+                }),
+        ),
+      ],
+    );
+    final threshold = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('语音检测阈值：${_config.vad.threshold.toStringAsFixed(2)}'),
+        Slider(
+          value: _config.vad.threshold.clamp(.1, .9),
+          min: .1,
+          max: .9,
+          divisions: 16,
+          onChanged: _running
+              ? null
+              : (value) => setState(() {
+                  _config = _config.copyWith(
+                    vad: _config.vad.copyWith(threshold: value),
+                  );
+                  _preview = null;
+                }),
+        ),
+      ],
+    );
     return AlertDialog(
       title: const Text('选区重新识别'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       content: SizedBox(
-        width: 620,
+        width: 548,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('输入秒数，单次最多 120 秒。范围会扩展到完整字幕边界；本次参数不会更改全局设置。'),
-              TextField(
-                key: const Key('rangeStart'),
-                controller: _start,
-                enabled: !_running,
-                decoration: const InputDecoration(labelText: '开始时间（秒）'),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: (_) => setState(() {
-                  _preview = null;
-                }),
+              const Text('单次最多识别 120 秒，自动对齐完整字幕。参数仅用于本次识别。'),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  timeField('rangeStart', _start, '开始时间（秒）'),
+                  const SizedBox(width: 12),
+                  timeField('rangeEnd', _end, '结束时间（秒）'),
+                  if (wide) ...[
+                    const SizedBox(width: 12),
+                    Expanded(child: language),
+                  ],
+                ],
               ),
-              TextField(
-                key: const Key('rangeEnd'),
-                controller: _end,
-                enabled: !_running,
-                decoration: const InputDecoration(labelText: '结束时间（秒）'),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                onChanged: (_) => setState(() {
-                  _preview = null;
-                }),
-              ),
+              const SizedBox(height: 8),
               Text(rangeText),
-              DropdownButtonFormField<String>(
-                initialValue: _config.language,
-                decoration: const InputDecoration(labelText: '识别语言（原音频）'),
-                items: kLanguages
-                    .map(
-                      (l) => DropdownMenuItem(
-                        value: l,
-                        child: Text(kLanguageLabels[l]!),
-                      ),
-                    )
-                    .toList(),
-                onChanged: _running
-                    ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(language: value);
-                        _preview = null;
-                      }),
-              ),
-              Text('输入增益：+${_config.inputGainDb.toStringAsFixed(0)} dB'),
-              Slider(
-                value: _config.inputGainDb,
-                min: 0,
-                max: 12,
-                divisions: 12,
-                onChanged: _running
-                    ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(inputGainDb: value);
-                        _preview = null;
-                      }),
-              ),
-              Text('语音检测阈值：${_config.vad.threshold.toStringAsFixed(2)}'),
-              Slider(
-                value: _config.vad.threshold.clamp(.1, .9),
-                min: .1,
-                max: .9,
-                divisions: 16,
-                onChanged: _running
-                    ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(
-                          vad: _config.vad.copyWith(threshold: value),
-                        );
-                        _preview = null;
-                      }),
-              ),
+              if (!wide) ...[const SizedBox(height: 16), language],
+              const SizedBox(height: 16),
+              if (wide)
+                Row(
+                  children: [
+                    Expanded(child: gain),
+                    const SizedBox(width: 16),
+                    Expanded(child: threshold),
+                  ],
+                )
+              else ...[
+                gain,
+                threshold,
+              ],
               TextButton(
                 onPressed: _running
                     ? null
@@ -230,13 +277,15 @@ class _RangeRetranscriptionDialogState
                 child: const Text('应用小声语音预设'),
               ),
               if (_running) const LinearProgressIndicator(),
+              SizedBox(key: _resultKey, height: 4),
               if (_error != null)
                 Text(
                   _error!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               const SizedBox(height: 12),
-              const Text('原字幕'),
+              const Text('原字幕', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
               Text(
                 old.isEmpty
                     ? '（选区没有字幕）'
@@ -248,8 +297,15 @@ class _RangeRetranscriptionDialogState
                           .join('\n'),
               ),
               if (_preview != null) ...[
-                const Divider(),
-                const Text('新字幕（替换后需重新翻译，可撤销）'),
+                const Divider(height: 22),
+                Text(
+                  '新字幕（替换后需重新翻译，可撤销）',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 4),
                 Text(
                   _preview!.segments
                       .map(

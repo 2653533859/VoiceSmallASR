@@ -131,8 +131,8 @@ void main() {
       expect(plan.arguments, contains('-filter_complex'));
       expect(plan.arguments.last, '/out.mp4');
       // 主轨有声音，成片必须带上。
-      expect(plan.filterGraph, contains('adelay=0|0[au0]'));
-      expect(plan.filterGraph, contains('adelay=10000|10000[au1]'));
+      expect(plan.filterGraph, contains('adelay=0:all=1[au0]'));
+      expect(plan.filterGraph, contains('adelay=10000:all=1[au1]'));
       expect(plan.filterGraph, contains('amix=inputs=2'));
     });
 
@@ -154,8 +154,67 @@ void main() {
       expect(plan.filterGraph, contains('scale=384:-1[ov0]'));
       expect(
         plan.filterGraph,
-        contains("overlay=x=W-w-40:y=H-h-40:enable='between(t,2.000,7.000)'"),
+        contains(
+          "overlay=x=W-w-40:y=H-h-40:eof_action=pass:repeatlast=0:enable='gte(n,60)*lt(n,210)'",
+        ),
       );
+    });
+
+    test('单帧拼接保留亚毫秒的音频起点与 MP4 末尾', () {
+      final track = const TimelineTrack(id: 'v', kind: TimelineTrackKind.video)
+          .addClip(
+            _clip('one')
+                .copyWith(sourceEnd: const Duration(microseconds: 41667)),
+          )
+          .addClip(_clip('next', to: 2));
+      final project = TimelineProject(tracks: [track]);
+      TimelineExportPlan plan(String path) => buildTimelineExportPlan(
+        TimelineExportRequest(project: project, outputPath: path, fps: 24),
+      );
+      final mp4 = plan('/out.mp4');
+      expect(
+        mp4.filterGraph,
+        contains(
+          'asetpts=PTS-STARTPTS+round(0.041667/TB),'
+          'aresample=first_pts=0:min_comp=0:min_hard_comp=0,adelay=0:all=1[au1]',
+        ),
+      );
+      expect(
+        mp4.arguments,
+        containsAllInOrder(['-movie_timescale', '1000000']),
+      );
+      expect(plan('/out.mkv').arguments, isNot(contains('-movie_timescale')));
+    });
+
+    test('跨小时选区按各轨最早入点预定位，主轨与叠加仍使用原片时间', () {
+      final video = const TimelineTrack(
+        id: 'v',
+        kind: TimelineTrackKind.video,
+      ).addClip(_clip('late', from: 3602, to: 3604));
+      final overlay = const TimelineTrack(
+        id: 'o',
+        kind: TimelineTrackKind.overlay,
+      ).addClip(_clip('early', from: 3599.5, to: 3600.5));
+      final plan = buildTimelineExportPlan(
+        TimelineExportRequest(
+          project: TimelineProject(tracks: [video, overlay]),
+          outputPath: '/out.mp4',
+        ),
+      );
+      expect(
+        plan.arguments,
+        containsAllInOrder([
+          '-copyts',
+          '-start_at_zero',
+          '-ss',
+          '3597',
+          '-i',
+          '/media/a.mp4',
+        ]),
+      );
+      expect(plan.inputs, hasLength(1));
+      expect(plan.filterGraph, contains('trim=start=3602.000:end=3604.000'));
+      expect(plan.filterGraph, contains('trim=start=3599.500:end=3600.500'));
     });
 
     test('有配音轨时用它，adelay 对齐位置', () {
@@ -170,7 +229,7 @@ void main() {
       final TimelineExportPlan plan = buildTimelineExportPlan(
         TimelineExportRequest(project: project, outputPath: '/out.mp4'),
       );
-      expect(plan.filterGraph, contains('adelay=5000|5000[au0]'));
+      expect(plan.filterGraph, contains('adelay=5000:all=1[au0]'));
       // 只有一个音源时不走 amix，改 anull 直通。
       expect(plan.filterGraph, contains('anull[aout]'));
       expect(plan.filterGraph.contains('amix'), isFalse);

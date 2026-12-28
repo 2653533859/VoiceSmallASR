@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vsasr_app/src/library/watch_history.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
@@ -8,6 +10,98 @@ import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 void main() {
+  test('播放列表默认单项播放，连播偏好与打开时全屏分开保存', () async {
+    final prefs = _FakePreferenceStore();
+    final settings = AppSettingsRepository(preferences: prefs);
+    expect(await settings.loadQueueAutoplay(), isFalse);
+    await settings.saveQueueAutoplay(true);
+    await settings.saveVideoViewingSettings(
+      const VideoViewingSettings(fullscreenOnOpen: true),
+    );
+    final reopened = AppSettingsRepository(preferences: prefs);
+    expect(await reopened.loadQueueAutoplay(), isTrue);
+    await reopened.saveQueueAutoplay(false);
+    expect(await settings.loadQueueAutoplay(), isFalse);
+    expect(
+      (await settings.loadVideoViewingSettings()).fullscreenOnOpen,
+      isTrue,
+    );
+  });
+
+  test('直接打开的文件重新定位后保留片段，重复操作不重复添加，冲突不覆盖', () async {
+    final settings = AppSettingsRepository(preferences: _FakePreferenceStore());
+    const clip = LibraryClip(
+      start: Duration(seconds: 1),
+      end: Duration(seconds: 2),
+    );
+    const oldPath = '/a/影片.mp4';
+    const newPath = '/b/影片.mp4';
+    await settings.appendDirectClip(oldPath, clip);
+    await settings.copyDirectClips(oldPath, newPath, checkOnly: true);
+    expect(await settings.loadDirectClips(newPath), isEmpty);
+    await settings.copyDirectClips(oldPath, newPath);
+    await settings.copyDirectClips(oldPath, newPath);
+    expect((await settings.loadDirectClips(newPath)).single.end, clip.end);
+    await settings.appendDirectClip(newPath, clip);
+    await expectLater(
+      settings.copyDirectClips(oldPath, newPath),
+      throwsStateError,
+    );
+    expect(await settings.loadDirectClips(oldPath), hasLength(1));
+    expect(await settings.loadDirectClips(newPath), hasLength(2));
+  });
+
+  test('同名文件的本地片段按路径隔离，恢复精度到毫秒，损坏的存档不会被覆盖', () async {
+    final prefs = _FakePreferenceStore();
+    final settings = AppSettingsRepository(preferences: prefs);
+    const clip = LibraryClip(
+      start: Duration(milliseconds: 1234),
+      end: Duration(milliseconds: 9876),
+      label: '精彩瞬间',
+    );
+    const path = '/video/A/同名.mp4';
+    await settings.appendDirectClip(path, clip);
+    final reopened = AppSettingsRepository(preferences: prefs);
+    final saved = (await reopened.loadDirectClips('/video/A/./同名.mp4')).single;
+    expect(saved.start, clip.start);
+    expect(saved.end, clip.end);
+    expect(saved.label, clip.label);
+    expect(await reopened.loadDirectClips('/video/B/同名.mp4'), isEmpty);
+    expect(await reopened.loadWatchHistory(), isEmpty);
+    await expectLater(
+      reopened.appendDirectClip('https://example.invalid/stream.mp4', clip),
+      throwsArgumentError,
+    );
+    final key = prefs.strings.keys.single;
+    expect(key, isNot(contains(path)));
+    for (final corrupt in ['{', '[{"end":2}]', '[{"start":4,"end":2}]']) {
+      prefs.strings[key] = corrupt;
+      await expectLater(reopened.appendDirectClip(path, clip), throwsFormatException);
+      expect(prefs.strings[key], corrupt);
+    }
+  });
+
+  test('本机观看记录保留进度与收藏，片尾和刚开始的影片不续播', () async {
+    final prefs = _FakePreferenceStore();
+    final settings = AppSettingsRepository(preferences: prefs);
+    const entry = WatchEntry(
+      duration: Duration(seconds: 100),
+      position: Duration(milliseconds: 15900),
+      playedAt: 20,
+      direct: true,
+    );
+    await settings.saveWatchHistory({'movie': entry.toggleFavorite()});
+    final restored = await AppSettingsRepository(preferences: prefs).loadWatchHistory();
+    expect(restored['movie']!.favorite, isTrue);
+    expect(restored['movie']!.toggleFavorite().position, entry.position);
+    expect(restored['movie']!.resumable, isTrue);
+    for (final seconds in [0, 1, 98, 100]) {
+      expect(WatchEntry(duration: entry.duration, position: Duration(seconds: seconds),
+          playedAt: 10).resumable, isFalse);
+    }
+    expect(WatchEntry.decode('broken'), isEmpty);
+  });
+
   test('缺失或无效增益回退，支持旧偏好设置', () async {
     final _FakePreferenceStore preferences = _FakePreferenceStore();
     final AppSettingsRepository repository = AppSettingsRepository(
@@ -45,6 +139,7 @@ void main() {
       preferences: preferences,
     );
     final AsrConfig saved = AsrConfig(
+      modelId: 'whisper-tiny',
       language: 'ja',
       useItn: false,
       numThreads: 8,
@@ -61,6 +156,7 @@ void main() {
     await repository.saveConfig(saved);
     final AsrConfig loaded = await repository.loadConfig();
 
+    expect(loaded.modelId, 'whisper-tiny');
     expect(loaded.language, 'ja');
     expect(loaded.useItn, isFalse);
     expect(loaded.numThreads, 8);
@@ -119,6 +215,27 @@ void main() {
     expect(await repository.loadOfflineMode(), isTrue);
   });
 
+  test('文稿布局与自定义样式独立保存，损坏的偏好安全回退', () async {
+    final store = _FakePreferenceStore();
+    final settings = AppSettingsRepository(preferences: store);
+    const saved = (
+      width: 322.0,
+      docked: false,
+      customStyle: SubtitleStyle(textColor: 0xFFFAE2AF),
+    );
+    expect(saved.customStyle.matchingPreset, isNull);
+    await settings.saveSubtitleStyle(SubtitleStyle.cinema);
+    await settings.saveReaderPreferences(saved);
+    final reopened = AppSettingsRepository(preferences: store);
+    expect(await reopened.loadReaderPreferences(), saved);
+    expect(await reopened.loadSubtitleStyle(), SubtitleStyle.cinema);
+    store.strings['settings.video.reader'] = '{"width":99999}';
+    expect((await reopened.loadReaderPreferences())?.width, 540);
+    store.strings['settings.video.reader'] = '{bad';
+    expect(await reopened.loadReaderPreferences(), isNull);
+    expect(await reopened.loadSubtitleStyle(), SubtitleStyle.cinema);
+  });
+
   test('视频字幕样式可以持久化，损坏数据回退到默认值', () async {
     final _FakePreferenceStore preferences = _FakePreferenceStore();
     final AppSettingsRepository repository = AppSettingsRepository(
@@ -147,6 +264,8 @@ void main() {
       fontSize: 24,
       secondaryFontSize: 18,
       secondaryTextColor: 0xFF81D4FA,
+      secondaryBold: true,
+      secondaryOutlineWidth: 2.5,
     );
     await repository.saveSubtitleStyle(saved);
     expect(await repository.loadSubtitleStyle(), saved);
@@ -160,6 +279,9 @@ void main() {
     final SubtitleStyle legacy = await repository.loadSubtitleStyle();
     expect(legacy.secondaryFontSize, isNull);
     expect(legacy.secondaryTextColor, isNull);
+    expect(legacy.effectiveSecondaryBold, legacy.bold);
+    expect(legacy.effectiveSecondaryOutlineWidth, legacy.outlineWidth);
+    expect(saved.copyWith(clearSecondary: true).hasSecondaryOverride, isFalse);
     expect(legacy.hasSecondaryOverride, isFalse);
     expect(legacy.effectiveSecondaryFontSize, 18.0);
     expect(legacy.effectiveSecondaryTextColor, 0xFFFFFFFF);
@@ -411,7 +533,7 @@ void main() {
     );
 
     expect(await repository.loadThemeMode(), ThemeMode.dark);
-    expect(await repository.loadThemeAccent(), AppThemeAccent.amber);
+    expect(await repository.loadThemeAccent(), AppThemeAccent.graphite);
 
     await repository.saveThemeMode(ThemeMode.light);
     await repository.saveThemeAccent(AppThemeAccent.blue);

@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' as media_kit_video;
@@ -37,6 +38,21 @@ abstract interface class VideoPlayerBackend {
   Future<void> setRate(double rate);
 
   Future<void> dispose();
+}
+
+abstract interface class VideoDisplayBackend {
+  Widget buildVideo({
+    VideoOverlayBuilder? overlayBuilder,
+    BoxFit fit = BoxFit.contain,
+    Alignment alignment = Alignment.center,
+    double? aspectRatio,
+    bool showEmbeddedSubtitles = true,
+  });
+}
+
+abstract interface class AudioTrackBackend {
+  Stream<Map<String, String>> get audioTracks;
+  Future<void> selectAudioTrack(String? id);
 }
 
 class VideoSubtitleTrackInfo {
@@ -79,10 +95,24 @@ abstract interface class VolumeBackend {
   Future<void> setVolume(double volume);
 }
 
+/// 解码后实际显示的宽高比，已应用像素比例和文件的旋转标记。
+abstract interface class VideoGeometryBackend {
+  Stream<double?> get displayAspectRatio;
+}
+
+/// 只由解码器确认自然播放结束，不能用暂停或接近片尾的进度代替。
+abstract interface class PlaybackCompletionBackend {
+  Stream<bool> get completed;
+}
+
 /// 基于 media_kit 的 Android / macOS / Windows 播放器后端。
 class MediaKitVideoPlayerBackend
     implements
         VideoPlayerBackend,
+        VideoDisplayBackend,
+        VideoGeometryBackend,
+        PlaybackCompletionBackend,
+        AudioTrackBackend,
         EmbeddedSubtitleTrackBackend,
         FrameRateBackend,
         VolumeBackend,
@@ -111,15 +141,67 @@ class MediaKitVideoPlayerBackend
   final Player _player = Player();
   late final media_kit_video.VideoController _videoController;
 
+  int? get textureId => _videoController.id.value;
+
+  ValueChanged<bool>? _reviewSeek;
+  bool _observingSeek = false;
+  bool _changedFrameDrop = false;
+
+  // time-pos 在解码器拿到画面之前就可能回报目标位置。剪辑时另听
+  // seeking，且仅对没有时序滤镜的素材跳过目标之前的解码帧。
+  Future<void> setFrameReview(ValueChanged<bool>? report) async {
+    final native = _player.platform;
+    if (native is! NativePlayer || report == _reviewSeek) return;
+    _reviewSeek = report;
+    try {
+      if (report == null) {
+        if (_changedFrameDrop) {
+          _changedFrameDrop = false;
+          await native.setProperty('hr-seek-framedrop', 'no');
+        }
+        return;
+      }
+      if (!_observingSeek) {
+        _observingSeek = true;
+        await native.observeProperty('seeking', (value) async {
+          _reviewSeek?.call(value == 'yes');
+        });
+      }
+      if (await native.getProperty('hr-seek-framedrop') == 'no' &&
+          await native.getProperty('deinterlace') == 'no' &&
+          (await native.getProperty('vf')).isEmpty &&
+          _reviewSeek == report) {
+        _changedFrameDrop = true;
+        await native.setProperty('hr-seek-framedrop', 'yes');
+      }
+    } on Object {
+      // 旧后端或正在关闭的播放器仍沿用原有的精确定位。
+    }
+  }
+
   @override
-  Widget buildVideo({VideoOverlayBuilder? overlayBuilder}) =>
-      media_kit_video.Video(
-        controller: _videoController,
-        controls: overlayBuilder == null
-            ? media_kit_video.NoVideoControls
-            : (media_kit_video.VideoState state) =>
-                  overlayBuilder(state.toggleFullscreen),
-      );
+  Stream<bool> get completed => _player.stream.completed;
+
+  @override
+  Widget buildVideo({
+    VideoOverlayBuilder? overlayBuilder,
+    BoxFit fit = BoxFit.contain,
+    Alignment alignment = Alignment.center,
+    double? aspectRatio,
+    bool showEmbeddedSubtitles = true,
+  }) => media_kit_video.Video(
+    controller: _videoController,
+    subtitleViewConfiguration: showEmbeddedSubtitles
+        ? const media_kit_video.SubtitleViewConfiguration()
+        : const media_kit_video.SubtitleViewConfiguration(visible: false),
+    fit: fit,
+    alignment: alignment,
+    aspectRatio: aspectRatio,
+    controls: overlayBuilder == null
+        ? media_kit_video.NoVideoControls
+        : (media_kit_video.VideoState state) =>
+              overlayBuilder(state.toggleFullscreen),
+  );
 
   @override
   Stream<Duration> get position => _player.stream.position;
@@ -129,6 +211,38 @@ class MediaKitVideoPlayerBackend
 
   @override
   Stream<bool> get playing => _player.stream.playing;
+
+  @override
+  Stream<double?> get displayAspectRatio => _player.stream.videoParams.map((
+    params,
+  ) {
+    final width = params.dw ?? params.w;
+    final height = params.dh ?? params.h;
+    if (width == null || height == null || width <= 0 || height <= 0) {
+      return null;
+    }
+    return (params.rotate ?? 0) % 180 == 90 ? height / width : width / height;
+  });
+
+  @override
+  Stream<Map<String, String>> get audioTracks => _player.stream.tracks.map(
+    (tracks) => {
+      for (final track in tracks.audio)
+        if (track.id != 'auto' && track.id != 'no')
+          track.id: [
+            '音轨 ${track.id}',
+            if (track.title?.isNotEmpty ?? false) track.title!,
+            if (track.language?.isNotEmpty ?? false) track.language!,
+          ].join(' · '),
+    },
+  );
+
+  @override
+  Future<void> selectAudioTrack(String? id) => _player.setAudioTrack(
+    id == null
+        ? AudioTrack.auto()
+        : _player.state.tracks.audio.firstWhere((track) => track.id == id),
+  );
 
   @override
   Stream<List<VideoSubtitleTrackInfo>> get embeddedSubtitleTracks =>
@@ -168,8 +282,11 @@ class MediaKitVideoPlayerBackend
     await _player.setSubtitleTrack(track);
   }
 
+  // 片尾回跳时 mpv 可能已经自动恢复。显式设置目标状态，避免 cycle pause
+  // 将刚回到入点的播放器再次暂停。
   @override
-  Future<void> playOrPause() => _player.playOrPause();
+  Future<void> playOrPause() =>
+      _player.state.playing ? _player.pause() : _player.play();
 
   @override
   Future<void> seek(Duration position) => _player.seek(position);
@@ -193,6 +310,34 @@ class VideoPlaybackController extends ChangeNotifier {
       _backend.duration.listen(_onDuration),
       _backend.playing.listen(_onPlaying),
     ];
+    if (_backend case final PlaybackCompletionBackend source) {
+      _subscriptions.add(source.completed.listen(_onCompleted));
+    }
+    if (_backend is VideoGeometryBackend) {
+      final geometry = _backend as VideoGeometryBackend;
+      _subscriptions.add(
+        geometry.displayAspectRatio.listen((ratio) {
+          if (_disposed || _filePath == null || isLocalAudioOnly) return;
+          final next = ratio != null && ratio.isFinite && ratio > 0
+              ? ratio
+              : null;
+          if (next == _displayAspectRatio) return;
+          _displayAspectRatio = next;
+          notifyListeners();
+        }),
+      );
+    }
+    if (_backend is AudioTrackBackend) {
+      final audio = _backend as AudioTrackBackend;
+      _subscriptions.add(
+        audio.audioTracks.listen((tracks) {
+          if (_disposed) return;
+          _audioTracks = Map.unmodifiable(tracks);
+          if (!tracks.containsKey(_audioTrackId)) _audioTrackId = null;
+          notifyListeners();
+        }),
+      );
+    }
     if (_backend is EmbeddedSubtitleTrackBackend) {
       final trackBackend = _backend as EmbeddedSubtitleTrackBackend;
       _subscriptions.add(
@@ -215,16 +360,22 @@ class VideoPlaybackController extends ChangeNotifier {
 
   String? _filePath;
   String? _pictureOverride;
+  bool _pictureFailed = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   bool _playing = false;
+  bool _completed = false;
   double _rate = 1.0;
   double _volume = 100.0;
   double _volumeBeforeMute = 100.0;
   bool _busy = false;
   double? _frameRate;
+  double? _displayAspectRatio;
   String? _errorText;
+  bool _networkFailed = false;
   bool _disposed = false;
+  Map<String, String> _audioTracks = const {};
+  String? _audioTrackId;
   List<VideoSubtitleTrackInfo> _embeddedSubtitleTracks = const [];
   String? _selectedEmbeddedSubtitleTrackId;
   Duration _lastPublishedPosition = Duration.zero;
@@ -232,8 +383,48 @@ class VideoPlaybackController extends ChangeNotifier {
   Duration? _queuedSeek;
   Duration? _seekTarget;
   Future<void>? _seekOperation;
+  Future<void>? _frameOperation;
+  Future<void>? _rateProbe;
+  int _pendingFrames = 0;
+  Duration? _stepTolerance;
   Timer? _seekSettlement;
   int _mediaGeneration = 0;
+  Timer? _frameDelay;
+  bool _locatingFrame = false;
+
+  bool get locatingFrame => _locatingFrame && !_busy && !_playing;
+
+  void setFrameReview(bool enabled) {
+    final backend = _backend;
+    if (_disposed ||
+        defaultTargetPlatform != TargetPlatform.macOS ||
+        backend is! MediaKitVideoPlayerBackend) {
+      return;
+    }
+    final active =
+        enabled && _filePath != null && !isRemote && !isLocalAudioOnly;
+    if (!active) {
+      _frameDelay?.cancel();
+      _locatingFrame = false;
+    }
+    unawaited(backend.setFrameReview(active ? _trackFrameSeek : null));
+  }
+
+  void _trackFrameSeek(bool seeking) {
+    if (_disposed) return;
+    _frameDelay?.cancel();
+    // 很快就能显示的画面不闪动提示，定位中的连按仍可继续累加。
+    if (seeking) {
+      _frameDelay = Timer(const Duration(milliseconds: 120), () {
+        if (_disposed || _locatingFrame || _playing || _busy) return;
+        _locatingFrame = true;
+        notifyListeners();
+      });
+    } else if (_locatingFrame) {
+      _locatingFrame = false;
+      notifyListeners();
+    }
+  }
 
   static const Duration _positionPublishInterval = Duration(milliseconds: 200);
   static const Duration _playbackEndNotificationWindow = Duration(
@@ -247,6 +438,9 @@ class VideoPlaybackController extends ChangeNotifier {
   String? get pictureOverride => _pictureOverride;
 
   bool get usingPictureOverride => _pictureOverride != null;
+
+  /// 附加画面失败但本地音轨可用，不能用阻断播放的 errorText 表达。
+  bool get restoredLocalAudio => _pictureFailed && !_busy && _errorText == null;
 
   /// 本地文件是不是「只有声音」。此时播放器没有画面，界面应改画波形。
   bool get isLocalAudioOnly =>
@@ -270,7 +464,15 @@ class VideoPlaybackController extends ChangeNotifier {
 
   bool get playing => _playing;
 
+  bool get completed => _completed;
+
+  /// macOS 画中画只读取本播放器注册的那一张纹理。
+  int? get textureId =>
+      _backend is MediaKitVideoPlayerBackend ? _backend.textureId : null;
+
   double get rate => _rate;
+
+  double? get displayAspectRatio => _displayAspectRatio;
 
   /// 当前音量，范围 0-100。
   double get volume => _volume;
@@ -290,7 +492,10 @@ class VideoPlaybackController extends ChangeNotifier {
 
   bool get busy => _busy;
 
-  String? get errorText => _errorText;
+  bool get networkFailed => _networkFailed;
+
+  String? get errorText =>
+      _networkFailed ? '无法打开网络流，请检查网络或确认网址仍然有效' : _errorText;
 
   List<VideoSubtitleTrackInfo> get embeddedSubtitleTracks =>
       List.unmodifiable(_embeddedSubtitleTracks);
@@ -298,26 +503,71 @@ class VideoPlaybackController extends ChangeNotifier {
   String? get selectedEmbeddedSubtitleTrackId =>
       _selectedEmbeddedSubtitleTrackId;
 
-  Widget buildVideo({VideoOverlayBuilder? overlayBuilder}) =>
-      _backend.buildVideo(overlayBuilder: overlayBuilder);
+  Map<String, String> get audioTracks => _audioTracks;
+  String? get audioTrackId => _audioTrackId;
+
+  Future<void> selectAudioTrack(String? id) async {
+    if (_disposed ||
+        _busy ||
+        _filePath == null ||
+        _backend is! AudioTrackBackend) {
+      return;
+    }
+    final generation = _mediaGeneration;
+    try {
+      await (_backend as AudioTrackBackend).selectAudioTrack(id);
+      if (_disposed || _mediaGeneration != generation) return;
+      _audioTrackId = id;
+      _errorText = null;
+    } on Object catch (error) {
+      if (_disposed || _mediaGeneration != generation) return;
+      _errorText = '切换音轨失败：$error';
+    }
+    notifyListeners();
+  }
+
+  Widget buildVideo({
+    VideoOverlayBuilder? overlayBuilder,
+    BoxFit fit = BoxFit.contain,
+    Alignment alignment = Alignment.center,
+    double? aspectRatio,
+    bool showEmbeddedSubtitles = true,
+  }) => _backend is VideoDisplayBackend
+      ? (_backend as VideoDisplayBackend).buildVideo(
+          overlayBuilder: overlayBuilder,
+          showEmbeddedSubtitles: showEmbeddedSubtitles,
+          fit: fit,
+          alignment: alignment,
+          aspectRatio: aspectRatio,
+        )
+      : _backend.buildVideo(overlayBuilder: overlayBuilder);
 
   Future<void> open(String path) async {
     if (_disposed || _busy) return;
     _busy = true;
     _mediaGeneration++;
+    _frameOperation = null;
+    _rateProbe = null;
+    _pendingFrames = 0;
     _queuedSeek = null;
     _seekTarget = null;
     _seekSettlement?.cancel();
     _backendPosition = Duration.zero;
     _errorText = null;
     _filePath = path;
+    _networkFailed = false;
+    _completed = false;
+    _displayAspectRatio = null;
     // 换一条媒体就丢掉上一条的联机画面，否则会拿旧直链去配新文件。
     _pictureOverride = null;
+    _pictureFailed = false;
     _position = Duration.zero;
     _lastPublishedPosition = Duration.zero;
     _duration = Duration.zero;
     _playing = false;
     _frameRate = null;
+    _audioTracks = const {};
+    _audioTrackId = null;
     _embeddedSubtitleTracks = const [];
     _selectedEmbeddedSubtitleTrackId = null;
     notifyListeners();
@@ -325,8 +575,12 @@ class VideoPlaybackController extends ChangeNotifier {
       await _backend.open(path);
     } on Object catch (error) {
       if (_disposed) return;
-      _filePath = null;
-      _errorText = '打开视频失败：$error';
+      if (isRemote) {
+        _networkFailed = true;
+      } else {
+        _filePath = null;
+        _errorText = '打开视频失败：$error';
+      }
     } finally {
       _busy = false;
       if (!_disposed) notifyListeners();
@@ -334,12 +588,17 @@ class VideoPlaybackController extends ChangeNotifier {
   }
 
   Future<void> playOrPause() async {
-    if (_disposed || _filePath == null || _busy) return;
+    if (_disposed || _filePath == null || _busy || _networkFailed) return;
     try {
       await _backend.playOrPause();
     } on Object catch (error) {
       if (_disposed) return;
-      _errorText = '播放失败：$error';
+      if (isRemote) {
+        _networkFailed = true;
+        _playing = false;
+      } else {
+        _errorText = '播放失败：$error';
+      }
       notifyListeners();
     }
   }
@@ -357,10 +616,18 @@ class VideoPlaybackController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration target) {
-    if (_disposed || _filePath == null || _busy) return Future<void>.value();
+    _pendingFrames = 0;
+    return _seek(target);
+  }
+
+  Future<void> _seek(Duration target, {Duration? stepTolerance}) {
+    if (_disposed || _filePath == null || _busy || _networkFailed) {
+      return Future<void>.value();
+    }
     final Duration clamped = _clampPosition(target);
     _seekSettlement?.cancel();
     _seekTarget = clamped;
+    _stepTolerance = stepTolerance;
     _queuedSeek = clamped;
     // 立即发布目标，让连按基于新位置累加，而非重复使用滞后的原生位置。
     _position = clamped;
@@ -384,19 +651,55 @@ class VideoPlaybackController extends ChangeNotifier {
   ///
   /// media_kit 没有 AVPlayer 的 `stepByCount:`，只能按帧长 seek。
   /// 基于已发布的位置累加，连按时不会互相覆盖。
-  Future<void> stepFrames(int frames) async {
-    if (_disposed || _filePath == null) return;
-    final int generation = _mediaGeneration;
-    // 播放中逐帧没有意义：不先暂停，seek 刚落地就会被继续推进的播放位置冲掉。
-    if (_playing) await pause();
-    if (_frameRate == null) await _probeFrameRate(generation);
-    if (_disposed || generation != _mediaGeneration) return;
-    final FrameStepper stepper = FrameStepper(
-      frameRate: _frameRate ?? kDefaultFrameRate,
-    );
-    await seek(
-      stepper.step(current: _position, frames: frames, total: _duration),
-    );
+  Future<void> stepFrames(int frames) {
+    if (_disposed || _filePath == null || _busy || frames == 0) {
+      return Future<void>.value();
+    }
+    _pendingFrames += frames;
+    return _frameOperation ??= _stepPendingFrames(_mediaGeneration);
+  }
+
+  Future<void> _stepPendingFrames(int generation) async {
+    try {
+      // 连按时只暂停、探测一次，避免两个 playOrPause 把播放器重新启动。
+      await pause();
+      if (_disposed || generation != _mediaGeneration) return;
+      final audio = isLocalAudioOnly && !usingPictureOverride;
+      if (!audio) await ensureFrameRate();
+      final stepper = FrameStepper(
+        frameRate: audio ? 100 : _frameRate ?? kDefaultFrameRate,
+      );
+      while (!_disposed &&
+          generation == _mediaGeneration &&
+          _pendingFrames != 0) {
+        final delta = _pendingFrames;
+        _pendingFrames = 0;
+        final target = stepper.step(
+          current: _position,
+          frames: delta,
+          total: _duration,
+        );
+        if (target == _position) continue;
+        await _seek(target, stepTolerance: stepper.frameDuration ~/ 2);
+      }
+    } finally {
+      if (generation == _mediaGeneration) _frameOperation = null;
+    }
+  }
+
+  /// 时间轴和逐帧共用同一个探测请求。媒体未就绪时允许下次重试。
+  Future<void> ensureFrameRate() {
+    if (_disposed ||
+        _busy ||
+        _filePath == null ||
+        _frameRate != null ||
+        (isLocalAudioOnly && !usingPictureOverride)) {
+      return Future<void>.value();
+    }
+    final generation = _mediaGeneration;
+    return _rateProbe ??= _probeFrameRate(generation).whenComplete(() {
+      if (_mediaGeneration == generation) _rateProbe = null;
+    });
   }
 
   /// 向后端问一次真实帧率；问不到就继续用 [kDefaultFrameRate]。
@@ -497,15 +800,16 @@ class VideoPlaybackController extends ChangeNotifier {
   Future<void> selectEmbeddedSubtitleTrack(String? id) async {
     if (_disposed || _filePath == null || _busy) return;
     if (_backend is! EmbeddedSubtitleTrackBackend) return;
+    final generation = _mediaGeneration;
     final trackBackend = _backend as EmbeddedSubtitleTrackBackend;
     try {
       await trackBackend.selectEmbeddedSubtitleTrack(id);
-      if (_disposed) return;
+      if (_disposed || _mediaGeneration != generation) return;
       _selectedEmbeddedSubtitleTrackId = id;
       _errorText = null;
       notifyListeners();
     } on Object catch (error) {
-      if (_disposed) return;
+      if (_disposed || _mediaGeneration != generation) return;
       _errorText = '选择内嵌字幕失败：$error';
       notifyListeners();
     }
@@ -529,13 +833,25 @@ class VideoPlaybackController extends ChangeNotifier {
 
   void _onPosition(Duration value) {
     if (_disposed) return;
-    final Duration next = _clampPosition(value);
+    var next = _clampPosition(value);
     _backendPosition = next;
     final target = _seekTarget;
     if (target != null) {
-      if ((next - target).abs() > const Duration(milliseconds: 500)) return;
+      if ((next - target).abs() >
+          (_stepTolerance ?? const Duration(milliseconds: 500))) {
+        return;
+      }
       _seekTarget = null;
       _seekSettlement?.cancel();
+    }
+    // 暂停音频时，后端可以先确认目标，再报告略早的音频采样点。保留显示与
+    // 相对跳转用的基准，避免将 14.999937 秒显示为 00:14。actualPosition 保留原值。
+    if (!_playing &&
+        _position > Duration.zero &&
+        (next - _position).abs() < const Duration(milliseconds: 2) &&
+        isLocalAudioOnly &&
+        !usingPictureOverride) {
+      next = _position;
     }
     _position = next;
     final Duration delta = next - _lastPublishedPosition;
@@ -546,7 +862,9 @@ class VideoPlaybackController extends ChangeNotifier {
         _duration > Duration.zero &&
         next >= endWindowStart &&
         _lastPublishedPosition < endWindowStart;
-    if (next > Duration.zero &&
+    // 即使时间戳与拖动目标相同，定位确认仍需通知监听者（尤其是暂停时）。
+    if (target == null &&
+        next > Duration.zero &&
         next != _duration &&
         !enteredEndWindow &&
         !delta.isNegative &&
@@ -564,16 +882,53 @@ class VideoPlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onCompleted(bool value) {
+    if (_disposed || _filePath == null || value == _completed) return;
+    if (value && (_busy || errorText != null)) return;
+    _completed = value;
+    notifyListeners();
+  }
+
   void _onPlaying(bool value) {
-    if (_disposed) return;
+    if (_disposed || _networkFailed) return;
+    if (value) _completed = false;
     _playing = value;
     notifyListeners();
   }
 
-  /// 播放器自身的错误不直接写到 [errorText]：网络流失败往往能靠换直链救回来，
-  /// 先交给页面判断，页面不要救的时候再显示。
   void _onBackendError(String message) {
     if (_disposed || message.trim().isEmpty) return;
+    // mpv 可能在 open 返回后才报告失败，原始错误还可能含有签名网址。
+    // 换片后丢弃带有旧地址的延迟事件。单轨解码警告不应打断正常播放。
+    final source = _pictureOverride ?? _filePath;
+    if (message.contains('://') &&
+        (source == null || !message.contains(source))) {
+      return;
+    }
+    final error = message.toLowerCase();
+    final failedToOpen =
+        error.startsWith('failed to open ') ||
+        error.contains('failed to recognize file format') ||
+        error.contains('no video or audio streams');
+    if (isRemote) {
+      if (failedToOpen ||
+          (_duration == Duration.zero &&
+              _backendPosition == Duration.zero &&
+              (error.startsWith('tcp:') || error.contains('http error')))) {
+        _networkFailed = true;
+        _playing = false;
+        _completed = false;
+        notifyListeners();
+      }
+      return;
+    }
+    if (_pictureOverride != null && failedToOpen) {
+      _pictureFailed = true;
+      // 指令仍在执行时让当前换源流程回退，避免同时打开两次本地音频。
+      if (!_busy) unawaited(usePictureOverride(null));
+      return;
+    }
+    // 本地音频的联机画面仍可由播放页重新解析。
     _playbackErrors.add(message);
   }
 
@@ -582,7 +937,7 @@ class VideoPlaybackController extends ChangeNotifier {
   /// [uri] 为空表示切回本地文件。换源会重置播放器内部状态，所以这里记下位置
   /// 与播放状态，重开后再跳回去——否则用户点一下「联网补画面」进度就归零了。
   ///
-  /// 返回是否成功。失败时自动退回本地文件并写入 [errorText]。
+  /// 联网失败时退回本地并返回 false。只有本地也无法播放时才写入 [errorText]。
   Future<bool> usePictureOverride(String? uri) async {
     if (_disposed || _busy) return false;
     final String? local = _filePath;
@@ -595,6 +950,9 @@ class VideoPlaybackController extends ChangeNotifier {
 
     _busy = true;
     _mediaGeneration++;
+    _frameOperation = null;
+    _rateProbe = null;
+    _pendingFrames = 0;
     _queuedSeek = null;
     _seekTarget = null;
     _seekSettlement?.cancel();
@@ -604,32 +962,42 @@ class VideoPlaybackController extends ChangeNotifier {
     _position = Duration.zero;
     _duration = Duration.zero;
     _playing = false;
+    _completed = false;
+    _displayAspectRatio = null;
+    _frameRate = null;
+    _audioTracks = const {};
+    _audioTrackId = null;
     _embeddedSubtitleTracks = const [];
     _selectedEmbeddedSubtitleTrackId = null;
+    _pictureOverride = next;
+    if (next != null) _pictureFailed = false;
     notifyListeners();
 
     try {
-      await _backend.open(next ?? local);
-      await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
-      _pictureOverride = next;
-    } on Object catch (error) {
-      if (_disposed) return false;
-      // 新画面打不开就退回本地文件，至少还能继续听。
-      _pictureOverride = null;
-      _errorText = next == null
-          ? '切回本地文件失败：$error'
-          : '联网补画面失败：$error';
-      try {
-        await _backend.open(local);
-        await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
-      } on Object {
-        // 本地也打不开时保留上面的错误说明。
+      if (next != null) {
+        try {
+          await _backend.open(next);
+          if (!_pictureFailed && !_disposed) {
+            await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
+          }
+          if (!_pictureFailed) return !_disposed;
+        } on Object {
+          _pictureFailed = true;
+        }
+        _pictureOverride = null;
       }
+      if (_disposed) return false;
+      await _backend.open(local);
+      if (_disposed) return false;
+      await _restorePositionAfterSourceChange(resumeAt, wasPlaying);
+      return next == null;
+    } on Object {
+      _errorText = _pictureFailed ? '联网补画面失败，本地文件也无法播放' : '切回本地文件失败，请检查文件能否打开';
+      return false;
     } finally {
       _busy = false;
       if (!_disposed) notifyListeners();
     }
-    return _pictureOverride == next;
   }
 
   Future<void> _restorePositionAfterSourceChange(
@@ -649,6 +1017,7 @@ class VideoPlaybackController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _frameDelay?.cancel();
     _queuedSeek = null;
     _seekSettlement?.cancel();
     for (final StreamSubscription<dynamic> subscription in _subscriptions) {

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/download/video_downloader.dart';
+import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/player/audio_waveform.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/video/audio_peaks.dart';
@@ -16,10 +17,14 @@ import 'package:vsasr_app/src/video/remote_source.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
 
 /// 记录打开过的来源，并能按需让某一条打不开。
-class _FakeVideoBackend implements VideoPlayerBackend, PlaybackErrorSource {
+class _FakeVideoBackend
+    implements
+        VideoPlayerBackend,
+        PlaybackErrorSource,
+        PlaybackCompletionBackend {
   _FakeVideoBackend({this.failingPath});
 
-  final String? failingPath;
+  String? failingPath;
   final List<String> opened = <String>[];
   final StreamController<Duration> _positions =
       StreamController<Duration>.broadcast(sync: true);
@@ -28,8 +33,14 @@ class _FakeVideoBackend implements VideoPlayerBackend, PlaybackErrorSource {
   final StreamController<bool> _playing = StreamController<bool>.broadcast(
     sync: true,
   );
-  final StreamController<String> _errors =
-      StreamController<String>.broadcast(sync: true);
+  final StreamController<String> _errors = StreamController<String>.broadcast(
+    sync: true,
+  );
+
+  final _completed = StreamController<bool>.broadcast(sync: true);
+
+  @override
+  Stream<bool> get completed => _completed.stream;
 
   Duration? lastSeek;
 
@@ -78,6 +89,7 @@ class _FakeVideoBackend implements VideoPlayerBackend, PlaybackErrorSource {
       _durations.close(),
       _playing.close(),
       _errors.close(),
+      _completed.close(),
     ]);
   }
 
@@ -98,6 +110,7 @@ class _ScriptedRunner implements DownloadProcessRunner {
     this.errors = const <String>[],
   });
 
+  Completer<void>? pending;
   List<String> lines;
   int exitCode;
   List<String> errors;
@@ -112,6 +125,7 @@ class _ScriptedRunner implements DownloadProcessRunner {
     bool Function()? isCancelled,
   }) async {
     calls.add(arguments);
+    if (pending != null) await pending!.future;
     for (final String line in lines) {
       onStdoutLine(line);
     }
@@ -278,6 +292,12 @@ void main() {
       await tester.tapAt(topLeft + const Offset(100, 40));
       expect(seeked, isNotNull);
       expect(seeked!.inSeconds, closeTo(25, 5));
+
+      // 快速拖动时系统可能只发一次移动事件，也应定位到手指松开处。
+      final drag = await tester.startGesture(topLeft + const Offset(100, 40));
+      await drag.moveTo(topLeft + const Offset(300, 40));
+      await drag.up();
+      expect(seeked, const Duration(seconds: 75));
     });
 
     testWidgets('还没解出峰值时不崩，也不响应跳转', (tester) async {
@@ -665,6 +685,76 @@ void main() {
     });
   });
 
+  group('网络流失败恢复', () {
+    const link = 'https://cdn.example.com/film.m3u8?token=test-only';
+
+    test('同步打开失败不暴露参数，换源后忽略旧地址的错误', () async {
+      final backend = _FakeVideoBackend(failingPath: link);
+      final video = VideoPlaybackController(backend: backend);
+      addTearDown(video.dispose);
+
+      await video.open(link);
+      expect(video.filePath, link);
+      expect(video.networkFailed, isTrue);
+      expect(video.errorText, isNot(contains('test-only')));
+      await video.open('https://cdn.example.com/new.mp4');
+      backend.emitPlaying(true);
+      backend.emitError('Failed to open $link.');
+      backend.emitError('Video decoder warning');
+      expect(video.errorText, isNull);
+      expect(video.playing, isTrue);
+    });
+
+    testWidgets('串流打开失败不触发连播，小窗可重试原队列条目', (tester) async {
+      final backend = _FakeVideoBackend();
+      final video = VideoPlaybackController(backend: backend);
+      const current = MediaItemRecord(
+        id: 'https://example.com/page',
+        title: '串流',
+        mediaPath: link,
+      );
+      const next = MediaItemRecord(
+        id: 'b',
+        title: '下一部',
+        mediaPath: '/tmp/b.mp4',
+      );
+      final selected = <MediaItemRecord>[];
+      await tester.binding.setSurfaceSize(const Size(400, 180));
+      addTearDown(() async {
+        await tester.binding.setSurfaceSize(null);
+        video.dispose();
+      });
+
+      await video.open(link);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VimpoPlayerView(
+              controller: video,
+              videoTitle: '串流',
+              queueAutoplay: true,
+              playlist: const [current, next],
+              onPlayItem: selected.add,
+            ),
+          ),
+        ),
+      );
+      backend.emitError('Failed to open $link.');
+      backend.emitPlaying(true);
+      backend._completed.add(true);
+      await tester.pumpAndSettle();
+      expect(video.playing, isFalse);
+      expect(video.completed, isFalse);
+      expect(selected, isEmpty);
+      expect(find.textContaining('test-only'), findsNothing);
+      await tester.tap(
+        find.byKey(const Key('retryNetworkPlayback')).hitTestable(),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(selected, [current]);
+    });
+  });
+
   group('播放器的联机画面', () {
     test('换到直链后本地路径不变，位置与播放状态都还原', () async {
       final _FakeVideoBackend backend = _FakeVideoBackend();
@@ -720,7 +810,7 @@ void main() {
       expect(controller.position, const Duration(seconds: 55));
     });
 
-    test('直链打不开时退回本地并留下中文说明', () async {
+    test('直链打不开时退回本地，仍能收到播放结束事件', () async {
       final _FakeVideoBackend backend = _FakeVideoBackend(
         failingPath: 'https://cdn/broken.mp4',
       );
@@ -736,12 +826,97 @@ void main() {
       expect(ok, isFalse);
       expect(controller.usingPictureOverride, isFalse);
       expect(controller.filePath, '/tmp/a.m4a');
-      expect(controller.errorText, contains('联网补画面失败'));
       expect(backend.opened.last, '/tmp/a.m4a');
+      expect(controller.errorText, isNull);
+      expect(controller.restoredLocalAudio, isTrue);
+      backend._completed.add(true);
+      expect(controller.completed, isTrue);
+    });
+
+    test('联机画面在换源中途或结束后报错都只恢复一次，本地恢复失败不能报告成功', () async {
+      final backend = _FakeVideoBackend();
+      final video = VideoPlaybackController(backend: backend);
+      addTearDown(video.dispose);
+      const link = 'https://cdn.example.com/movie.mp4?token=test-only';
+      const path = '/tmp/voice.m4a';
+      const position = Duration(seconds: 12);
+      await video.open(path);
+      backend.emitPosition(position);
+
+      final switching = video.usePictureOverride(link);
+      backend.emitError('Failed to open $link.');
+      expect(await switching, isFalse);
+      expect(backend.opened, [path, link, path]);
+      expect(video.restoredLocalAudio, isTrue);
+      expect(video.position, position);
+
+      expect(await video.usePictureOverride(link), isTrue);
+      backend.emitError('Failed to open $link.');
+      backend.emitError('Failed to open $link.');
+      await Future<void>.delayed(Duration.zero);
+      expect(backend.opened, [path, link, path, link, path]);
+      expect(video.restoredLocalAudio, isTrue);
+      expect(video.errorText, isNull);
+      expect(video.position, position);
+
+      expect(await video.usePictureOverride(link), isTrue);
+      backend.failingPath = path;
+      expect(await video.usePictureOverride(null), isFalse);
+      expect(video.errorText, contains('切回本地文件失败'));
+      expect(video.restoredLocalAudio, isFalse);
+      expect(video.usingPictureOverride, isFalse);
     });
   });
 
   group('播放页只有声音时', () {
+    testWidgets('换片后忽略上一条音频的联网画面与来源', (tester) async {
+      final backend = _FakeVideoBackend();
+      final video = VideoPlaybackController(backend: backend);
+      final gate = Completer<void>();
+      final runner = _ScriptedRunner(lines: ['https://cdn.example.com/a.mp4'])
+        ..pending = gate;
+      final saved = <RemoteSourceRef>[];
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() async {
+        await tester.binding.setSurfaceSize(null);
+        video.dispose();
+      });
+
+      await video.open('/tmp/a.m4a');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VimpoPlayerView(
+              controller: video,
+              videoTitle: 'a.m4a',
+              initialMode: VimpoPlayerMode.studio,
+              audioPeaksLoader: (_) async => AudioPeaks.empty,
+              remoteSource: const RemoteSourceRef(
+                pageUrl: 'https://example.com/a',
+              ),
+              onRemoteSourceChanged: saved.add,
+              directUrlResolver: DirectUrlResolver(
+                executable: 'yt-dlp',
+                runner: runner,
+              ),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('videoRefillPicture')));
+      await tester.pump();
+      expect(runner.calls, hasLength(1));
+
+      await video.open('/tmp/b.m4a');
+      await _settle(tester);
+      gate.complete();
+      await _settle(tester);
+      expect(backend.opened, ['/tmp/a.m4a', '/tmp/b.m4a']);
+      expect(video.usingPictureOverride, isFalse);
+      expect(saved, isEmpty);
+    });
+
     testWidgets('显示画面来源条与波形，联网补画面后写入来源', (tester) async {
       final Directory workspace = Directory.systemTemp.createTempSync(
         'audio_first_test',

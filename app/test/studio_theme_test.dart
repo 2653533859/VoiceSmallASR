@@ -95,10 +95,24 @@ void main() {
     expect(blue.colorScheme.primary, AppThemeAccent.blue.primary);
   });
 
-  test('AppThemeAccent.fromName 无法识别时回退琥珀', () {
+  test('AppThemeAccent.fromName 无法识别时回退石墨蓝', () {
     expect(AppThemeAccent.fromName('blue'), AppThemeAccent.blue);
-    expect(AppThemeAccent.fromName(null), AppThemeAccent.amber);
-    expect(AppThemeAccent.fromName('不存在'), AppThemeAccent.amber);
+    expect(AppThemeAccent.fromName(null), AppThemeAccent.graphite);
+    expect(AppThemeAccent.fromName('不存在'), AppThemeAccent.graphite);
+  });
+
+  test('石墨蓝明暗模式下的主题和播放器取色表一致，已有琥珀偏好保持可用', () {
+    expect(AppThemeAccent.fromName('amber'), AppThemeAccent.amber);
+    for (final b in Brightness.values) {
+      StudioColors.applyTheme(brightness: b, accent: AppThemeAccent.graphite);
+      final theme = StudioTheme.getThemeData(
+        accent: AppThemeAccent.graphite,
+        brightness: b,
+      );
+      expect(theme.scaffoldBackgroundColor, StudioColors.background);
+      expect(theme.colorScheme.surface, StudioColors.surface);
+      expect(theme.colorScheme.onSurface, StudioColors.textPrimary);
+    }
   });
 
   test('P0: onPrimary 对比度随强调色统一，且 ThemeData 与 StudioColors 一致', () {

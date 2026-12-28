@@ -66,15 +66,24 @@ class VsasrProject {
 class ProjectFileStore {
   const ProjectFileStore();
 
-  Future<void> save(String path, VsasrProject project) async {
+  Future<void> save(String path, VsasrProject project) =>
+      _write(path, project, autosave: false);
+
+  Future<void> _write(
+    String path,
+    VsasrProject project, {
+    required bool autosave,
+  }) async {
     final File target = File(path);
     final File temporary = File('$path.tmp');
     ensureValidSubtitleTimeline(
       project.result.segments,
       duration: project.result.duration,
     );
-    final String content = const JsonEncoder.withIndent('  ')
-        .convert(project.toJson());
+    final data = project.toJson();
+    // 仅私有草稿带编辑标记。旧版仅播放也会保存空快照，用户主动删完字幕则应可恢复。
+    if (autosave) data['recovery_edit'] = true;
+    final String content = const JsonEncoder.withIndent('  ').convert(data);
     await temporary.writeAsString('$content\n', flush: true);
     await temporary.rename(target.path);
   }
@@ -138,12 +147,15 @@ abstract interface class ProjectAutosaveStore {
 
 /// 把最近一次可恢复快照保存到应用支持目录。
 class FileProjectAutosaveStore implements ProjectAutosaveStore {
-  const FileProjectAutosaveStore({this.rootDirectory});
+  const FileProjectAutosaveStore({this.rootDirectory})
+    : _fileName = 'autosave.vsasr.json';
+
+  const FileProjectAutosaveStore._draft(this.rootDirectory, this._fileName);
 
   final Directory? rootDirectory;
 
   static const String _directoryName = 'recovery';
-  static const String _fileName = 'autosave.vsasr.json';
+  final String _fileName;
   static const String _sessionFileName = 'session.lock';
 
   Future<File> _file() async {
@@ -157,6 +169,15 @@ class FileProjectAutosaveStore implements ProjectAutosaveStore {
   Future<File> _sessionFile() async {
     final File file = await _file();
     return File(p.join(file.parent.path, _sessionFileName));
+  }
+
+  /// 重命名归档不会改变字幕实际写入时间，旧草稿也能显示原修改时间。
+  Future<DateTime?> lastModified() async {
+    try {
+      return await (await _file()).lastModified();
+    } on FileSystemException {
+      return null;
+    }
   }
 
   @override
@@ -184,10 +205,12 @@ class FileProjectAutosaveStore implements ProjectAutosaveStore {
     final File file = await _file();
     if (!await file.exists()) return null;
     try {
-      return await const ProjectFileStore().load(file.path);
-    } on Object {
-      // 自动保存是辅助数据。文件被外部截断或版本过旧时清掉，不能阻塞启动。
-      await clear();
+      final data = jsonDecode(await file.readAsString());
+      final project = VsasrProject.fromJson(data);
+      if (project.result.isEmpty && data['recovery_edit'] != true) return null;
+      return project;
+    } on FormatException {
+      // 旧格式或文件损坏不阻塞启动，也不要因读取失败就删除用户数据。
       return null;
     }
   }
@@ -195,7 +218,40 @@ class FileProjectAutosaveStore implements ProjectAutosaveStore {
   @override
   Future<void> save(VsasrProject project) async {
     final File file = await _file();
-    await const ProjectFileStore().save(file.path, project);
+    await const ProjectFileStore()._write(file.path, project, autosave: true);
+  }
+
+  /// 为即将被替换的文稿单独保存快照，不覆盖其它影片尚未保存的工作。
+  Future<FileProjectAutosaveStore> saveDraft(VsasrProject project) async {
+    final name = 'draft-${DateTime.now().microsecondsSinceEpoch}.vsasr.json';
+    final draft = FileProjectAutosaveStore._draft(rootDirectory, name);
+    await draft.save(project);
+    return draft;
+  }
+
+  /// 将上一个会话的编辑移出当前写入位置。原子改名后即使再次中断也能手动取回。
+  Future<FileProjectAutosaveStore> keepDraft() async {
+    final file = await _file();
+    final name = 'draft-${DateTime.now().microsecondsSinceEpoch}.vsasr.json';
+    await file.rename(p.join(file.parent.path, name));
+    return FileProjectAutosaveStore._draft(rootDirectory, name);
+  }
+
+  /// 只列文件名，用户查看时才读取可能很长的字幕。
+  Future<List<FileProjectAutosaveStore>> drafts() async {
+    final directory = (await _file()).parent;
+    final names = <String>[];
+    await for (final entry in directory.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if (entry is File && RegExp(r'^draft-\d+\.vsasr\.json$').hasMatch(name)) {
+        names.add(name);
+      }
+    }
+    names.sort((a, b) => b.compareTo(a));
+    return [
+      for (final name in names)
+        FileProjectAutosaveStore._draft(rootDirectory, name),
+    ];
   }
 
   @override

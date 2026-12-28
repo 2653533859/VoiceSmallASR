@@ -4,6 +4,8 @@ library;
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
@@ -22,7 +24,7 @@ class MediaImportChoice {
     required this.strategy,
     required this.autoOpen,
     this.autoTranscribe = true,
-    this.autoTranslate = true,
+    this.autoTranslate = false,
   });
 
   final MediaImportStrategy strategy;
@@ -42,7 +44,9 @@ class MediaImportDialog extends StatefulWidget {
     this.initialStrategy = MediaImportStrategy.link,
     this.initialAutoOpen = true,
     this.initialAutoTranscribe = true,
-    this.initialAutoTranslate = true,
+    this.initialAutoTranslate = false,
+    this.canTranscribe = true,
+    this.modelHint,
   });
 
   /// 待导入的媒体文件路径；多于一个即为批量导入。
@@ -51,15 +55,51 @@ class MediaImportDialog extends StatefulWidget {
   final bool initialAutoOpen;
   final bool initialAutoTranscribe;
   final bool initialAutoTranslate;
+  final bool canTranscribe;
+  final String? modelHint;
 
   @override
   State<MediaImportDialog> createState() => _MediaImportDialogState();
 }
 
 class _MediaImportDialogState extends State<MediaImportDialog> {
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_restoreDialogFocus);
+    // 系统文件选择器关闭时可能还没交还键盘焦点，让弹窗先接收 Esc 和 Tab。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      final scope = FocusScope.of(context);
+      if (!scope.hasFocus) scope.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_restoreDialogFocus);
+    super.dispose();
+  }
+
+  // macOS 面板关闭后窗口还可能短暂失活。首个按键先于焦点恢复时，
+  // 只补回当前弹窗的焦点，仍由 Flutter 自己处理取消和遍历。
+  KeyEventResult _restoreDialogFocus(KeyEvent event) {
+    final manager = FocusManager.instance;
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.escape ||
+            event.logicalKey == LogicalKeyboardKey.tab) &&
+        manager.primaryFocus == manager.rootScope &&
+        mounted &&
+        ModalRoute.isCurrentOf(context) == true) {
+      FocusScope.of(context).requestFocus();
+      manager.applyFocusChangesIfNeeded();
+    }
+    return KeyEventResult.ignored;
+  }
+
   late MediaImportStrategy _strategy = widget.initialStrategy;
   late bool _autoOpen = widget.initialAutoOpen;
-  late bool _autoTranscribe = widget.initialAutoTranscribe;
+  late bool _autoTranscribe = widget.canTranscribe && widget.initialAutoTranscribe;
   late bool _autoTranslate = widget.initialAutoTranslate;
 
   /// 批量导入不自动打开：一次打开 N 部影片没有意义，识别一律走后台流水线。
@@ -104,6 +144,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
     final String info = _getFileInfo();
 
     return AlertDialog(
+      scrollable: true,
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
       actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
@@ -157,7 +198,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             ),
             const SizedBox(height: 14),
             Text(
-              '请选择导入与存储策略：',
+              '媒体存放方式',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.warmTextSecondary),
             ),
             const SizedBox(height: 8),
@@ -166,8 +207,8 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             _buildStrategyCard(
               strategy: MediaImportStrategy.link,
               icon: CupertinoIcons.link,
-              title: '在原位置关联 (Reference) · 推荐',
-              subtitle: '不复制视频文件，仅在影视库条目中记录路径。极速导入且零硬盘占用；移动或删除原视频需重新定位。',
+              title: '在原位置关联 · 推荐',
+              subtitle: '不复制文件，移动原视频后需重新定位。',
             ),
             const SizedBox(height: 8),
 
@@ -175,8 +216,8 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             _buildStrategyCard(
               strategy: MediaImportStrategy.copy,
               icon: CupertinoIcons.doc_on_doc,
-              title: '拷贝迁移至影视库 (Copy to Library)',
-              subtitle: '将视频完整复制到影视库条目文件夹中。影视库自包含，移动整个资料库包时不丢失视频。',
+              title: '拷贝迁移至影视库',
+              subtitle: '保存独立副本，移动影视库时可一起带走。',
             ),
             const SizedBox(height: 12),
 
@@ -185,21 +226,26 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
               _buildOptionRow(
                 key: const Key('importAutoOpen'),
                 value: _autoOpen,
-                label: '导入后立即打开并开始识别字幕',
+                label: '导入后立即打开',
                 onChanged: (bool val) => setState(() => _autoOpen = val),
               ),
             _buildOptionRow(
               key: const Key('importAutoTranscribe'),
               value: _autoTranscribe,
-              label: '导入后自动识别字幕',
-              hint: _isBatch ? '批量导入在后台逐个识别，进度显示在影片卡片上' : null,
-              onChanged: (bool val) => setState(() => _autoTranscribe = val),
+              label: '在本机自动识别字幕',
+              hint: widget.modelHint ??
+                  (_isBatch ? '后台逐个识别，进度显示在影片卡片上' : '本机处理音视频，无需翻译服务'),
+              enabled: widget.canTranscribe,
+              onChanged: (bool val) => setState(() {
+                _autoTranscribe = val;
+                if (!val) _autoTranslate = false;
+              }),
             ),
             _buildOptionRow(
               key: const Key('importAutoTranslate'),
-              value: _autoTranslate,
-              label: '非中文字幕自动翻译为中文',
-              hint: '字幕文本会发送到「翻译」设置中的第三方服务',
+              value: _autoTranscribe && _autoTranslate,
+              label: '将非中文字幕翻译为中文（可选）',
+              hint: '发送字幕前会确认接收方。未配置时只保存原文。',
               enabled: _autoTranscribe,
               onChanged: (bool val) => setState(() => _autoTranslate = val),
             ),
@@ -234,7 +280,7 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
     );
   }
 
-  /// 一条勾选项。自动翻译在未勾选自动识别时禁用（灰态但保留选择）。
+  /// 一条勾选项。自动翻译在未勾选自动识别时禁用并清除选择。
   Widget _buildOptionRow({
     required Key key,
     required bool value,

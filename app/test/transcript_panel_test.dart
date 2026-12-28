@@ -95,7 +95,7 @@ void main() {
     );
 
     expect(find.text('字幕文稿'), findsOneWidget);
-    expect(find.text('2 段'), findsOneWidget);
+    expect(find.text('2 句'), findsOneWidget);
     expect(find.text('Speaker A'), findsOneWidget);
     expect(find.text('Hello world'), findsOneWidget);
     expect(find.text('你好世界'), findsOneWidget);

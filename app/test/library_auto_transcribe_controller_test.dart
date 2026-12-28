@@ -147,12 +147,14 @@ void main() {
       itemDirectory: zhDir.path,
       videoPath: '/tmp/zh.mp4',
       title: '中文片',
+      translate: true,
     );
     controller.enqueue(
       itemId: 'yue-1',
       itemDirectory: yueDir.path,
       videoPath: '/tmp/yue.mp4',
       title: '粤语片',
+      translate: true,
     );
     await waitIdle(controller);
 
@@ -207,6 +209,7 @@ void main() {
       itemDirectory: dir.path,
       videoPath: '/tmp/ja.mp4',
       title: '日语片',
+      translate: true,
     );
     await waitIdle(controller);
 
@@ -261,6 +264,7 @@ void main() {
       itemDirectory: dir.path,
       videoPath: '/tmp/ja2.mp4',
       title: '日语片二',
+      translate: true,
     );
     await waitIdle(controller);
 
@@ -300,6 +304,7 @@ void main() {
       itemDirectory: dir.path,
       videoPath: '/tmp/ja3.mp4',
       title: '日语片三',
+      translate: true,
     );
     await waitIdle(controller);
 
@@ -355,6 +360,68 @@ void main() {
     expect(File(p.join(badDir.path, 'video.zh.srt')).existsSync(), isFalse);
   });
 
+  test('翻译授权只复用同次导入、相同服务与范围的选择', () async {
+    var calls = 0;
+    final first = LibraryTranslationBatch(3);
+    Future<bool> accept() async {
+      calls++;
+      return true;
+    }
+    expect(await first.confirm('first/zh/2', accept), isTrue);
+    expect(await first.confirm('first/zh/2', () async => false), isTrue);
+    expect(await first.confirm('first/zh/0', accept), isTrue);
+    expect(await first.confirm('other/zh/2', () async => false), isFalse);
+    // “只保留原文”对本批剩余文件有效，换服务、切回已同意的设置也不能再问或发送。
+    expect(await first.confirm('other/zh/2', accept), isFalse);
+    expect(await first.confirm('third/zh/2', accept), isFalse);
+    expect(await first.confirm('first/zh/2', accept), isFalse);
+    expect(await LibraryTranslationBatch(1).confirm('first/zh/2', accept), isTrue);
+    expect(calls, 3);
+  });
+
+  test('前台与排队任务默认不装配翻译，拒绝外发后写入原文并释放服务', () async {
+    final provider = _ClosableFakeProvider();
+    var prepares = 0;
+    final source = _result(language: 'en', texts: ['Sunset']);
+    final controller = LibraryAutoTranscribeController(
+      transcribe: (path, {onUpdate, isCancelled}) async => source,
+      prepareTranslation: () async {
+        prepares++;
+        return LibraryAutoTranslationConfig(
+          provider: provider,
+          targetLanguage: 'zh-CN',
+          providerScope: 'offline',
+          confirmSend: (task, count) async => false,
+        );
+      },
+      cache: BatchTranslationCache(rootDirectory: tempDir),
+    );
+    addTearDown(controller.dispose);
+    final foreground = await seedItem('单片');
+    final background = await seedItem('排队');
+    await controller.saveRecognized(
+      itemId: '单片', itemDirectory: foreground.path,
+      videoPath: '/tmp/foreground.mp4', title: '单片', result: source,
+    );
+    controller.enqueue(
+      itemId: '排队', itemDirectory: background.path,
+      videoPath: '/tmp/background.mp4', title: '排队',
+    );
+    await waitIdle(controller);
+    expect(prepares, 0);
+    final report = await controller.saveRecognized(
+      itemId: '单片', itemDirectory: foreground.path,
+      videoPath: '/tmp/foreground.mp4', title: '单片', result: source,
+      translate: true,
+    );
+    expect(report.message, contains('已跳过翻译'));
+    expect(prepares, 1);
+    expect(provider.calls, 0);
+    expect(provider.closed, isTrue);
+    expect(readItem(foreground).subtitles.single.isOriginal, isTrue);
+    expect(readItem(background).subtitles.single.isOriginal, isTrue);
+  });
+
   test('批量翻译缓存命中时不调用第三方服务', () async {
     final Directory dir = await seedItem('缓存片');
     final BatchTranslationCache cache = BatchTranslationCache(
@@ -389,6 +456,7 @@ void main() {
             provider: provider,
             targetLanguage: 'zh-CN',
             providerScope: 'scope',
+            confirmSend: (_, _) async => fail('命中缓存不应询问外发'),
           ),
           cache: cache,
         );
@@ -399,6 +467,7 @@ void main() {
       itemDirectory: dir.path,
       videoPath: '/tmp/cache.mp4',
       title: '缓存片',
+      translate: true,
     );
     await waitIdle(controller);
 
@@ -440,6 +509,7 @@ void main() {
           itemDirectory: dir.path,
           videoPath: '/tmp/fg.mp4',
           title: '前台片',
+          translate: true,
           result: _result(language: 'ja', texts: <String>['こんばんは']),
         );
 
@@ -484,6 +554,40 @@ void main() {
     expect(saved.translated, isFalse);
     expect(saved.message, contains('未写入'));
     expect(File(p.join(dir.path, 'video.zh.srt')).existsSync(), isFalse);
+  });
+
+  test('识别末尾取消或字幕文件已存在，不写入迟到结果', () async {
+    final dir = await seedItem('保护');
+    var cancelled = false;
+    final controller = LibraryAutoTranscribeController(
+      transcribe: (path, {onUpdate, isCancelled}) async =>
+          _result(language: 'zh', texts: ['新内容']),
+      prepareTranslation: () async => null,
+    );
+    addTearDown(controller.dispose);
+    Future<({TranscriptionResult result, String? note})?> run({
+      bool cancel = false,
+    }) => controller.transcribeNow(
+      itemId: 'id-保护',
+      itemDirectory: dir.path,
+      videoPath: '/tmp/保护.mp4',
+      title: '保护',
+      isCancelled: () => cancelled,
+      beforeSave: (_) async {
+        cancelled = cancel;
+        return true;
+      },
+    );
+    expect(await run(cancel: true), isNull);
+    expect(controller.tasks, isEmpty);
+    expect(readItem(dir).subtitles, isEmpty);
+    cancelled = false;
+    final track = File(p.join(dir.path, 'video.zh.srt'));
+    await track.writeAsString('人工校对');
+    final output = await run();
+    expect(output?.note, contains('保留'));
+    expect(await track.readAsString(), '人工校对');
+    expect(readItem(dir).subtitles, isEmpty);
   });
 
   test('transcribeNow 手动识别：走手动通道立刻跑，默认不翻译，结果写轨并返回', () async {
@@ -594,6 +698,7 @@ void main() {
       itemDirectory: secondDir.path,
       videoPath: '/tmp/第二集.mp4',
       title: '第二集',
+      translate: true,
     );
     // 泵正卡在第一集的识别上，第二集此时还在排队。
     expect(pipelinePaths, <String>['/tmp/第一集.mp4']);
@@ -607,7 +712,7 @@ void main() {
           title: '第二集',
         );
     expect(output, isNotNull);
-    // 排队任务默认要翻译；日文又没配翻译服务 → 提示跳过，证明沿用了排队时的标记。
+    // 排队任务已显式勾选翻译；日文又没配翻译服务 → 提示跳过，证明沿用了排队时的标记。
     expect(output!.note, contains('未配置翻译服务'));
     expect(manualPaths, <String>['/tmp/第二集.mp4']);
     expect(controller.tasks.length, 2, reason: '复用排队任务，不另建一条');
@@ -776,13 +881,13 @@ void main() {
         ),
       ],
     );
-    Future<({bool ok, String? message})> save() => controller.saveTranslated(
+    Future<({bool ok, String? message})> save([String target = 'zh-CN']) => controller.saveTranslated(
       itemId: 'id-手动翻译片',
       itemDirectory: dir.path,
       videoPath: '/tmp/手动翻译片.mp4',
       title: '手动翻译片',
       result: translated,
-      targetLanguage: 'zh-CN',
+      targetLanguage: target,
     );
 
     final ({bool ok, String? message}) saved = await save();
@@ -806,5 +911,10 @@ void main() {
     // 再翻一次同目标语言：同文件名替换，不会越写越多。
     expect((await save()).ok, isTrue);
     expect(readItem(dir).subtitles, hasLength(2));
+    final original = File(p.join(dir.path, 'video.ja.srt'));
+    await original.writeAsString('原轨内容');
+    expect((await save('ja')).ok, isTrue);
+    expect(await original.readAsString(), '原轨内容');
+    expect(readItem(dir).subtitles.last.fileName, 'video.ja.translated.srt');
   });
 }

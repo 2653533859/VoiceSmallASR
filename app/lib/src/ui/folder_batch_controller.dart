@@ -91,7 +91,7 @@ class FolderBatchController extends ChangeNotifier {
   bool running = false;
   bool loading = false;
   bool paused = false;
-  bool translate = true;
+  bool translate = false;
   String format = 'srt';
   String language;
   String? outputDirectory;
@@ -169,7 +169,8 @@ class FolderBatchController extends ChangeNotifier {
       ..clear()
       ..addAll(restored);
     directory = snapshot.directory;
-    translate = snapshot.translate;
+    // 恢复本机队列不等于授权新一轮外发。
+    translate = false;
     language = kLanguages.contains(snapshot.language)
         ? snapshot.language
         : 'auto';
@@ -267,6 +268,7 @@ class FolderBatchController extends ChangeNotifier {
     _cancelRequested = false;
     _notify();
     FolderTranslation? translation;
+    String? translationNote;
     try {
       for (final item in _items) {
         if (_pauseRequested || _disposed) break;
@@ -297,8 +299,15 @@ class FolderBatchController extends ChangeNotifier {
           continue;
         }
         if (this.translate && translation == null) {
-          translation = await prepareTranslation();
-          if (translation == null || _pauseRequested || _disposed) break;
+          try {
+            translation = await prepareTranslation();
+          } on Object {
+            translationNote = '翻译服务不可用，已保留原文';
+          }
+          if (translation == null) {
+            this.translate = false;
+            translationNote ??= '已跳过翻译，只保存原文';
+          }
         }
         if (_pauseRequested || _disposed) break;
         try {
@@ -363,7 +372,7 @@ class FolderBatchController extends ChangeNotifier {
             item.status = FolderItemStatus.completed;
             final warning = _languageWarning(result, effectiveLanguage);
             final saved = '已保存：${p.basename(target.path)}';
-            item.detail = warning == null ? saved : '$saved\n$warning';
+            item.detail = [saved, warning, translationNote].whereType<String>().join('\n');
           }
         } catch (error) {
           if (_cancelRequested) {

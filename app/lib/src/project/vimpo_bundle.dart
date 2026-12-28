@@ -106,6 +106,26 @@ class VimpoItemMetadata {
   final List<Map<String, dynamic>> clips;
   final List<VimpoSubtitleMetadata> subtitles;
 
+  /// 同一条目有多条历史译轨时，与播放器一致，取最后写入的一条。
+  VimpoSubtitleMetadata? get originalTrack =>
+      subtitles.where((track) => track.isOriginal).lastOrNull ??
+      subtitles.firstOrNull;
+
+  VimpoSubtitleMetadata? get translatedTrack {
+    final original = originalTrack;
+    final other = subtitles.where(
+      (track) => !track.isOriginal && track.fileName != original?.fileName,
+    );
+    final translated = other
+        .where((track) => track.origin == 'translated')
+        .lastOrNull;
+    if (translated != null) return translated;
+    // 旧版双轨资料库只有 isOriginal 标记。多条未标注的备选轨道不猜测。
+    return original?.isOriginal == true && other.length == 1
+        ? other.single
+        : null;
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'clips': clips,
         if (cover != null) 'cover': cover,
@@ -157,68 +177,61 @@ Future<VsasrProject> loadVimpoBundle(Directory bundleDir) async {
   final Map<String, dynamic> json = jsonDecode(content) as Map<String, dynamic>;
   final VimpoItemMetadata metadata = VimpoItemMetadata.fromJson(json);
 
-  // 1. 查找原文字幕轨道
-  VimpoSubtitleMetadata? originalTrack;
-  VimpoSubtitleMetadata? translatedTrack;
-
-  for (final VimpoSubtitleMetadata sub in metadata.subtitles) {
-    if (sub.isOriginal) {
-      originalTrack = sub;
-    } else if (sub.origin == 'translated') {
-      translatedTrack = sub;
-    }
-  }
-
-  originalTrack ??= metadata.subtitles.isNotEmpty ? metadata.subtitles.first : null;
-
-  List<Segment> originalSegments = <Segment>[];
-  if (originalTrack != null) {
-    final File origFile = File(p.join(itemDir.path, originalTrack.fileName));
-    if (await origFile.exists()) {
-      final String srtText = await origFile.readAsString();
-      final TranscriptionResult parsed = parseSubtitleText(srtText, format: 'srt');
-      originalSegments = parsed.segments;
-    }
-  }
-
-  // 2. 如果有译文字轨，解析并对齐译文
-  if (translatedTrack != null && originalSegments.isNotEmpty) {
-    final File transFile = File(p.join(itemDir.path, translatedTrack.fileName));
-    if (await transFile.exists()) {
-      final String transText = await transFile.readAsString();
-      final TranscriptionResult parsedTrans = parseSubtitleText(transText, format: 'srt');
-      final List<Segment> transSegments = parsedTrans.segments;
-
-      final List<Segment> merged = <Segment>[];
-      for (int i = 0; i < originalSegments.length; i++) {
-        final Segment orig = originalSegments[i];
-        final String? trans = (i < transSegments.length) ? transSegments[i].text : null;
-        merged.add(orig.copyWith(translation: trans));
-      }
-      originalSegments = merged;
-    }
-  }
-
-  final String primaryLang = originalTrack?.languageCode ?? 'auto';
-  // item.json 的 duration 来自容器探测，实测普遍比原版 Vimpo（Whisper）字幕的末条
-  // 短 0.1～0.9 秒。照抄会让载入的项目自带「第 N 条字幕超出音频时长」，自动保存
-  // 直接失败、用户以为字幕坏了。字幕时间轴不会真的长过媒体，探测值偏短只是容器
-  // 舍入，因此取两者较大值，保证载入结果自洽。
-  final double lastSegmentEnd = originalSegments.isEmpty
-      ? 0.0
-      : originalSegments
-            .map((Segment segment) => segment.end)
-            .reduce(math.max);
-  final TranscriptionResult result = TranscriptionResult(
-    language: primaryLang,
-    duration: math.max(metadata.duration, lastSegmentEnd),
-    segments: originalSegments,
-  );
-
+  final result = await readVimpoSubtitles(itemDir, metadata);
   return VsasrProject(
     mediaPath: metadata.linkedVideo.isNotEmpty ? metadata.linkedVideo : null,
-    config: AsrConfig(language: primaryLang),
+    config: AsrConfig(language: result.language),
     result: result,
+  );
+}
+
+/// 外部片库可能缺译、加句或重排。只用同一毫秒起止范围配对，避免缺一句后整轨串行。
+Future<TranscriptionResult> readVimpoSubtitles(
+  Directory directory,
+  VimpoItemMetadata metadata,
+) async {
+  Future<List<Segment>> read(VimpoSubtitleMetadata? track) async {
+    if (track == null || p.basename(track.fileName) != track.fileName) {
+      return const [];
+    }
+    final file = File(p.join(directory.path, track.fileName));
+    if (!await file.exists()) return const [];
+    return parseSubtitleText(await file.readAsString(), format: 'srt').segments;
+  }
+
+  final original = metadata.originalTrack;
+  final target = metadata.translatedTrack;
+  var segments = await read(original);
+  final translations = await read(target);
+  int? unaligned;
+  if (translations.isNotEmpty) {
+    (int, int) time(Segment s) =>
+        ((s.start * 1000).round(), (s.end * 1000).round());
+    final byTime = {for (final cue in translations) time(cue): cue.text};
+    var matches = 0;
+    segments = segments
+        .map((s) {
+          final text = byTime.remove(time(s));
+          if (text == null) return s;
+          matches++;
+          return s.copyWith(translation: text);
+        })
+        .toList(growable: false);
+    if (matches != segments.length || matches != translations.length) {
+      unaligned = translations.length;
+    }
+  }
+
+  // 容器探测时长可能略短于末句，保留完整时间轴。
+  return TranscriptionResult(
+    language: original?.languageCode ?? 'auto',
+    translationLanguage: translations.isEmpty ? '' : target!.languageCode,
+    unalignedTranslationCount: unaligned,
+    duration: segments.fold<double>(
+      metadata.duration,
+      (end, s) => math.max(end, s.end),
+    ),
+    segments: segments,
   );
 }
 
@@ -241,7 +254,7 @@ Future<Directory> exportVimpoBundle({
   required Directory targetParentDir,
   required String bundleName,
   required VsasrProject project,
-  String? targetLanguage = 'zh-Hans',
+  String? targetLanguage,
   String? translationProvider = 'custom',
   String? translationModel = 'gemini-3.5-flash-lite',
 }) async {
@@ -266,15 +279,18 @@ Future<Directory> exportVimpoBundle({
   );
   final String origFileName = 'video.$origLang.srt';
   final String targetLangCode = _sanitizeSegment(
-    targetLanguage ?? 'zh-Hans',
-    fallback: 'zh-Hans',
+    targetLanguage ?? project.result.translationLanguage,
+    fallback: 'auto',
   );
-  final String transFileName = 'video.$targetLangCode.srt';
+  final String transFileName =
+      targetLangCode.toLowerCase() == origLang.toLowerCase()
+      ? 'video.$targetLangCode.translated.srt'
+      : 'video.$targetLangCode.srt';
 
   final List<VimpoSubtitleMetadata> subtitleTracks = <VimpoSubtitleMetadata>[];
 
   // 1. 写出原文字幕
-  final String origSrt = renderSubtitles(project.result, 'srt', bilingual: false);
+  final String origSrt = renderSubtitleTrack(project.result.segments);
   final File origFile = File(p.join(bundleDir.path, origFileName));
   await _writeTextAtomically(origFile, origSrt);
   subtitleTracks.add(
@@ -298,12 +314,11 @@ Future<Directory> exportVimpoBundle({
     (Segment s) => s.translation != null && s.translation!.trim().isNotEmpty,
   );
   if (hasTranslation) {
-    // 构造纯译文结果
-    final List<Segment> transOnlySegments = project.result.segments.map((Segment s) {
-      return s.copyWith(text: s.translation ?? '');
-    }).toList();
-    final TranscriptionResult transResult = project.result.copyWith(segments: transOnlySegments);
-    final String transSrt = renderSubtitles(transResult, 'srt', bilingual: false);
+    final transOnlySegments = project.result.segments
+        .where((s) => s.translation?.trim().isNotEmpty ?? false)
+        .map((s) => s.copyWith(text: s.translation))
+        .toList(growable: false);
+    final transSrt = renderSubtitleTrack(transOnlySegments);
     final File transFile = File(p.join(bundleDir.path, transFileName));
     await _writeTextAtomically(transFile, transSrt);
 
@@ -312,7 +327,7 @@ Future<Directory> exportVimpoBundle({
         fileName: transFileName,
         isOriginal: false,
         languageCode: targetLangCode,
-        lineCount: project.result.length,
+        lineCount: transOnlySegments.length,
         origin: 'translated',
         source: <String, dynamic>{
           'fullContext': true,

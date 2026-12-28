@@ -27,6 +27,7 @@ import 'package:vsasr_app/src/diagnostics/video_transcription_report.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
+import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 import 'package:vsasr_app/src/ui/transcription_task_scheduler.dart';
 
 /// 当前正在做什么。
@@ -146,18 +147,67 @@ class TranscribeController extends ChangeNotifier {
   AsrModelOption get currentModel => asrModelById(_config.modelId);
 
   /// 指定模型是否已在本地就绪。设置页用它逐项显示状态，不影响当前配置。
-  Future<bool> isModelReady(AsrModelOption option) =>
+  Future<bool> isModelReady(AsrModelOption option) async =>
       _models.isReady(option: option);
 
+  ModelInspection? inspectionFor(AsrModelOption option) =>
+      _models.inspectionFor(option);
+  ModelInspection? get currentInspection => inspectionFor(currentModel);
+
+  String get modelStatus {
+    if (_stage == JobStage.checkingModel) return '检查中…';
+    if (_activeFileTasks > 0 || _scheduler.active != null ||
+        _stage == JobStage.decoding ||
+        _stage == JobStage.transcribing) {
+      return '使用中';
+    }
+    if (_modelReady) return '已就绪';
+    return currentInspection?.status ?? '未就绪';
+  }
+
+  Future<String> modelDirectory() => _models.resolveRoot();
 
   /// 是否禁止自动联网下载模型。
   bool get offlineMode => _offlineMode;
+
+  /// 下载源会返回文件名、临时路径甚至堆栈。仅在模型界面展示可执行的提示。
+  String? get modelError {
+    final error = _errorText;
+    if (error == null || !_statusText.startsWith('模型')) return null;
+    if (error.contains('空间') || error.contains('No space left')) {
+      return '磁盘空间不足，请腾出空间后重试。';
+    }
+    if (error.contains('校验') || error.contains('解压') || _statusText == '模型检查失败') {
+      return '模型文件缺失或损坏，请重新扫描或修复。';
+    }
+    if (error.contains('下载') || error.contains('网络') ||
+        error.contains('SocketException') || error.contains('Timeout')) {
+      return '模型下载中断，请检查网络后重试。';
+    }
+    return '模型未能准备完成，请重试或切换模型。';
+  }
+
+  String get modelProgressLabel {
+    if (_statusText.contains('解压')) return '正在解压模型…';
+    if (_statusText.contains('镜像')) return '正在尝试备用下载源…';
+    if (_statusText.contains('下载')) {
+      final fraction = _progress;
+      return fraction == null
+          ? '正在下载模型…'
+          : '正在下载模型  ${(fraction.clamp(0, 1) * 100).round()}%';
+    }
+    return _statusText;
+  }
 
   /// 面向用户的一行状态说明（下载进度、识别进度等）。
   String get statusText => _statusText;
 
   /// 0~1 的进度；为 null 表示进度未知（应显示不确定进度条）。
   double? get progress => _progress;
+
+  /// 仅在模型接收完整个音频块后前进，不能用解码位置或最后一句的时间估算。
+  Duration get processedAudio => _processedAudio;
+  Duration _processedAudio = Duration.zero;
 
   /// 最近一次错误，已是可直接展示的中文文案。
   String? get errorText => _errorText;
@@ -168,7 +218,7 @@ class TranscribeController extends ChangeNotifier {
   /// 最近一次识别结果。
   TranscriptionResult? get result => _result;
 
-  /// 当前项目快照的递增版本。首页用它区分识别进度通知与需要自动保存的变更。
+  /// 仅未持久化的编辑递增。载入项目、恢复草稿和播放已有字幕不产生新编辑。
   int get projectRevision => _projectRevision;
 
   /// 当前结果的可持久化项目快照。
@@ -209,8 +259,7 @@ class TranscribeController extends ChangeNotifier {
     _performanceReport = null;
     _progress = null;
     _errorText = null;
-    _statusText = '项目已打开：${project.result.length} 段字幕';
-    _markProjectChanged();
+    _statusText = '项目已打开：${project.result.subtitleCount}';
     notifyListeners();
   }
 
@@ -229,10 +278,12 @@ class TranscribeController extends ChangeNotifier {
 
   /// 接收外部导入的带时间轴字幕；可选地把当前项目绑定到指定媒体。
   /// [statusText] 用于后台识别结果上屏时替换默认的「字幕已导入」文案。
+  /// 播放文件已有的字幕、读取缓存时将 [markProjectChange] 设为 false。
   void applyImportedResult(
     TranscriptionResult imported, {
     String? mediaPath,
     String? statusText,
+    bool markProjectChange = true,
   }) {
     if (busy) throw StateError('识别进行中，暂时不能导入字幕');
     ensureValidSubtitleTimeline(imported.segments, duration: imported.duration);
@@ -246,8 +297,8 @@ class TranscribeController extends ChangeNotifier {
     _performanceReport = null;
     _progress = null;
     _errorText = null;
-    _statusText = statusText ?? '字幕已导入：${imported.length} 段';
-    _markProjectChanged();
+    _statusText = statusText ?? '字幕已导入：${imported.subtitleCount}';
+    if (markProjectChange) _markProjectChanged();
     notifyListeners();
   }
 
@@ -311,20 +362,54 @@ class TranscribeController extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  /// 检查模型是否就绪。启动时调一次。
-  Future<void> refreshModel() async {
+  /// 设置重开、从 Finder 返回或正在准备识别时，重新读取本机状态。
+  /// 只同步模型信息，不能覆盖正在播放的项目或其它任务的错误提示。
+  Future<void> scanLocalModel({bool verify = false}) async {
+    if (busy || _scheduler.active != null || _disposed) return;
+    final model = currentModel;
+    try {
+      final scan = await _models.inspect(option: model, verify: verify);
+      if (_disposed || busy || _scheduler.active != null || currentModel.id != model.id) return;
+      _modelReady = scan.ready;
+      _modelBytes = scan.bytes;
+      if (scan.ready && modelError != null) {
+        _errorText = null;
+        _statusText = '模型就绪';
+      } else if (!scan.ready && _statusText == '模型文件校验通过') {
+        _statusText = scan.status;
+      }
+      notifyListeners();
+    } on FileSystemException {
+      // 暂时无法读取目录时仍可操作播放器，手动扫描会给出原因。
+    }
+  }
+
+  /// 启动时只检查所需文件，用户主动检查时再读取并校验内容。
+  Future<void> refreshModel({bool verify = false}) async {
+    if (busy || _scheduler.active != null || _disposed) return;
+    final model = currentModel;
     _stage = JobStage.checkingModel;
     _errorText = null;
     notifyListeners();
     try {
-      _modelReady = await _models.isReady(option: currentModel);
-      _modelBytes = 0;
-      _statusText = _modelReady ? '模型就绪' : '首次使用需要下载模型';
-      if (_modelReady) unawaited(_updateModelBytes());
+      final scan = await _models.inspect(option: model, verify: verify);
+      _modelReady = scan.ready;
+      _modelBytes = scan.bytes;
+      if (!_modelReady && _ownsPool) await _clearWorkers();
+      if (verify && scan.damaged.isNotEmpty) {
+        _statusText = '模型检查失败';
+        _errorText = '检查模型失败：${scan.detail.isEmpty ? scan.status : scan.detail}';
+      } else {
+        _statusText = !_modelReady
+            ? scan.uninstalled ? '首次使用需要下载模型' : scan.detail
+            : verify ? '模型文件校验通过' : '模型就绪';
+      }
     } on Object catch (error) {
       _modelReady = false;
       _modelBytes = 0;
+      _statusText = '模型检查失败';
       _errorText = '检查模型失败：$error';
+      if (_ownsPool) await _clearWorkers();
     } finally {
       _stage = JobStage.idle;
       notifyListeners();
@@ -344,6 +429,7 @@ class TranscribeController extends ChangeNotifier {
     notifyListeners();
     try {
       await _clearingWorkers;
+      if (!_modelReady && _ownsPool) await _clearWorkers();
       if (_disposed || generation != _cancelGeneration) return;
       final Transcriber worker = await _pool.acquire(
         config: _config,
@@ -356,12 +442,13 @@ class TranscribeController extends ChangeNotifier {
       }
       _pool.release(worker);
       _modelReady = true;
-      unawaited(_updateModelBytes());
+      await _syncPreparedModel();
       _statusText = '模型就绪';
       _progress = null;
     } on Object catch (error) {
       if (_disposed || generation != _cancelGeneration) return;
       _errorText = _humanize(error);
+      await _syncPreparedModel(failed: true);
       _statusText = '模型准备失败';
       _progress = null;
     } finally {
@@ -426,10 +513,11 @@ class TranscribeController extends ChangeNotifier {
     notifyListeners();
     try {
       await _models.ensure(option: target, progress: _onModelProgress);
+      await _syncPreparedModel(refreshReady: true);
       _statusText = '${target.label} 已下载';
     } on Object catch (error) {
       _errorText = _humanize(error);
-      _statusText = '${target.label} 下载失败';
+      _statusText = '模型下载失败 · ${target.label}';
     } finally {
       _progress = null;
       _stage = JobStage.idle;
@@ -466,6 +554,7 @@ class TranscribeController extends ChangeNotifier {
       } else {
         await _models.deleteModel(target);
       }
+      await _models.inspect(option: target ?? currentModel);
       _statusText = target == null ? '模型已删除' : '${target.label} 已删除';
     } on Object catch (error) {
       _errorText = _humanize(error);
@@ -482,12 +571,16 @@ class TranscribeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _updateModelBytes() async {
+  Future<void> _syncPreparedModel({bool failed = false, bool refreshReady = false}) async {
     try {
-      final int bytes = await _models.usedBytes();
-      if (_disposed || !_modelReady) return;
-      _modelBytes = bytes;
-      notifyListeners();
+      final model = currentModel;
+      final scan = await _models.inspect(
+        option: model,
+        verify: failed && (_errorText?.contains('校验') ?? false),
+      );
+      if (_disposed || model.id != currentModel.id) return;
+      _modelBytes = scan.bytes;
+      if (failed || refreshReady) _modelReady = scan.ready;
     } on Object {
       // 占用空间只是展示信息，统计失败不应让已就绪的模型变成不可用。
     }
@@ -503,11 +596,17 @@ class TranscribeController extends ChangeNotifier {
     bool markProjectChange = true,
   }) async {
     if (busy || _sameConfig(_config, config)) return;
+    final modelChanged = _config.modelId != config.modelId;
     _config = config;
+    if (modelChanged) {
+      _modelReady = false;
+      _modelBytes = 0;
+    }
     _performanceReport = null;
-    if (markProjectChange && _result != null) _markProjectChanged();
+    if (markProjectChange && _result?.isEmpty == false) _markProjectChanged();
     notifyListeners();
     if (_ownsPool) await _clearWorkers();
+    if (modelChanged && !_disposed && _ownsPool && !busy) await refreshModel();
   }
 
   /// 改识别语言。池模式下下一次识别将按需启动新语言的 worker。
@@ -521,9 +620,10 @@ class TranscribeController extends ChangeNotifier {
     required AsrConfig config,
     bool Function()? isCancelled,
     double? mediaDuration,
+    String? mediaPath,
   }) async {
     final double limit = mediaDuration ?? _result?.duration ?? 0;
-    final path = _filePath;
+    final path = mediaPath ?? _filePath;
     if (_disposed || busy || path == null) throw StateError('当前无法重新识别');
     if (!start.isFinite ||
         !end.isFinite ||
@@ -752,9 +852,9 @@ class TranscribeController extends ChangeNotifier {
       // 写回主状态，供首页预览/导出
       _result = result;
       _performanceReport = report;
-      _statusText = '识别完成：${result.length} 段';
+      _statusText = '识别完成：${result.subtitleCount}';
       _progress = 1;
-      _markProjectChanged();
+      if (!result.isEmpty) _markProjectChanged();
       unawaited(
         telemetry?.capture(
           'asr_finished',
@@ -853,9 +953,9 @@ class TranscribeController extends ChangeNotifier {
         _result = result;
         _elapsed = report.elapsed;
         _performanceReport = report;
-        _statusText = '识别完成：${result.length} 段';
+        _statusText = '识别完成：${result.subtitleCount}';
         _progress = 1;
-        _markProjectChanged();
+        if (!result.isEmpty) _markProjectChanged();
         notifyListeners();
       }
       unawaited(
@@ -934,6 +1034,7 @@ class TranscribeController extends ChangeNotifier {
     }
     final int generation = _cancelGeneration;
     final DateTime requestedAt = DateTime.now();
+    _processedAudio = Duration.zero;
     TranscriptionTaskLease? lease;
     DateTime startedAt = requestedAt;
     LiveSession? session;
@@ -1170,6 +1271,9 @@ class TranscribeController extends ChangeNotifier {
           throw StateError('视频字幕转写已取消');
         }
         processedSamples += decoded.samples.length;
+        _processedAudio =
+            effectiveStartAt +
+            Duration(microseconds: processedSamples * 1000000 ~/ kSampleRate);
         lastProgressAt = DateTime.now();
         sampleRss();
         _progress = null;
@@ -1216,7 +1320,7 @@ class TranscribeController extends ChangeNotifier {
       );
       onUpdate?.call(result);
       _progress = 1;
-      _statusText = '$taskLabel完成：${result.length} 段';
+      _statusText = '$taskLabel完成：${result.subtitleCount}';
       completedSuccessfully = true;
       emitReport(true);
       return result;
@@ -1422,8 +1526,9 @@ class TranscribeController extends ChangeNotifier {
   ///
   /// [provider] 由界面或调用方创建，API Key 的读取和 provider 生命周期不放进
   /// 状态机。翻译失败时保留已经成功返回的译文，方便继续校对或重试。
-  Future<void> translateCurrentResult(
+  Future<TranscriptionResult?> translateCurrentResult(
     TranslationProvider provider, {
+    bool replaceExisting = false,
     String targetLanguage = 'ZH',
     int batchSize = 8,
     int initialBatchSize = 1,
@@ -1432,7 +1537,7 @@ class TranscribeController extends ChangeNotifier {
     Duration retryDelay = const Duration(milliseconds: 250),
     int contextWindowSize = 15,
   }) async {
-    if (busy) return;
+    if (busy) return null;
     final int generation = _cancelGeneration;
     final TranscriptionResult? source = _result;
     if (source == null) throw StateError('还没有可翻译的识别结果');
@@ -1449,13 +1554,16 @@ class TranscribeController extends ChangeNotifier {
         batchSize: batchSize,
         initialBatchSize: initialBatchSize,
         maxConcurrentBatches: maxConcurrentBatches,
-        skipTranslated: true,
+        skipTranslated: !replaceExisting,
         maxRetries: maxRetries,
         retryDelay: retryDelay,
         contextWindowSize: contextWindowSize,
         isCancelled: () => _disposed || generation != _cancelGeneration,
         onPartialResult: (TranscriptionResult partial, int done, int total) {
-          if (_disposed || generation != _cancelGeneration) return;
+          // 重译整轨时暂存新批次，出错或取消后仍可继续使用原来的译文。
+          if (replaceExisting || _disposed || generation != _cancelGeneration) {
+            return;
+          }
           _result = partial;
           _markProjectChanged();
           notifyListeners();
@@ -1468,15 +1576,20 @@ class TranscribeController extends ChangeNotifier {
           notifyListeners();
         },
       );
-      if (_disposed || generation != _cancelGeneration) return;
+      if (_disposed || generation != _cancelGeneration) return null;
       _result = translated;
+      if (replaceExisting && !identical(source, translated)) {
+        _markProjectChanged();
+      }
       _progress = 1;
-      _statusText = '翻译完成：${translated.length} 段';
+      _statusText = '翻译完成：${translated.subtitleCount}';
+      return translated;
     } on Object catch (error) {
-      if (_disposed || generation != _cancelGeneration) return;
+      if (_disposed || generation != _cancelGeneration) return null;
       _errorText = _humanize(error);
       _progress = null;
       _statusText = '翻译失败';
+      return null;
     } finally {
       _stage = JobStage.idle;
       notifyListeners();

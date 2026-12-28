@@ -1,11 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/translation_secrets.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
+import 'package:vsasr_app/src/ui/player/player_recognition_dialog.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_translate_settings_view.dart';
@@ -24,6 +26,95 @@ void main() {
         secrets: TranslationSecrets(store: _FakeSecretStore()),
       );
 
+  Future<void> expand(WidgetTester tester, String title) async {
+    final button = find.text(title);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('窄屏准备窗口可直接导入，也可改用已装模型离线识别', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 275));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    writeFakeModel(workspace.path);
+    final repo = createRepo();
+    final downloads = <bool>[];
+    final controller = TranscribeController(
+      config: AsrConfig(modelId: 'whisper-turbo'),
+      decoder: FakeDecoder(),
+      models: ModelManager(root: workspace.path),
+      launch:
+          ({
+            required AsrConfig config,
+            required bool allowDownload,
+            required ModelProgress onModelProgress,
+          }) async {
+            downloads.add(allowDownload);
+            return FakeTranscriber();
+          },
+    );
+    addTearDown(controller.shutdown);
+    await controller.refreshModel();
+    expect(controller.modelReady, isFalse);
+    PlayerModelAction? action;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                action = await showDialog<PlayerModelAction>(
+                  context: context,
+                  builder: (_) => PlayerModelSetup(
+                    controller: controller,
+                    repository: repo,
+                    title: '一段尚未配置翻译服务的很长很长很长的片名.mp4',
+                    destination: '完成后缓存到本机，可另行导出字幕文件。',
+                  ),
+                );
+              },
+              child: const Text('识别字幕'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    await tap(find.text('识别字幕'));
+    await tap(find.byKey(const Key('setupImportSubtitle')));
+    expect(action, PlayerModelAction.importFile);
+    expect(controller.modelReady, isFalse);
+    expect(downloads, isEmpty);
+
+    await tap(find.text('识别字幕'));
+    await tap(find.byKey(const Key('playerModelChoice')));
+    await tap(find.text('SenseVoice Small').last);
+    expect(find.text('已安装'), findsOneWidget);
+    await tap(find.text('自动检测').first);
+    await tester.scrollUntilVisible(
+      find.text('粤语'),
+      80,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tap(find.text('粤语').last);
+    expect(downloads, isEmpty);
+    expect(controller.language, 'auto');
+    await tap(find.byKey(const Key('setupRecognize')));
+    expect(action, PlayerModelAction.recognize);
+    expect(downloads, [false]);
+    expect(controller.modelReady, isTrue);
+    final saved = await repo.loadConfig();
+    expect(saved.language, 'yue');
+    expect(saved.modelId, 'sense-voice-small');
+  });
+
   testWidgets('VimpoSpeechSettingsView 渲染模型管理与识别分句参数', (WidgetTester tester) async {
     writeFakeModel(workspace.path);
     final controller = TranscribeController(
@@ -36,6 +127,7 @@ void main() {
       }) async => FakeTranscriber(),
     );
     await controller.refreshModel();
+    final repo = createRepo();
     addTearDown(controller.shutdown);
 
     await tester.pumpWidget(
@@ -43,20 +135,76 @@ void main() {
         home: Scaffold(
           body: VimpoSpeechSettingsView(
             controller: controller,
-            repository: createRepo(),
+            repository: repo,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('语音识别'), findsOneWidget);
+    expect(find.text('本机识别'), findsOneWidget);
     expect(find.text('模型管理'), findsOneWidget);
-    expect(find.text('SenseVoice-Small (int8 ONNX)'), findsOneWidget);
-    expect(find.textContaining('状态：已就绪'), findsOneWidget);
+    expect(find.text('SenseVoice Small'), findsOneWidget);
+    expect(find.textContaining('已就绪'), findsWidgets);
+    expect(find.text('下载镜像源'), findsNothing);
+    expect(find.text('推理线程数'), findsNothing);
+    await expand(tester, '高级识别选项');
     expect(find.text('下载镜像源'), findsOneWidget);
+    expect(find.text('仅使用本机模型'), findsOneWidget);
     expect(find.text('默认语音语言'), findsOneWidget);
-    expect(find.text('微弱声音优化预设 (+6 dB)'), findsOneWidget);
+    expect(find.text('增强轻声对白'), findsOneWidget);
+    await expand(tester, '仅使用本机模型');
+    expect(controller.offlineMode, isTrue);
+    expect(await repo.loadOfflineMode(), isTrue);
+    await expand(tester, '高级识别选项');
+    expect(find.text('仅使用本机模型'), findsNothing);
+    expect(controller.offlineMode, isTrue);
+  });
+
+  testWidgets('切换模型会保存选择，未下载时可以稍后处理并切回本地模型', (tester) async {
+    writeFakeModel(workspace.path);
+    final repo = createRepo();
+    final controller = TranscribeController(
+      config: AsrConfig(inputGainDb: 3),
+      models: ModelManager(root: workspace.path),
+      offlineMode: true,
+    );
+    addTearDown(controller.shutdown);
+    await controller.refreshModel();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VimpoSpeechSettingsView(
+            controller: controller,
+            repository: repo,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.modelReady, isTrue);
+    expect(find.bySemanticsLabel('切换识别模型'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('chooseAsrModel')));
+    await tester.pumpAndSettle();
+    Future<void> select(String id) async {
+      final tile = find.byKey(Key('asrModelTile-$id'));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+
+    await select('whisper-tiny');
+    expect(controller.modelReady, isFalse);
+    expect(controller.modelBytes, 0);
+    expect(find.text('下载识别模型？'), findsOneWidget);
+    await tester.tap(find.text('稍后'));
+    await tester.pumpAndSettle();
+    expect((await repo.loadConfig()).modelId, 'whisper-tiny');
+    expect(controller.config.inputGainDb, 3);
+    await select('sense-voice-small');
+    expect(controller.modelReady, isTrue);
+    expect((await repo.loadConfig()).modelId, 'sense-voice-small');
+    expect(find.text('下载识别模型？'), findsNothing);
   });
 
   testWidgets('VimpoAiSettingsView 渲染 OpenAI-Compatible 接口配置与快捷预设', (WidgetTester tester) async {
@@ -71,18 +219,39 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('AI 服务'), findsOneWidget);
+    expect(find.text('翻译服务'), findsOneWidget);
     expect(find.text('服务商快捷预设'), findsOneWidget);
-    expect(find.text('DeepSeek (推荐高性价比)'), findsOneWidget);
-    expect(find.text('Base URL / Endpoint'), findsOneWidget);
-    expect(find.text('API Key'), findsOneWidget);
-    expect(find.text('Model Name'), findsOneWidget);
+    expect(find.text('DeepSeek'), findsOneWidget);
+    expect(find.text('服务地址'), findsOneWidget);
+    expect(find.text('服务密钥（API Key）'), findsOneWidget);
+    expect(find.text('模型名称'), findsOneWidget);
     expect(find.text('测试连接'), findsOneWidget);
     expect(find.text('保存配置'), findsNothing);
 
-    await tester.tap(find.text('DeepSeek (推荐高性价比)'));
+    await tester.tap(find.text('DeepSeek'));
     await tester.pumpAndSettle();
     expect(find.text('已自动保存'), findsOneWidget);
+  });
+
+  testWidgets('无效服务地址不发请求、不泄露输入，也不会清除已保存的密钥', (tester) async {
+    final repo = createRepo();
+    await repo.translationSecrets.saveApiKey('example-only');
+    final original = await repo.loadTranslationApiSettings();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: VimpoAiSettingsView(repository: repo)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'not-a-host?hidden=true');
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.text('请检查服务地址'), findsOneWidget);
+    await tester.ensureVisible(find.text('测试连接'));
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('地址或请求头无效'), findsOneWidget);
+    expect(find.text('正在测试…'), findsNothing);
+    expect((await repo.loadTranslationApiSettings()).endpoint, original.endpoint);
+    expect(await repo.translationSecrets.readApiKey(), 'example-only');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('VimpoAiSettingsView 输入后防抖自动保存，切页销毁前立即落盘不丢失',
@@ -134,17 +303,41 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('翻译'), findsOneWidget);
+    expect(find.text('翻译偏好'), findsOneWidget);
     expect(find.text('翻译目标语言'), findsOneWidget);
-    expect(find.text('联系上下全文翻译 (Full-Context)'), findsOneWidget);
+    expect(find.text('参考上下文'), findsOneWidget);
+    expect(find.textContaining('Vimpo'), findsNothing);
+    expect(find.text('系统提示词'), findsNothing);
+    expect(find.text('最高并发数'), findsNothing);
+    await expand(tester, '高级翻译选项');
     expect(find.text('思考强度'), findsOneWidget);
     expect(find.text('最高并发数'), findsOneWidget);
-    expect(find.text('智能翻译提示词 (Prompt Template)'), findsOneWidget);
+    expect(find.text('自定义翻译提示词'), findsOneWidget);
     expect(find.text('提示词模板（%@ 代表目标语言）'), findsOneWidget);
-    expect(find.text('固定专有名词术语表 (Glossary)'), findsOneWidget);
+    expect(find.text('术语表'), findsOneWidget);
     expect(find.text('高级请求选项'), findsOneWidget);
     expect(find.text('自定义请求头（可选）'), findsOneWidget);
     expect(find.text('保存翻译设置'), findsNothing);
+  });
+
+  testWidgets('切换翻译目标后播放器收到与实际保存一致的语言', (tester) async {
+    final repository = createRepo();
+    final savedLanguages = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: VimpoTranslateSettingsView(
+          repository: repository,
+          onTargetLanguageSaved: savedLanguages.add,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('简体中文').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('日本語').last);
+    await tester.pumpAndSettle();
+    expect(savedLanguages, ['ja']);
+    expect((await repository.loadTranslationApiSettings()).targetLanguage, 'ja');
   });
 
   testWidgets('VimpoTranslateSettingsView 未改动的默认提示词不落成自定义 Prompt',
@@ -164,7 +357,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('恢复默认 Prompt'));
+    await expand(tester, '高级翻译选项');
+    await tester.tap(find.text('恢复默认'));
     await tester.pumpAndSettle();
 
     // 未改动默认文案时不应把它落成自定义提示词，否则会盖住内置模板兜底。
@@ -203,6 +397,34 @@ void main() {
     await tester.tap(find.byKey(const Key('settingsTab_speech')));
     await tester.pumpAndSettle();
     expect(find.text('模型管理'), findsOneWidget);
+    await expand(tester, '高级识别选项');
+    expect(find.bySemanticsLabel('推理线程数'), findsOneWidget);
+
+    // macOS 在弹窗外收到滑块的浮层节点时，可能拒绝整页的读屏更新。
+    final localOverlay = find.descendant(
+      of: find.byType(VimpoSettingsHubView),
+      matching: find.byType(Overlay),
+    );
+    final sliders = find.descendant(
+      of: localOverlay,
+      matching: find.byType(Slider),
+    );
+    expect(sliders, findsOneWidget);
+    await tester.ensureVisible(sliders);
+    await tester.pumpAndSettle();
+    final track = tester.getRect(sliders);
+    await tester.tapAt(Offset(track.left + track.width * 3 / 7, track.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text('4 线程'), findsOneWidget);
+    final control = find.descendant(
+      of: sliders,
+      matching: find.byType(OverlayPortal),
+    );
+    Focus.of(tester.element(control)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('3 线程'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('settingsTab_ai')));
     await tester.pumpAndSettle();
@@ -211,6 +433,13 @@ void main() {
     await tester.tap(find.byKey(const Key('settingsTab_translate')));
     await tester.pumpAndSettle();
     expect(find.text('翻译目标语言'), findsOneWidget);
+    await expand(tester, '高级翻译选项');
+    expect(find.bySemanticsLabel('最高并发数'), findsOneWidget);
+    expect(sliders, findsNWidgets(2));
+    await tester.tap(find.byKey(const Key('settingsTab_speech')));
+    await tester.pumpAndSettle();
+    await expand(tester, '高级识别选项');
+    expect(find.text('3 线程'), findsOneWidget);
   });
 }
 

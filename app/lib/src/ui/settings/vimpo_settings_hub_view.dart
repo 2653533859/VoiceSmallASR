@@ -1,10 +1,9 @@
-/// 统一设置中心：内部分段页签（通用 / 语音识别 / AI 服务 / 翻译）。
+/// 统一设置中心：内部分段页签（通用 / 本机识别 / 翻译服务 / 翻译偏好）。
 library;
 
 import 'package:flutter/cupertino.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
-import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_ai_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_general_settings_view.dart';
 import 'package:vsasr_app/src/ui/settings/vimpo_speech_settings_view.dart';
@@ -16,9 +15,9 @@ import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 enum VimpoSettingsTab {
   general('通用', CupertinoIcons.slider_horizontal_3),
-  speech('语音识别', CupertinoIcons.waveform),
-  ai('AI 服务', CupertinoIcons.sparkles),
-  translate('翻译', CupertinoIcons.globe);
+  speech('本机识别', CupertinoIcons.waveform),
+  ai('翻译服务', CupertinoIcons.link),
+  translate('翻译偏好', CupertinoIcons.globe);
 
   const VimpoSettingsTab(this.label, this.icon);
   final String label;
@@ -35,6 +34,8 @@ class VimpoSettingsHubView extends StatefulWidget {
     this.currentVersion = '',
     this.uiLanguage = UiLanguage.system,
     this.onUiLanguageChanged,
+    this.onTargetLanguageSaved,
+    this.onManageSubtitleCache,
     this.onSwitchLibrary,
     this.onCreateLibrary,
   });
@@ -46,15 +47,33 @@ class VimpoSettingsHubView extends StatefulWidget {
   final String currentVersion;
   final UiLanguage uiLanguage;
   final ValueChanged<UiLanguage>? onUiLanguageChanged;
+  final ValueChanged<String>? onTargetLanguageSaved;
+  final VoidCallback? onManageSubtitleCache;
   final VoidCallback? onSwitchLibrary;
   final VoidCallback? onCreateLibrary;
 
   @override
-  State<VimpoSettingsHubView> createState() => _VimpoSettingsHubViewState();
+  State<VimpoSettingsHubView> createState() => VimpoSettingsHubViewState();
 }
 
-class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
+class VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
   late VimpoSettingsTab _tab = widget.initialTab;
+  final _modelHeader = GlobalKey();
+
+  void showModels() {
+    if (_tab != VimpoSettingsTab.speech) {
+      setState(() => _tab = VimpoSettingsTab.speech);
+      return;
+    }
+    final header = _modelHeader.currentContext;
+    if (header != null) {
+      Scrollable.maybeOf(header)?.position.animateTo(
+        0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -62,93 +81,59 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // 顶部居中分段页签栏（Apple Glass 磨砂顶栏）
-        AppleGlassSurface(
-          borderRadius: BorderRadius.zero,
-          border: Border(
-            bottom: BorderSide(color: StudioColors.glassBorder, width: 0.8),
+        Container(
+          decoration: BoxDecoration(
+            color: StudioColors.chromePanel,
+            border: Border(
+              bottom: BorderSide(color: StudioColors.glassBorder, width: .8),
+            ),
           ),
-          padding: const EdgeInsets.fromLTRB(28, 14, 28, 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: kSettingsMaxWidth),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
               child: Row(
-                children: <Widget>[
-                  Text(
-                    '设置',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: StudioColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(width: 20),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: StudioColors.glassSurface,
-                          borderRadius: BorderRadius.circular(StudioRadius.xl),
-                          border: Border.all(
-                            color: StudioColors.glassBorder,
-                            width: 0.8,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final tab in VimpoSettingsTab.values)
+                    AppleInteractiveSurface(
+                      key: Key('settingsTab_${tab.name}'),
+                      borderRadius: BorderRadius.circular(7),
+                      selected: _tab == tab,
+                      selectedColor: StudioColors.textPrimary.withValues(
+                        alpha: .10,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 6,
+                        horizontal: 14,
+                      ),
+                      onTap: () => setState(() => _tab = tab),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            tab.icon,
+                            size: 20,
+                            color: _tab == tab
+                                ? StudioColors.primaryBright
+                                : StudioColors.textSecondary,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: VimpoSettingsTab.values.map((VimpoSettingsTab tab) {
-                            final bool selected = _tab == tab;
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 2),
-                              child: AppleInteractiveSurface(
-                                key: Key('settingsTab_${tab.name}'),
-                                borderRadius: BorderRadius.circular(StudioRadius.md),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                                selected: selected,
-                                selectedColor:
-                                    StudioColors.primary.withValues(alpha: 0.16),
-                                selectedBorder: Border.all(
-                                  color: StudioColors.primary.withValues(alpha: 0.3),
-                                  width: 0.8,
-                                ),
-                                onTap: () => setState(() => _tab = tab),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    Icon(
-                                      tab.icon,
-                                      size: 14,
-                                      color: selected
-                                          ? StudioColors.primary
-                                          : StudioColors.warmTextTertiary,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      tab.label,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: selected
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
-                                        color: selected
-                                            ? StudioColors.primary
-                                            : StudioColors.textSecondary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
+                          const SizedBox(height: 4),
+                          Text(
+                            tab.label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: _tab == tab
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                              color: _tab == tab
+                                  ? StudioColors.textPrimary
+                                  : StudioColors.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -172,28 +157,33 @@ class _VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                 ),
               );
             },
-            child: KeyedSubtree(
+            // 数值滑块的浮层随当前标签一起切换，避免留在弹窗外的读屏树中。
+            child: Overlay.wrap(
               key: ValueKey<VimpoSettingsTab>(_tab),
+              clipBehavior: Clip.none,
               child: switch (_tab) {
                 VimpoSettingsTab.general => VimpoGeneralSettingsView(
-                    currentLibraryPath: widget.currentLibraryPath ?? '',
-                    currentVersion: widget.currentVersion,
-                    repository: widget.repository,
-                    uiLanguage: widget.uiLanguage,
-                    onUiLanguageChanged: widget.onUiLanguageChanged,
-                    onSwitchLibrary: widget.onSwitchLibrary,
-                    onCreateLibrary: widget.onCreateLibrary,
-                  ),
+                  currentLibraryPath: widget.currentLibraryPath ?? '',
+                  currentVersion: widget.currentVersion,
+                  repository: widget.repository,
+                  uiLanguage: widget.uiLanguage,
+                  onUiLanguageChanged: widget.onUiLanguageChanged,
+                  onSwitchLibrary: widget.onSwitchLibrary,
+                  onCreateLibrary: widget.onCreateLibrary,
+                ),
                 VimpoSettingsTab.speech => VimpoSpeechSettingsView(
-                    controller: widget.controller,
-                    repository: widget.repository,
-                  ),
+                  headerKey: _modelHeader,
+                  controller: widget.controller,
+                  repository: widget.repository,
+                  onManageSubtitleCache: widget.onManageSubtitleCache,
+                ),
                 VimpoSettingsTab.ai => VimpoAiSettingsView(
-                    repository: widget.repository,
-                  ),
+                  repository: widget.repository,
+                ),
                 VimpoSettingsTab.translate => VimpoTranslateSettingsView(
-                    repository: widget.repository,
-                  ),
+                  repository: widget.repository,
+                  onTargetLanguageSaved: widget.onTargetLanguageSaved,
+                ),
               },
             ),
           ),

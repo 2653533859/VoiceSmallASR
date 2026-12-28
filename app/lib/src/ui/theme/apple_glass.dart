@@ -5,6 +5,7 @@ import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 class AppleGlassSurface extends StatelessWidget {
@@ -122,6 +123,7 @@ class AppleInteractiveSurface extends StatefulWidget {
 class _AppleInteractiveSurfaceState extends State<AppleInteractiveSurface> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -139,7 +141,7 @@ class _AppleInteractiveSurfaceState extends State<AppleInteractiveSurface> {
                 Border.all(color: StudioColors.glassBorder, width: 0.8))
             : widget.border);
 
-    return MouseRegion(
+    final surface = MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() {
@@ -167,9 +169,47 @@ class _AppleInteractiveSurfaceState extends State<AppleInteractiveSurface> {
               borderRadius: widget.borderRadius,
               border: activeBorder,
             ),
+            foregroundDecoration: _focused && enabled
+                ? BoxDecoration(
+                    borderRadius: widget.borderRadius,
+                    border: Border.all(
+                      color: bgColor == StudioColors.primary
+                          ? StudioColors.onPrimary
+                          : StudioColors.primary,
+                      width: 2,
+                    ),
+                  )
+                : null,
             child: widget.child,
           ),
         ),
+      ),
+    );
+    if (!enabled) return surface;
+    return Semantics(
+      button: true,
+      selected: widget.selected ? true : null,
+      child: FocusableActionDetector(
+        onShowFocusHighlight: (value) => setState(() => _focused = value),
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false):
+              ActivateIntent(),
+          SingleActivator(
+            LogicalKeyboardKey.numpadEnter,
+            includeRepeats: false,
+          ): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space, includeRepeats: false):
+              ActivateIntent(),
+        },
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap?.call();
+              return null;
+            },
+          ),
+        },
+        child: surface,
       ),
     );
   }
@@ -180,6 +220,7 @@ class AppleDropdown<T> extends StatelessWidget {
   const AppleDropdown({
     super.key,
     this.dropdownKey,
+    this.isExpanded = false,
     required this.value,
     required this.items,
     required this.onChanged,
@@ -187,6 +228,7 @@ class AppleDropdown<T> extends StatelessWidget {
   });
 
   final Key? dropdownKey;
+  final bool isExpanded;
   final T? value;
   final List<DropdownMenuItem<T>> items;
   final ValueChanged<T?>? onChanged;
@@ -206,6 +248,7 @@ class AppleDropdown<T> extends StatelessWidget {
         child: DropdownButton<T>(
           key: dropdownKey,
           value: value,
+          isExpanded: isExpanded,
           isDense: true,
           borderRadius: BorderRadius.circular(StudioRadius.lg),
           dropdownColor: StudioColors.chromeCard,

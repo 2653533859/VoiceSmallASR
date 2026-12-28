@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/subtitles/subtitles.dart';
 
@@ -14,6 +15,13 @@ const String kVideoSubtitleCacheDirectoryName = 'video_subtitles';
 const String kVideoSubtitleCacheSchema = 'voicesmallasr.video_subtitle_cache';
 const int kVideoSubtitleCacheVersion = 2;
 const int kDefaultVideoSubtitleCacheMaxBytes = 2 * 1024 * 1024 * 1024;
+
+/// 与播放列表的纯原文缓存兼容。模型、语言、分句等任一配置变化都会失效。
+String localSubtitleCacheScope(AsrConfig config) => sha256
+    .convert(
+      utf8.encode(jsonEncode({'asr': config.toJson(), 'translation': null})),
+    )
+    .toString();
 
 class VideoSubtitleCacheEntry {
   const VideoSubtitleCacheEntry({
@@ -94,6 +102,19 @@ class VideoSubtitleCache {
   Future<TranscriptionResult?> read(
     String mediaPath, {
     String configurationScope = '',
+  }) => _read(mediaPath, configurationScope, touch: true);
+
+  /// 片库浏览不能改变缓存淘汰顺序。只校验完整结果，断点文件不算字幕。
+  Future<TranscriptionResult?> peek(String mediaPath, String scope) =>
+      _read(mediaPath, scope, touch: false);
+
+  Future<FileStat> resultStat(String mediaPath) async =>
+      (await _jsonFile(mediaPath, createDirectory: false)).stat();
+
+  Future<TranscriptionResult?> _read(
+    String mediaPath,
+    String configurationScope, {
+    required bool touch,
   }) async {
     final File media = File(mediaPath);
     if (!await media.exists()) return null;
@@ -118,6 +139,7 @@ class VideoSubtitleCache {
         decoded['result'],
       );
       ensureValidSubtitleTimeline(result.segments, duration: result.duration);
+      if (!touch) return result;
       try {
         await cacheFile.setLastModified(DateTime.now());
       } on Object {
@@ -127,6 +149,66 @@ class VideoSubtitleCache {
     } on Object {
       return null;
     }
+  }
+
+  /// 影视库只查询缓存是否存在，打开文稿时再读取和验证完整内容。
+  Future<bool> hasSavedResult(String mediaPath) async {
+    try {
+      return await (await _jsonFile(
+        mediaPath,
+        createDirectory: false,
+      )).exists();
+    } on Object {
+      return false;
+    }
+  }
+
+  /// 仅供用户主动找回文件时只读查看。正常播放仍须通过 read 的媒体及配置检查。
+  Future<({TranscriptionResult result, int size, String scope})?> readForRelink(
+    String oldPath,
+  ) async {
+    final file = await _jsonFile(oldPath, createDirectory: false);
+    if (!await file.exists()) return null;
+    final data = jsonDecode(await file.readAsString());
+    if (data is! Map<String, dynamic> ||
+        data['schema'] != kVideoSubtitleCacheSchema ||
+        data['version'] != kVideoSubtitleCacheVersion ||
+        data['media_path'] != p.normalize(oldPath) ||
+        data['media_size'] is! int ||
+        data['configuration_scope'] is! String) {
+      throw const FormatException('原字幕缓存无法核实');
+    }
+    final result = TranscriptionResult.fromJson(data['result']);
+    ensureValidSubtitleTimeline(result.segments, duration: result.duration);
+    if (result.isEmpty || result.segments.any((s) => !s.isFinal)) return null;
+    return (
+      result: result,
+      size: data['media_size'] as int,
+      scope: data['configuration_scope'] as String,
+    );
+  }
+
+  /// 保留旧副本。已有独立缓存或未完成的识别时，绝不覆盖目标文件的结果。
+  Future<void> copyForRelink(String oldPath, String newPath) async {
+    final previous = await readForRelink(oldPath);
+    if (previous == null) return;
+    if ((await File(newPath).length()) != previous.size) {
+      throw StateError('文件大小与原字幕记录不符');
+    }
+    final target = await _jsonFile(newPath, createDirectory: false);
+    final checkpoint = await _checkpointFile(newPath, createDirectory: false);
+    if (await target.exists() ||
+        await checkpoint.exists() ||
+        await File(p.setExtension(target.path, '.srt')).exists()) {
+      final existing = await read(newPath, configurationScope: previous.scope);
+      if (existing != null &&
+          jsonEncode(previous.result.toJson()) ==
+              jsonEncode(existing.toJson())) {
+        return;
+      }
+      throw StateError('所选文件已有其他字幕缓存，请检查文件');
+    }
+    await write(newPath, previous.result, configurationScope: previous.scope);
   }
 
   /// 读取上次异常退出时留下的未完成字幕检查点。

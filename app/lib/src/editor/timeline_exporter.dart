@@ -9,21 +9,21 @@
 /// [TimelineExportPlan.notes] 里写明。
 library;
 
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/editor/timeline_output.dart';
+import 'package:vsasr_app/src/player/frame_extractor.dart'
+    show resolveFfmpegExecutable;
 
 import 'package:vsasr_app/src/editor/timeline_project.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/video/watermark.dart';
 
-/// 导出模式。
-enum TimelineExportMode {
-  /// 重编码，帧精确，支持多轨与烧字幕。
-  accurate,
-
-  /// 尽量流复制。条件不满足时自动退回 [TimelineExportMode.accurate]。
-  fast,
-}
+export 'package:vsasr_app/src/editor/timeline_project.dart'
+    show TimelineExportMode;
 
 /// 一次导出请求。
 class TimelineExportRequest {
@@ -34,6 +34,7 @@ class TimelineExportRequest {
     this.width = 1280,
     this.height = 720,
     this.fps = 30,
+    this.protectedPaths = const <String>[],
     this.overlayScale = 0.3,
     this.burnSubtitles,
     this.watermark = const WatermarkSettings(),
@@ -48,7 +49,8 @@ class TimelineExportRequest {
   /// 成片分辨率。片段会被等比缩放并居中补边（letterbox），不会被拉伸。
   final int width;
   final int height;
-  final int fps;
+  final num fps;
+  final List<String> protectedPaths;
 
   /// 叠加画面相对成片宽度的比例。
   final double overlayScale;
@@ -108,8 +110,15 @@ bool canUseStreamCopy(TimelineProject project, {String? burnSubtitles}) {
 }
 
 /// 编译导出计划。工程本身有问题时抛 [ArgumentError]。
-TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
-  final TimelineProject project = request.project;
+TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) =>
+    _buildPlan(request, request.project);
+
+TimelineExportPlan _buildPlan(
+  TimelineExportRequest request,
+  TimelineProject project, {
+  Set<String> silentSources = const {},
+  String? subtitleFile,
+}) {
   final AppStrings strings = request.strings;
   final List<String> problems = project.validate(strings: strings);
   if (problems.isNotEmpty) {
@@ -122,7 +131,7 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
   };
 
   final TimelineTrack main = project.videoTrack!;
-  final String? subs = request.burnSubtitles?.trim();
+  final String? subs = subtitleFile ?? request.burnSubtitles?.trim();
   final bool burn = subs != null && subs.isNotEmpty;
 
   final List<String> notes = <String>[];
@@ -160,19 +169,27 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
     );
   }
 
-  final List<String> filters = <String>[];
+  final rate = timelineRate(request.fps);
+  final fps = '${rate.frames}/${rate.seconds}';
+  final filters = <String>[];
   final List<String> videoLabels = <String>[];
+  int frameIndex(Duration time) =>
+      (time.inMicroseconds * rate.frames / (1000000 * rate.seconds)).round();
+  var outputFrames = 0;
   for (int i = 0; i < main.clips.length; i++) {
     final TimelineClip clip = main.clips[i];
     final int input = indexOf[clip.sourcePath]!;
     final String label = 'vc$i';
+    final frames = frameIndex(clip.duration).clamp(1, 0x7fffffff);
+    outputFrames += frames;
     filters.add(
       '[$input:v]'
       'trim=start=${_seconds(clip.sourceStart)}:end=${_seconds(clip.sourceEnd)},'
       'setpts=PTS-STARTPTS,'
       'scale=${request.width}:${request.height}:force_original_aspect_ratio=decrease,'
       'pad=${request.width}:${request.height}:(ow-iw)/2:(oh-ih)/2,'
-      'setsar=1,fps=${request.fps},format=yuv420p[$label]',
+      'setsar=1,fps=$fps:eof_action=pass,format=yuv420p,'
+      'tpad=stop_mode=clone:stop=1,trim=end_frame=$frames[$label]',
     );
     videoLabels.add(label);
   }
@@ -186,6 +203,14 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
     );
   }
 
+  if (videoLabels.length > 1) {
+    // concat 对仅一帧的段可能算出零时间间隔。按输出帧序号重建连续时间戳。
+    filters.add(
+      '[$videoOut]settb=expr=${rate.seconds}/${rate.frames},setpts=N[base]',
+    );
+    videoOut = 'base';
+  }
+
   int overlayIndex = 0;
   for (final TimelineTrack track in project.tracksOfKind(
     TimelineTrackKind.overlay,
@@ -194,16 +219,20 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
       final int input = indexOf[clip.sourcePath]!;
       final String overlayLabel = 'ov$overlayIndex';
       final String next = 'vx$overlayIndex';
+      // 用同一输出帧网格比较起止位置，避免 4/24 被舍入成 0.166667
+      // 后，浮点时间比较把叠加画面推迟一帧。
+      final start = frameIndex(clip.position);
+      final end = start + frameIndex(clip.duration).clamp(1, 0x7fffffff);
       filters.add(
         '[$input:v]'
         'trim=start=${_seconds(clip.sourceStart)}:end=${_seconds(clip.sourceEnd)},'
-        'setpts=PTS-STARTPTS,'
+        'setpts=PTS-STARTPTS,fps=$fps:eof_action=pass,setpts=PTS+$start,'
         "scale=${_scaledWidth(request)}:-1[$overlayLabel]",
       );
       filters.add(
         '[$videoOut][$overlayLabel]'
-        "overlay=x=W-w-40:y=H-h-40:enable='between(t,"
-        '${_seconds(clip.position)},${_seconds(clip.timelineEnd)})'
+        "overlay=x=W-w-40:y=H-h-40:eof_action=pass:repeatlast=0:enable='"
+        'gte(n,$start)*lt(n,$end)'
         "'[$next]",
       );
       videoOut = next;
@@ -235,16 +264,24 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
   final List<String> audioLabels = <String>[];
   for (int i = 0; i < audioClips.length; i++) {
     final TimelineClip clip = audioClips[i];
+    if (silentSources.contains(clip.sourcePath)) continue;
     final int input = indexOf[clip.sourcePath]!;
     final String label = 'au$i';
-    final int delayMs =
-        (clip.position.inMilliseconds < 0 ? 0 : clip.position.inMilliseconds)
-            .round();
+    // 整秒由 adelay 补静音，余量按源音频的时间基取最近采样点。
+    // 只让 aresample 补不足一秒的部分，避免长片在起点分配大量静音。
+    final position = clip.position.isNegative ? Duration.zero : clip.position;
+    final delayMs = position.inSeconds * Duration.millisecondsPerSecond;
+    final rest = position - Duration(seconds: position.inSeconds);
+    // 默认时间戳容差会吞掉约 1 ms 的偏移。对齐到最近的采样，不做拉伸。
+    final align = rest == Duration.zero
+        ? ''
+        : '+round(${_seconds(rest)}/TB),'
+              'aresample=first_pts=0:min_comp=0:min_hard_comp=0';
     filters.add(
       '[$input:a]'
       'atrim=start=${_seconds(clip.sourceStart)}:end=${_seconds(clip.sourceEnd)},'
-      'asetpts=PTS-STARTPTS,'
-      'adelay=$delayMs|$delayMs[$label]',
+      'asetpts=PTS-STARTPTS$align,'
+      'adelay=$delayMs:all=1[$label]',
     );
     audioLabels.add(label);
   }
@@ -260,11 +297,27 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
     );
   }
 
-  final List<String> arguments = <String>[];
-  for (final String source in sources) {
-    arguments
-      ..add('-i')
-      ..add(source);
+  // 从文件开头解码到小时级入点既慢，也可能让 FFmpeg 提前结束音频分支。
+  // 每个素材只定位一次，从所有轨道最早使用处之前解码，滤镜仍用原片时间。
+  final firstUse = <String, Duration>{};
+  for (final track in project.tracks) {
+    for (final clip in track.clips) {
+      final previous = firstUse[clip.sourcePath];
+      if (previous == null || clip.sourceStart < previous) {
+        firstUse[clip.sourcePath] = clip.sourceStart;
+      }
+    }
+  }
+  final arguments = <String>[
+    if (firstUse.values.any((time) => time.inSeconds > 2)) ...[
+      '-copyts',
+      '-start_at_zero',
+    ],
+  ];
+  for (final source in sources) {
+    final seek = firstUse[source]!.inSeconds - 2;
+    if (seek > 0) arguments.addAll(['-ss', '$seek']);
+    arguments.addAll(['-i', source]);
   }
   arguments
     ..add('-filter_complex')
@@ -292,7 +345,19 @@ TimelineExportPlan buildTimelineExportPlan(TimelineExportRequest request) {
       ..add('-b:a')
       ..add('160k');
   }
+  // 兼容默认使用毫秒时间基的 MP4 封装器，保留最后一帧内的音频。
+  if (const {
+    '.mp4',
+    '.mov',
+    '.m4v',
+  }.contains(p.extension(request.outputPath).toLowerCase())) {
+    arguments.addAll(['-movie_timescale', '1000000']);
+  }
   arguments
+    ..add('-r')
+    ..add(fps)
+    ..add('-t')
+    ..add((outputFrames * rate.seconds / rate.frames).toStringAsFixed(6))
     ..add('-movflags')
     ..add('+faststart')
     ..add('-y')
@@ -336,11 +401,11 @@ List<TimelineClip> _audioClips(TimelineProject project) {
 int _scaledWidth(TimelineExportRequest request) =>
     (request.width * request.overlayScale.clamp(0.05, 1.0)).round();
 
-/// 秒数字符串：三位小数足够帧精度，也避免浮点尾巴写进命令。
+/// 逐帧标记保留微秒，避免边界两侧的帧被误选。
 String _seconds(Duration value) {
   final double seconds = value.inMicroseconds / Duration.microsecondsPerSecond;
   final double safe = seconds < 0 ? 0 : seconds;
-  return safe.toStringAsFixed(3);
+  return safe.toStringAsFixed(value.inMicroseconds % 1000 == 0 ? 3 : 6);
 }
 
 /// 滤镜图里的路径转义。
@@ -364,11 +429,13 @@ class TimelineExportResult {
   const TimelineExportResult({
     required this.success,
     this.outputPath,
+    this.videoDuration,
     this.message,
   });
 
   final bool success;
   final String? outputPath;
+  final Duration? videoDuration;
   final String? message;
 
   /// 取消是个固定结果，文案跟着界面语言走，所以是方法而不是常量。
@@ -426,10 +493,12 @@ abstract interface class TimelineExporter {
 class FfmpegTimelineExporter implements TimelineExporter {
   const FfmpegTimelineExporter({
     this.ffmpegPath,
+    this.loadFfmpegPath,
     this.runner = const SystemTimelineProcessRunner(),
   });
 
   final String? ffmpegPath;
+  final Future<String> Function()? loadFfmpegPath;
   final TimelineProcessRunner runner;
 
   @override
@@ -442,10 +511,16 @@ class FfmpegTimelineExporter implements TimelineExporter {
         message: problems.join(strings.listSeparator),
       );
     }
-    final String executable =
-        ffmpegPath ?? Platform.environment['VSASR_FFMPEG_PATH'] ?? 'ffmpeg';
-    final String? subs = request.burnSubtitles?.trim();
-    if (subs != null && subs.isNotEmpty) {
+    final configured = ffmpegPath ?? await loadFfmpegPath?.call();
+    final override = Platform.environment['VSASR_FFMPEG_PATH'];
+    final subs = request.burnSubtitles?.trim();
+    final burn = subs != null && subs.isNotEmpty;
+    final executable = resolveFfmpegExecutable(
+      explicit: configured,
+      environment: override ?? (burn && Platform.isMacOS ? _fullBuild() : null),
+      exists: (path) => File(path).existsSync(),
+    );
+    if (burn) {
       final bool? supported = await _subtitleFilterSupported(executable);
       if (supported == false) {
         return TimelineExportResult(
@@ -457,34 +532,165 @@ class FfmpegTimelineExporter implements TimelineExporter {
         );
       }
     }
-    final TimelineExportPlan plan = buildTimelineExportPlan(request);
-    final int? exitCode = await runner.run(executable, plan.arguments);
-    if (exitCode != 0) {
+    Directory? temp;
+    try {
+      final inputs = await _checkInputs(executable, request.project);
+      String? subtitle;
+      if (burn) {
+        // 仅把固定名称交给滤镜，原路径可能包含引号、方括号和冒号。
+        final ext = p.extension(subs).toLowerCase();
+        if (!const ['.srt', '.vtt', '.ass', '.ssa'].contains(ext)) {
+          throw FormatException(strings.ui('不支持的字幕格式'));
+        }
+        temp = await Directory.systemTemp.createTemp('vsasr-sub-');
+        subtitle = (await File(subs).copy(p.join(temp.path, 'captions$ext')))
+            .path;
+      }
+      final plan = _buildPlan(
+        request,
+        inputs.project,
+        silentSources: inputs.silent,
+        subtitleFile: subtitle,
+      );
+      Duration? videoDuration;
+      await writeTimelineOutput(
+        request.outputPath,
+        extension: 'mp4',
+        protected: [
+          ...request.project.sources,
+          ...request.protectedPaths,
+          ?request.project.subtitlePath,
+          if (burn) subs,
+        ],
+        write: (pending) async {
+          // 仅有容器头或音轨时，不能让 FFmpeg 把旧成片替换为无画面文件。
+          final args = ['-abort_on', 'empty_output_stream', ...plan.arguments]
+            ..last = pending.path;
+          final exitCode = await runner.run(executable, args);
+          if (exitCode != 0) {
+            throw StateError(
+              exitCode == null
+                  ? strings.ui('找不到 ffmpeg')
+                  : strings.ui('ffmpeg 退出码 %1', <Object>[exitCode]),
+            );
+          }
+          if (inputs.probe case final probe?) {
+            // 播放后端的总时长可能包含 AAC 边距。提交前核对实际视频流。
+            final text = await runner.runForOutput(probe, [
+              '-v',
+              'error',
+              '-select_streams',
+              'v:0',
+              '-show_entries',
+              'stream=duration',
+              '-of',
+              'default=nw=1:nk=1',
+              pending.path,
+            ]);
+            final seconds = double.tryParse(text?.trim() ?? '');
+            if (seconds == null || !seconds.isFinite || seconds <= 0) {
+              throw StateError(strings.ui('无法确认成片的视频时长，请检查素材和片段范围'));
+            }
+            videoDuration = Duration(microseconds: (seconds * 1e6).round());
+          }
+        },
+      );
+      return TimelineExportResult(
+        success: true,
+        videoDuration: videoDuration,
+        outputPath: request.outputPath,
+        message: plan.notes.isEmpty
+            ? null
+            : plan.notes.join(strings.listSeparator),
+      );
+    } on Object catch (error) {
       return TimelineExportResult(
         success: false,
-        message: exitCode == null
-            ? strings.ui('找不到 ffmpeg')
-            : strings.ui('ffmpeg 退出码 %1', <Object>[exitCode]),
+        message: error is StateError ? error.message : error.toString(),
       );
+    } finally {
+      try {
+        await temp?.delete(recursive: true);
+      } on FileSystemException {
+        // 字幕临时副本清理失败不改变已完成的导出结果。
+      }
     }
-    final File output = File(request.outputPath);
-    if (!output.existsSync() || output.lengthSync() <= 0) {
-      return TimelineExportResult(
-        success: false,
-        message: strings.ui('ffmpeg 没有产出文件'),
-      );
-    }
-    return TimelineExportResult(
-      success: true,
-      outputPath: request.outputPath,
-      message: plan.notes.isEmpty
-          ? null
-          : plan.notes.join(strings.listSeparator),
-    );
   }
 
-  /// 探测 `subtitles` 滤镜是否存在。探测本身失败时返回 null（当作支持，
-  /// 让真正的导出错误去说明问题），不要因为探测不了就拦住用户。
+  String? _fullBuild() {
+    for (final root in ['/opt/homebrew', '/usr/local']) {
+      final path = '$root/opt/ffmpeg-full/bin/ffmpeg';
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  /// 静音影片不能引用不存在的 a 流。没有 ffprobe 时沿用原有的 ffmpeg 路径。
+  Future<({TimelineProject project, Set<String> silent, String? probe})>
+  _checkInputs(String executable, TimelineProject project) async {
+    final silent = <String>{};
+    final clipped = <TimelineClip, TimelineClip>{};
+    final folder = p.dirname(executable);
+    final name = Platform.isWindows ? 'ffprobe.exe' : 'ffprobe';
+    final probe = folder == '.' ? name : p.join(folder, name);
+    String? availableProbe;
+    for (final source in project.sources) {
+      if (!await File(source).exists()) {
+        throw StateError('找不到素材：${p.basename(source)}');
+      }
+      final data = await runner.runForOutput(probe, [
+        '-v',
+        'error',
+        '-show_entries',
+        'stream=codec_type,duration',
+        '-of',
+        'json',
+        source,
+      ]);
+      if (data == null) continue;
+      availableProbe = probe;
+      final streams = (jsonDecode(data) as Map)['streams'] as List;
+      if (!streams.any((s) => s['codec_type'] == 'audio')) silent.add(source);
+      for (final track in project.tracks) {
+        final type = track.kind == TimelineTrackKind.audio ? 'audio' : 'video';
+        final stream = streams
+            .where((s) => s['codec_type'] == type)
+            .firstOrNull;
+        for (final clip in track.clips.where((c) => c.sourcePath == source)) {
+          if (stream == null) {
+            throw StateError(
+              '${p.basename(source)} 缺少${type == "audio" ? "音频" : "视频"}流',
+            );
+          }
+          final length = double.tryParse('${stream['duration']}');
+          if (length == null || !length.isFinite || length <= 0) continue;
+          final end = Duration(microseconds: (length * 1e6).round());
+          // 播放后端可能把音频编码的边距计入总时长。只在导出副本中
+          // 收回片尾的小误差，避免误判越界或把末帧重复到边距里。
+          if (clip.sourceStart >= end ||
+              clip.sourceEnd - end > const Duration(milliseconds: 50)) {
+            throw StateError('片段超出素材时长：${p.basename(source)}');
+          }
+          if (clip.sourceEnd > end) {
+            clipped[clip] = clip.copyWith(sourceEnd: end);
+          }
+        }
+      }
+    }
+    var adjusted = project;
+    if (clipped.isNotEmpty) {
+      for (final track in project.tracks) {
+        if (!track.clips.any(clipped.containsKey)) continue;
+        adjusted = adjusted.replaceTrack(
+          track.arrangeClips([
+            for (final clip in track.clips) clipped[clip] ?? clip,
+          ]),
+        );
+      }
+    }
+    return (project: adjusted, silent: silent, probe: availableProbe);
+  }
+
   Future<bool?> _subtitleFilterSupported(String executable) async {
     final String? output = await runner.runForOutput(executable, <String>[
       '-hide_banner',

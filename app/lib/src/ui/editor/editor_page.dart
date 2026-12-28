@@ -1,24 +1,114 @@
-/// 剪辑页：多轨时间线 + 导出成片。
-///
-/// 不提供拖拽——那需要一整套手势与吸附逻辑，收益远小于代价。
-/// 这里的操作是"选轨道 → 填入出点 → 加片段"，顺序和位置都能改，
-/// 最后一键导出。对位 Vimpo 的"标记片段 → 生成成片"链路，只是把它摊成多轨。
+/// 工作室选区、工程轨道与成片导出。
 library;
 
+import 'dart:async';
+import 'dart:io' show File;
+
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:vsasr_app/src/editor/timeline_editor_controller.dart';
-import 'package:vsasr_app/src/editor/timeline_exporter.dart';
 import 'package:vsasr_app/src/editor/timeline_project.dart';
+import 'package:vsasr_app/src/player/clip_marker.dart' show formatEditTimecode;
+import 'package:vsasr_app/src/player/frame_stepper.dart';
+import 'package:vsasr_app/src/video/remote_source.dart' show isAudioOnlyFile;
+import 'package:vsasr_app/src/ui/editor/export_preview.dart';
+import 'package:vsasr_app/src/ui/editor/timeline_dialogs.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/video/watermark.dart';
+
+/// 工作室和系统直接打开工程共用同一个编辑页，返回时保留原页面。
+Future<void> showTimelineEditor(
+  BuildContext context,
+  EditorPage page, {
+  String backLabel = '返回工作室',
+}) {
+  final back = context.ui(backLabel);
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (BuildContext routeContext) => Scaffold(
+        backgroundColor: StudioColors.background,
+        body: SafeArea(
+          child: Column(
+            children: <Widget>[
+              Container(
+                height: 48,
+                padding: EdgeInsets.only(
+                  left: defaultTargetPlatform == TargetPlatform.macOS ? 78 : 16,
+                  right: 16,
+                ),
+                color: StudioColors.background,
+                child: Row(
+                  children: <Widget>[
+                    IconButton(
+                      key: const Key('multitrackBackButton'),
+                      tooltip: back,
+                      icon: Icon(
+                        CupertinoIcons.chevron_back,
+                        semanticLabel: back,
+                        size: 14,
+                        color: StudioColors.warmTextTertiary,
+                      ),
+                      onPressed: () => Navigator.of(routeContext).maybePop(),
+                    ),
+                    Text(
+                      context.ui('多轨剪辑'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: StudioColors.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(child: page),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+Future<bool> confirmTimelineChange(BuildContext context, String title) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: Theme.of(context).colorScheme.surface,
+          title: Text(title),
+          content: Text(context.ui('此操作只影响当前剪辑，未保存的修改将丢失。')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(context.ui('取消')),
+            ),
+            FilledButton(
+              key: const Key('editorConfirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(context.ui('确认操作')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
 
 class EditorPage extends StatefulWidget {
   const EditorPage({
     super.key,
     required this.controller,
+    this.sourceClips = const [],
+    this.promptInsert = false,
+    this.currentMedia,
+    this.currentDuration = Duration.zero,
+    this.currentFrameRate,
+    this.currentAspectRatio,
     this.pickSourceFile,
     this.pickSubtitleFile,
     this.pickProjectFile,
@@ -28,6 +118,12 @@ class EditorPage extends StatefulWidget {
   });
 
   final TimelineEditorController controller;
+  final List<TimelineClip> sourceClips;
+  final bool promptInsert;
+  final String? currentMedia;
+  final Duration currentDuration;
+  final double? currentFrameRate;
+  final double? currentAspectRatio;
 
   /// 选源媒体（视频/音频）。为空时只能手填路径。
   final Future<String?> Function()? pickSourceFile;
@@ -52,22 +148,103 @@ class EditorPage extends StatefulWidget {
 }
 
 class _EditorPageState extends State<EditorPage> {
-  TimelineExportMode _mode = TimelineExportMode.accurate;
-  String _resolution = '1280x720';
-  String? _subtitlePath;
+  TimelineExportMode get _mode => _controller.project.exportMode;
+  int _sourceIndex = 0;
+  bool _choosing = false;
+  String? _choiceError;
+  final _feedback = GlobalKey();
+  final _selectedCard = GlobalKey();
+  String? _lastSelected;
+  TimelineProject? _checkedProject;
+  Set<String> _missing = const {};
 
-  static const List<String> _resolutions = <String>[
-    '640x360',
-    '1280x720',
-    '1920x1080',
-  ];
+  String get _resolution => _controller.project.outputSize;
+  String? get _subtitlePath => _controller.project.subtitlePath;
+  TimelineClip? get _source => widget.sourceClips.elementAtOrNull(_sourceIndex);
 
   TimelineEditorController get _controller => widget.controller;
+  bool get _canSave =>
+      widget.pickExportPath != null &&
+      (_controller.modified ||
+          _controller.project.tracks.isNotEmpty ||
+          _subtitlePath != null);
+
+  // 带 Command 的系统菜单由 AppKit 优先处理。只在多轨页位于最上层时接管，
+  // 防止弹框、片库或播放器误触发工程写入。
+  static const _menu = OptionalMethodChannel('vsasr/timeline_menu');
+  bool _menuActive = false;
+
+  void _setMenuActive(bool active) {
+    if (_menuActive == active) return;
+    _menuActive = active;
+    _menu.setMethodCallHandler(active ? _menuCommand : null);
+    unawaited(_menu.invokeMethod<void>('setActive', active));
+  }
+
+  bool get _allowHistory {
+    final focus = FocusManager.instance.primaryFocus?.context;
+    return !_choosing &&
+        !_controller.exporting &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        focus?.widget is! EditableText &&
+        focus?.findAncestorWidgetOfExactType<EditableText>() == null;
+  }
+
+  KeyEventResult _handleHistory(FocusNode node, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    final command = defaultTargetPlatform == TargetPlatform.macOS
+        ? keys.isMetaPressed && !keys.isControlPressed
+        : keys.isControlPressed && !keys.isMetaPressed;
+    if (event.logicalKey != LogicalKeyboardKey.keyZ ||
+        !command ||
+        keys.isAltPressed ||
+        !_allowHistory) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      keys.isShiftPressed ? _controller.redo() : _controller.undo();
+    }
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _menuCommand(MethodCall call) async {
+    if (!mounted || call.method != 'command' || !_menuActive) return;
+    if (call.arguments == 'timeline.undo' ||
+        call.arguments == 'timeline.redo') {
+      if (_allowHistory) {
+        call.arguments == 'timeline.undo'
+            ? _controller.undo()
+            : _controller.redo();
+      }
+      return;
+    }
+    if (!_canSave) return;
+    if (call.arguments == 'timeline.saveAs') {
+      await _choose(_saveProject);
+    } else if (call.arguments == 'timeline.save' && _controller.modified) {
+      await _choose(() => _saveProject(saveAs: false));
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      _setMenuActive(ModalRoute.isCurrentOf(context) == true);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onChanged);
+    _lastSelected = _controller.selectedClipId;
+    _checkSources();
+    if (widget.promptInsert && _source != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_controller.exporting) _addClip();
+      });
+    }
   }
 
   @override
@@ -76,17 +253,75 @@ class _EditorPageState extends State<EditorPage> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onChanged);
       _controller.addListener(_onChanged);
+      _checkSources();
     }
   }
 
   @override
   void dispose() {
+    _setMenuActive(false);
     _controller.removeListener(_onChanged);
     super.dispose();
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final selected = _controller.selectedClipId;
+    if (selected != _lastSelected) {
+      _lastSelected = selected;
+      if (selected != null) _revealSelected();
+    }
+    if (!identical(_checkedProject, _controller.project)) _checkSources();
+    setState(() => _choiceError = null);
+  }
+
+  void _revealSelected() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _selectedCard.currentContext;
+      if (!mounted || target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignment: .5,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  Future<void> _checkSources() async {
+    final snapshot = _checkedProject = _controller.project;
+    final missing = <String>{};
+    for (final path in snapshot.sources) {
+      if (!mounted || !identical(_controller.project, snapshot)) return;
+      if (!await File(path).exists()) missing.add(path);
+    }
+    if (mounted &&
+        identical(_controller.project, snapshot) &&
+        !setEquals(_missing, missing)) {
+      setState(() => _missing = missing);
+    }
+  }
+
+  Future<void> _relink(TimelineClip clip) async {
+    final project = _controller.project;
+    final path = await widget.pickSourceFile?.call();
+    if (path == null || !mounted || !identical(_controller.project, project)) {
+      return;
+    }
+    final exists = await File(path).exists();
+    if (!mounted || !identical(_controller.project, project)) return;
+    if (!exists) throw FormatException(context.ui('原媒体缺失，需要重新定位'));
+    if (isAudioOnlyFile(path) &&
+        project.tracks.any(
+          (t) =>
+              t.kind != TimelineTrackKind.audio &&
+              t.clips.any((c) => c.sourcePath == clip.sourcePath),
+        )) {
+      throw FormatException(context.ui('请选择带画面的素材，或加入音频轨'));
+    }
+    final error = _controller.relinkSource(clip.sourcePath, path);
+    if (error != null) throw FormatException(error);
+    if (path == clip.sourcePath) await _checkSources();
   }
 
   @override
@@ -97,230 +332,557 @@ class _EditorPageState extends State<EditorPage> {
     _controller.strings = strings;
     final TimelineProject project = _controller.project;
     final List<String> problems = _controller.problems;
-    // 整页可滚动：轨道数量本来就少（几条），用 shrinkWrap 换掉
-    // "Expanded + ListView" 是有意的——那样在窗口变矮时会直接溢出报错。
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          // 用 Wrap 而不是 Row + Spacer：窗口变窄时按钮会换行，而不是把布局撑爆。
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(context.ui('剪辑'), style: theme.textTheme.headlineSmall),
-              Text(
-                context.ui('总时长 %1', <Object>[_clock(project.totalDuration)]),
-                key: const Key('editorTotalDuration'),
-                style: theme.textTheme.bodySmall,
-              ),
-              OutlinedButton.icon(
-                key: const Key('editorOpenProject'),
-                onPressed: widget.pickProjectFile == null ? null : _openProject,
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: Text(context.ui('打开工程')),
-              ),
-              OutlinedButton.icon(
-                key: const Key('editorSaveProject'),
-                onPressed: _controller.project.isEmpty ? null : _saveProject,
-                icon: const Icon(Icons.save_outlined, size: 18),
-                label: Text(context.ui('保存工程')),
-              ),
-              TextButton(
-                key: const Key('editorReset'),
-                onPressed: _controller.project.isEmpty
-                    ? null
-                    : () => _controller.reset(),
-                child: Text(context.ui('清空')),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const Key('editorAddVideoTrack'),
-                onPressed: () => _controller.addTrack(TimelineTrackKind.video),
-                icon: const Icon(Icons.movie_outlined, size: 18),
-                label: Text(context.ui('加主视频轨')),
-              ),
-              OutlinedButton.icon(
-                key: const Key('editorAddOverlayTrack'),
-                onPressed: () =>
-                    _controller.addTrack(TimelineTrackKind.overlay),
-                icon: const Icon(
-                  Icons.picture_in_picture_alt_outlined,
-                  size: 18,
-                ),
-                label: Text(context.ui('加叠加轨')),
-              ),
-              OutlinedButton.icon(
-                key: const Key('editorAddAudioTrack'),
-                onPressed: () => _controller.addTrack(TimelineTrackKind.audio),
-                icon: const Icon(Icons.audiotrack_outlined, size: 18),
-                label: Text(context.ui('加配音轨')),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          project.tracks.isEmpty
-              ? Center(
-                  child: Text(
-                    context.ui('先加一条轨道，再往里放片段'),
-                    key: const Key('editorEmptyHint'),
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                )
-              : ListView.separated(
-                  key: const Key('editorTrackList'),
-                  shrinkWrap: true,
-                  primary: false,
-                  itemCount: project.tracks.length,
-                  separatorBuilder: (BuildContext context, int index) =>
-                      const SizedBox(height: 12),
-                  itemBuilder: (BuildContext context, int index) =>
-                      _buildTrack(theme, project.tracks[index], strings),
-                ),
-          const Divider(height: 24),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              SizedBox(
-                width: 220,
-                child: DropdownButtonFormField<String>(
-                  key: const Key('editorResolution'),
-                  initialValue: _resolution,
-                  // 英文标签比中文长，不开 isExpanded 会在固定宽度里撑破 Row。
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: context.ui('分辨率'),
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: <DropdownMenuItem<String>>[
-                    for (final String value in _resolutions)
-                      DropdownMenuItem<String>(
-                        value: value,
-                        child: Text(value),
-                      ),
-                  ],
-                  onChanged: (String? value) {
-                    if (value != null) setState(() => _resolution = value);
-                  },
-                ),
-              ),
-              SizedBox(
-                width: 260,
-                child: DropdownButtonFormField<TimelineExportMode>(
-                  key: const Key('editorExportMode'),
-                  initialValue: _mode,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: context.ui('导出方式'),
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: <DropdownMenuItem<TimelineExportMode>>[
-                    DropdownMenuItem<TimelineExportMode>(
-                      value: TimelineExportMode.accurate,
-                      child: Text(context.ui('重编码（帧精确）')),
-                    ),
-                    DropdownMenuItem<TimelineExportMode>(
-                      value: TimelineExportMode.fast,
-                      child: Text(context.ui('尽量流复制')),
-                    ),
-                  ],
-                  onChanged: (TimelineExportMode? value) {
-                    if (value != null) setState(() => _mode = value);
-                  },
-                ),
-              ),
-              OutlinedButton.icon(
-                key: const Key('editorPickSubtitle'),
-                onPressed: widget.pickSubtitleFile == null
-                    ? null
-                    : _pickSubtitle,
-                icon: const Icon(Icons.subtitles_outlined, size: 18),
-                label: Text(
-                  _subtitlePath == null
-                      ? context.ui('烧字幕（可选）')
-                      : context.ui('字幕已选'),
-                ),
-              ),
-              if (_subtitlePath != null)
+    final busy = _choosing || _controller.exporting;
+    final projectName = _controller.projectName;
+    final status = _controller.status;
+    final saved = _controller.lastSavedAt;
+    final output = _controller.lastOutputPath;
+    final resultFile = output != null && status?.contains(output) == true
+        ? output
+        : _controller.projectPath;
+    final editor = AbsorbPointer(
+      absorbing: busy,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 260),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          p.basename(_subtitlePath!),
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                      IconButton(
-                        key: const Key('editorClearSubtitle'),
-                        icon: const Icon(Icons.close, size: 16),
-                        tooltip: context.ui('不烧字幕'),
-                        onPressed: () => setState(() => _subtitlePath = null),
-                      ),
-                    ],
+                  constraints: const BoxConstraints(maxWidth: 230),
+                  child: Text(
+                    projectName == null
+                        ? context.ui('未命名工程')
+                        : p.basename(projectName),
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              OutlinedButton.icon(
-                key: const Key('editorExportFcpXml'),
-                onPressed: widget.pickExportPath == null ? null : _exportFcpXml,
-                icon: const Icon(Icons.file_present_outlined, size: 18),
-                label: Text(context.ui('导出 FCPXML')),
-              ),
-              FilledButton.icon(
-                key: const Key('editorExport'),
-                onPressed: _controller.canExport ? _export : null,
-                icon: _controller.exporting
-                    ? const SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.movie_creation_outlined, size: 18),
-                label: Text(
-                  _controller.exporting
-                      ? context.ui('导出中…')
-                      : context.ui('导出成片'),
+                if (_controller.modified)
+                  Text(
+                    context.ui('未保存'),
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                if (saved != null)
+                  Tooltip(
+                    message: saved.toLocal().toString().split('.').first,
+                    child: Text(
+                      context.ui('上次保存 %1', [
+                        TimeOfDay.fromDateTime(saved).format(context),
+                      ]),
+                      key: const Key('editorSavedAt'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                Text(
+                  context.ui('总时长 %1', <Object>[
+                    formatEditTimecode(project.totalDuration),
+                  ]),
+                  key: const Key('editorTotalDuration'),
+                  style: theme.textTheme.bodySmall,
                 ),
-              ),
-            ],
-          ),
-          if (problems.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(
-              problems.join(strings.listSeparator),
-              key: const Key('editorProblems'),
-              style: TextStyle(color: theme.colorScheme.error),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: const Key('editorUndo'),
+                      tooltip: context.ui('撤销剪辑 (⌘Z)'),
+                      icon: Icon(
+                        Icons.undo_rounded,
+                        size: 18,
+                        semanticLabel: context.ui('撤销剪辑 (⌘Z)'),
+                      ),
+                      onPressed: !busy && _controller.canUndo
+                          ? _controller.undo
+                          : null,
+                    ),
+                    IconButton(
+                      key: const Key('editorRedo'),
+                      tooltip: context.ui('重做剪辑 (⇧⌘Z)'),
+                      icon: Icon(
+                        Icons.redo_rounded,
+                        size: 18,
+                        semanticLabel: context.ui('重做剪辑 (⇧⌘Z)'),
+                      ),
+                      onPressed: !busy && _controller.canRedo
+                          ? _controller.redo
+                          : null,
+                    ),
+                  ],
+                ),
+                OutlinedButton.icon(
+                  key: const Key('editorOpenProject'),
+                  onPressed: widget.pickProjectFile == null
+                      ? null
+                      : () => _choose(_openProject),
+                  icon: const Icon(Icons.folder_open_outlined, size: 16),
+                  label: Text(context.ui('打开工程')),
+                ),
+                Tooltip(
+                  message: defaultTargetPlatform == TargetPlatform.macOS
+                      ? context.ui('保存 ⌘S · 另存为 ⇧⌘S')
+                      : context.ui('保存工程'),
+                  child: OutlinedButton.icon(
+                    key: const Key('editorSaveProject'),
+                    onPressed: _canSave ? () => _choose(_saveProject) : null,
+                    icon: const Icon(Icons.save_outlined, size: 16),
+                    label: Text(context.ui('保存工程')),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('editorReset'),
+                  onPressed:
+                      !_controller.modified &&
+                          project.tracks.isEmpty &&
+                          _subtitlePath == null
+                      ? null
+                      : () => _choose(_clearProject),
+                  child: Text(context.ui('清空')),
+                ),
+              ],
             ),
-          ],
-          if (_controller.status != null) ...<Widget>[
+            if (_controller.recoveryError case final warning?)
+              Text(warning, style: TextStyle(color: theme.colorScheme.error)),
+            if (_source case final clip?) ...[
+              const SizedBox(height: 12),
+              _sourceStrip(clip, theme),
+            ],
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const Key('editorAddVideoTrack'),
+                  onPressed: project.videoTrack == null
+                      ? () => _controller.addTrack(TimelineTrackKind.video)
+                      : null,
+                  icon: const Icon(Icons.movie_outlined, size: 18),
+                  label: Text(context.ui('加主视频轨')),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('editorAddOverlayTrack'),
+                  onPressed: () =>
+                      _controller.addTrack(TimelineTrackKind.overlay),
+                  icon: const Icon(
+                    Icons.picture_in_picture_alt_outlined,
+                    size: 18,
+                  ),
+                  label: Text(context.ui('加叠加轨')),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('editorAddAudioTrack'),
+                  onPressed: () =>
+                      _controller.addTrack(TimelineTrackKind.audio),
+                  icon: const Icon(Icons.audiotrack_outlined, size: 18),
+                  label: Text(context.ui('加配音轨')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            project.tracks.isEmpty
+                ? Container(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 24,
+                      horizontal: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: theme.dividerColor),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.video_library_outlined,
+                          size: 27,
+                          color: theme.hintColor,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _source == null
+                              ? context.ui('先加一条轨道，再往里放片段')
+                              : context.ui('加入上方片段，或打开已有工程继续剪辑'),
+                          key: const Key('editorEmptyHint'),
+                          textAlign: TextAlign.center,
+                        ),
+                        if (_source == null)
+                          Text(
+                            problems.first,
+                            key: const Key('editorProblems'),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                      ],
+                    ),
+                  )
+                : ListView.separated(
+                    key: const Key('editorTrackList'),
+                    shrinkWrap: true,
+                    primary: false,
+                    itemCount: project.tracks.length,
+                    separatorBuilder: (BuildContext context, int index) =>
+                        const SizedBox(height: 12),
+                    itemBuilder: (BuildContext context, int index) =>
+                        _buildTrack(theme, project.tracks[index], strings),
+                  ),
+            const Divider(height: 28),
+            Text(context.ui('输出'), style: theme.textTheme.titleSmall),
+            const SizedBox(height: 10),
+            KeyedSubtree(
+              key: ValueKey((_resolution, _mode)),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  SizedBox(
+                    width: 164,
+                    child: DropdownButtonFormField<String>(
+                      key: const Key('editorResolution'),
+                      initialValue: _resolution,
+                      // 英文标签比中文长，不开 isExpanded 会在固定宽度里撑破 Row。
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: context.ui('分辨率'),
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: <DropdownMenuItem<String>>[
+                        for (final String value in timelineSizes)
+                          DropdownMenuItem<String>(
+                            value: value,
+                            child: Text(value),
+                          ),
+                      ],
+                      onChanged: (String? value) {
+                        if (value != null) _controller.setResolution(value);
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: 204,
+                    child: DropdownButtonFormField<TimelineExportMode>(
+                      key: const Key('editorExportMode'),
+                      initialValue: _mode,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: context.ui('导出方式'),
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: <DropdownMenuItem<TimelineExportMode>>[
+                        DropdownMenuItem<TimelineExportMode>(
+                          value: TimelineExportMode.accurate,
+                          child: Text(context.ui('重编码（帧精确）')),
+                        ),
+                        DropdownMenuItem<TimelineExportMode>(
+                          value: TimelineExportMode.fast,
+                          child: Text(context.ui('尽量流复制')),
+                        ),
+                      ],
+                      onChanged: (TimelineExportMode? value) {
+                        if (value != null) _controller.setExportMode(value);
+                      },
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('editorPickSubtitle'),
+                    onPressed: widget.pickSubtitleFile == null
+                        ? null
+                        : () => _choose(_pickSubtitle),
+                    icon: const Icon(Icons.subtitles_outlined, size: 18),
+                    label: Text(
+                      _subtitlePath == null
+                          ? context.ui('导入字幕')
+                          : context.ui('字幕已选'),
+                    ),
+                  ),
+                  if (_subtitlePath != null)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              p.basename(_subtitlePath!),
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('editorClearSubtitle'),
+                            icon: Icon(
+                              Icons.close,
+                              size: 16,
+                              semanticLabel: context.ui('不烧字幕'),
+                            ),
+                            tooltip: context.ui('不烧字幕'),
+                            onPressed: () => _controller.setSubtitle(null),
+                          ),
+                        ],
+                      ),
+                    ),
+                  OutlinedButton.icon(
+                    key: const Key('editorExportFcpXml'),
+                    onPressed:
+                        widget.pickExportPath == null ||
+                            project.videoTrack?.clips.isNotEmpty != true
+                        ? null
+                        : () => _choose(_exportFcpXml),
+                    icon: const Icon(Icons.file_present_outlined, size: 18),
+                    label: Text(context.ui('导出 FCPXML')),
+                  ),
+                  FilledButton.icon(
+                    key: const Key('editorExport'),
+                    onPressed:
+                        _controller.canExport && widget.pickExportPath != null
+                        ? () => _choose(_export)
+                        : null,
+                    icon: _controller.exporting
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.movie_creation_outlined, size: 18),
+                    label: Text(
+                      _controller.exporting
+                          ? context.ui('导出中…')
+                          : context.ui('导出视频'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 8),
             Text(
-              _controller.status!,
-              key: const Key('editorStatus'),
+              _mode == TimelineExportMode.fast
+                  ? context.ui('流复制按关键帧截取。精确剪辑请用重编码。')
+                  : _subtitlePath == null
+                  ? context.ui('工程保留轨道和素材引用，FCPXML 仅导出主视频轨。')
+                  : context.ui('字幕按成片时间轴烧入 MP4，不改动原文件。'),
               style: theme.textTheme.bodySmall,
             ),
+            if (project
+                .tracksOfKind(TimelineTrackKind.audio)
+                .any((t) => !t.isEmpty))
+              Text(
+                context.ui('配音轨会替换原声，未覆盖的部分保持静音。'),
+                key: const Key('editorDubHint'),
+                style: theme.textTheme.bodySmall,
+              ),
+            if (!project.isEmpty && problems.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                problems.join(strings.listSeparator),
+                key: const Key('editorProblems'),
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ],
+            if (_choiceError case final message?) ...[
+              const SizedBox(height: 8),
+              Text(
+                message,
+                key: _feedback,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ] else if (status != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                key: _feedback,
+                spacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Tooltip(
+                    message: status,
+                    child: SelectableText(
+                      resultFile == null
+                          ? status
+                          : status.replaceFirst(
+                              resultFile,
+                              p.basename(resultFile),
+                            ),
+                      key: const Key('editorStatus'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                  if (output != null && !status.contains(output))
+                    Text(
+                      context.ui('导出完成：%1', [p.basename(output)]),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  if (output case final path?)
+                    FilledButton.tonalIcon(
+                      key: const Key('editorPlayOutput'),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: Text(context.ui('回放成片')),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => ExportPreview(
+                          path: path,
+                          videoDuration: _controller.lastOutputDuration,
+                          frameRate:
+                              _controller.project.firstVideo?.frameRate ??
+                              (_mode == TimelineExportMode.accurate
+                                  ? 30.0
+                                  : null),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
-        ],
+        ),
+      ),
+    );
+    return Focus(autofocus: true, onKeyEvent: _handleHistory, child: editor);
+  }
+
+  (TimelineTrack, TimelineClip)? _placedSource(TimelineClip source) {
+    (TimelineTrack, TimelineClip)? match;
+    for (final track in _controller.project.tracks) {
+      for (final clip in track.clips) {
+        if (clip.sourcePath != source.sourcePath ||
+            clip.sourceStart != source.sourceStart ||
+            clip.sourceEnd != source.sourceEnd) {
+          continue;
+        }
+        match = (track, clip);
+        if (clip.id == _controller.selectedClipId) return match;
+      }
+    }
+    return match;
+  }
+
+  Widget _sourceStrip(TimelineClip clip, ThemeData theme) {
+    final placed = _placedSource(clip);
+    final accent = theme.colorScheme.primary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: .09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: .25)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final info = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                clip.id == 'selection'
+                    ? context.ui('当前选区')
+                    : context.ui('已存片段'),
+                style: theme.textTheme.labelMedium?.copyWith(color: accent),
+              ),
+              if (widget.sourceClips.length > 1)
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    key: const Key('editorClipSource'),
+                    isDense: true,
+                    isExpanded: true,
+                    value: _sourceIndex,
+                    selectedItemBuilder: (_) => [
+                      for (final c in widget.sourceClips)
+                        Text(
+                          c.label ?? p.basename(c.sourcePath),
+                          style: theme.textTheme.titleSmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                    items: [
+                      for (final (index, c) in widget.sourceClips.indexed)
+                        DropdownMenuItem(
+                          value: index,
+                          child: Text(
+                            '${c.label ?? p.basename(c.sourcePath)}  ·  ${_timeRange(c)}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => _sourceIndex = value);
+                    },
+                  ),
+                )
+              else
+                Text(
+                  clip.label ?? p.basename(clip.sourcePath),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall,
+                ),
+              const SizedBox(height: 3),
+              Text(_timeRange(clip), style: theme.textTheme.bodySmall),
+            ],
+          );
+          final add = Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (placed != null)
+                TextButton.icon(
+                  key: const Key('editorRevealSelection'),
+                  onPressed: () {
+                    if (_controller.selectedClipId == placed.$2.id) {
+                      _revealSelected();
+                    } else {
+                      _controller.selectClip(placed.$2.id);
+                    }
+                  },
+                  icon: const Icon(Icons.check_circle_outline, size: 16),
+                  label: Text(
+                    context.ui('已加入%1轨', [
+                      _controller.project.titleOf(placed.$1, context.strings),
+                    ]),
+                  ),
+                ),
+              FilledButton.icon(
+                key: const Key('editorInsertSelection'),
+                onPressed: () => _addClip(),
+                icon: const Icon(Icons.playlist_add_rounded, size: 18),
+                label: Text(context.ui(placed == null ? '加入轨道' : '再次添加')),
+              ),
+            ],
+          );
+          if (box.maxWidth < (placed == null ? 415 : 600)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [info, const SizedBox(height: 8), add],
+            );
+          }
+          return Row(
+            children: [
+              Icon(Icons.content_cut_rounded, color: accent, size: 20),
+              const SizedBox(width: 14),
+              Expanded(child: info),
+              const SizedBox(width: 10),
+              add,
+            ],
+          );
+        },
       ),
     );
   }
 
+  String _timeRange(TimelineClip clip) =>
+      _sourceRange(context, clip.sourceStart, clip.sourceEnd, clip.frameRate);
+
   Widget _buildTrack(ThemeData theme, TimelineTrack track, AppStrings strings) {
+    final title = _controller.project.titleOf(track, strings);
     return Container(
       key: Key('editorTrack-${track.id}'),
       decoration: BoxDecoration(
@@ -340,16 +902,17 @@ class _EditorPageState extends State<EditorPage> {
               // 窄窗口下 Spacer 不会让位，Row 会直接溢出。
               Expanded(
                 child: Text(
-                  _controller.project.titleOf(track, strings),
+                  title,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleSmall,
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                track.kind.labelIn(strings),
-                style: theme.textTheme.bodySmall,
-              ),
+              if (track.clips.isNotEmpty)
+                Text(
+                  formatEditTimecode(track.end),
+                  style: theme.textTheme.bodySmall,
+                ),
               TextButton.icon(
                 key: Key('editorAddClip-${track.id}'),
                 onPressed: () => _addClip(track),
@@ -358,9 +921,21 @@ class _EditorPageState extends State<EditorPage> {
               ),
               IconButton(
                 key: Key('editorRemoveTrack-${track.id}'),
-                icon: const Icon(Icons.delete_outline, size: 18),
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  semanticLabel: '${context.ui('删除轨道')} $title',
+                ),
                 tooltip: context.ui('删除轨道'),
-                onPressed: () => _controller.removeTrack(track.id),
+                onPressed: () async {
+                  if (track.isEmpty ||
+                      await confirmTimelineChange(
+                        context,
+                        context.ui('删除轨道和其中的片段？'),
+                      )) {
+                    if (mounted) _controller.removeTrack(track.id);
+                  }
+                },
               ),
             ],
           ),
@@ -391,55 +966,195 @@ class _EditorPageState extends State<EditorPage> {
     TimelineClip clip,
     int index,
   ) {
-    return Chip(
+    final title = clip.label?.trim().isNotEmpty == true
+        ? clip.label!.trim()
+        : p.basename(clip.sourcePath);
+    final color = switch (track.kind) {
+      TimelineTrackKind.video => theme.colorScheme.primary,
+      TimelineTrackKind.overlay => const Color(0xFF9979E2),
+      TimelineTrackKind.audio => const Color(0xFF28977F),
+    };
+    final selected = clip.id == _controller.selectedClipId;
+    final missing = _missing.contains(clip.sourcePath);
+    final card = Container(
       key: Key('editorClip-${clip.id}'),
-      avatar: Icon(
-        track.kind == TimelineTrackKind.audio
-            ? Icons.audiotrack_outlined
-            : Icons.movie_outlined,
-        size: 16,
+      width: 294,
+      padding: const EdgeInsets.fromLTRB(10, 7, 0, 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: selected ? .19 : .08),
+        borderRadius: BorderRadius.circular(7),
+        border: selected
+            ? Border.all(color: color, width: 1.5)
+            : Border(left: BorderSide(color: color, width: 3)),
       ),
-      label: Text(
-        '${clip.label?.trim().isNotEmpty ?? false ? clip.label!.trim() : p.basename(clip.sourcePath)}'
-        ' ${_clock(clip.sourceStart)}→${_clock(clip.sourceEnd)}'
-        ' @${_clock(clip.position)}',
-        key: Key('editorClipLabel-${clip.id}'),
+      child: Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: clip.sourcePath,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    key: Key('editorClipLabel-${clip.id}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  Text(_timeRange(clip), style: theme.textTheme.bodySmall),
+                  Text(
+                    context.ui('时间线 %1', [
+                      _editRange(clip.position, clip.position + clip.duration),
+                    ]),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (missing && widget.pickSourceFile != null)
+                    TextButton.icon(
+                      key: Key('editorRelink-${clip.id}'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: theme.colorScheme.error,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.folder_off_outlined, size: 15),
+                      label: Text(context.ui('素材缺失 · 重新定位')),
+                      onPressed: () => _choose(() => _relink(clip)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (selected) Icon(Icons.check_circle, size: 16, color: color),
+          PopupMenuButton<int>(
+            key: Key('editorClipMenu-${clip.id}'),
+            tooltip: context.ui('片段操作'),
+            icon: Icon(
+              Icons.more_horiz,
+              size: 18,
+              semanticLabel: '${context.ui('片段操作')} $title',
+            ),
+            itemBuilder: (_) => [
+              if (track.kind == TimelineTrackKind.video) ...[
+                PopupMenuItem(
+                  value: -1,
+                  enabled: index > 0,
+                  child: Text(context.ui('前移一位')),
+                ),
+                PopupMenuItem(
+                  value: 1,
+                  enabled: index + 1 < track.clips.length,
+                  child: Text(context.ui('后移一位')),
+                ),
+              ],
+              if (widget.pickSourceFile != null)
+                PopupMenuItem(value: 2, child: Text(context.ui('重新定位媒体'))),
+              PopupMenuItem(value: 0, child: Text(context.ui('移除片段'))),
+            ],
+            onSelected: (delta) {
+              if (delta == 2) {
+                _choose(() => _relink(clip));
+              } else if (delta == 0) {
+                _controller.removeClip(track.id, clip.id);
+              } else {
+                _controller.moveClip(track.id, clip.id, delta);
+              }
+            },
+          ),
+        ],
       ),
-      onDeleted: () => _controller.removeClip(track.id, clip.id),
-      deleteIcon: const Icon(Icons.close, size: 16),
+    );
+    return Semantics(
+      key: selected ? _selectedCard : null,
+      selected: selected,
+      child: InkWell(
+        onTap: () => _controller.selectClip(clip.id),
+        borderRadius: BorderRadius.circular(7),
+        child: card,
+      ),
     );
   }
 
-  Future<void> _addClip(TimelineTrack track) async {
-    final String? error = await showDialog<String>(
+  Future<void> _choose(Future<void> Function() action) async {
+    if (_choosing || _controller.exporting) return;
+    final previous = _controller.status;
+    setState(() {
+      _choosing = true;
+      _choiceError = null;
+    });
+    try {
+      await action();
+    } on Object catch (error) {
+      _choiceError = error is FormatException ? error.message : '$error';
+    } finally {
+      if (mounted) {
+        setState(() => _choosing = false);
+        if (_choiceError != null || previous != _controller.status) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final target = _feedback.currentContext;
+            if (target == null || !mounted) return;
+            Scrollable.ensureVisible(
+              target,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            );
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _addClip([TimelineTrack? track]) async {
+    final project = _controller.project;
+    final audio = isAudioOnlyFile(_source?.sourcePath ?? widget.currentMedia);
+    final choices = <TimelineTrack>[
+      if (track != null)
+        track
+      else ...[
+        for (final t in project.tracks)
+          if (!audio || t.kind == TimelineTrackKind.audio) t,
+        for (final kind in TimelineTrackKind.values)
+          if ((!audio || kind == TimelineTrackKind.audio) &&
+              (kind != TimelineTrackKind.video || project.videoTrack == null))
+            TimelineTrack(
+              id: '',
+              kind: kind,
+              name: context.ui('新建%1轨', [kind.labelIn(context.strings)]),
+            ),
+      ],
+    ];
+    final target =
+        track ??
+        choices.firstWhere(
+          (t) =>
+              t.kind ==
+              (audio ? TimelineTrackKind.audio : TimelineTrackKind.video),
+        );
+    await showDialog<void>(
       context: context,
-      builder: (BuildContext context) => _ClipDialog(
-        track: track,
-        trackTitle: _controller.project.titleOf(track, context.strings),
+      builder: (_) => _ClipDialog(
+        controller: _controller,
+        track: target,
+        tracks: choices,
+        clip:
+            _source ??
+            (widget.currentMedia != null &&
+                    widget.currentDuration > Duration.zero
+                ? TimelineClip(
+                    id: 'current',
+                    sourcePath: widget.currentMedia!,
+                    sourceStart: Duration.zero,
+                    sourceEnd: widget.currentDuration,
+                    frameRate: widget.currentFrameRate,
+                    aspectRatio: widget.currentAspectRatio,
+                  )
+                : null),
+        currentMedia: widget.currentMedia,
+        currentDuration: widget.currentDuration,
         pickSourceFile: widget.pickSourceFile,
-        onSubmit:
-            ({
-              required String sourcePath,
-              required Duration sourceStart,
-              required Duration sourceEnd,
-              required Duration position,
-              String? label,
-            }) {
-              return _controller.addClip(
-                trackId: track.id,
-                sourcePath: sourcePath,
-                sourceStart: sourceStart,
-                sourceEnd: sourceEnd,
-                position: position,
-                label: label,
-              );
-            },
       ),
     );
-    if (error != null && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
-    }
   }
 
   Future<void> _export() async {
@@ -450,6 +1165,7 @@ class _EditorPageState extends State<EditorPage> {
     final List<String> size = _resolution.split('x');
     await _controller.export(
       outputPath: target,
+      currentMedia: widget.currentMedia,
       mode: _mode,
       burnSubtitles: _subtitlePath,
       width: int.tryParse(size.first) ?? 1280,
@@ -457,6 +1173,7 @@ class _EditorPageState extends State<EditorPage> {
       watermark: widget.watermark,
       watermarkFontFile: widget.watermarkFontFile,
     );
+    if (mounted && _controller.lastOutputPath == null) await _checkSources();
   }
 
   /// 导出 FCPXML：给 Final Cut / Premiere 接着剪，不重编码、不复制媒体。
@@ -465,29 +1182,54 @@ class _EditorPageState extends State<EditorPage> {
     if (pick == null) return;
     final String? target = await pick('时间线.fcpxml');
     if (target == null || target.isEmpty || !mounted) return;
-    await _controller.exportFcpXmlTo(target);
+    await _controller.exportFcpXmlTo(target, currentMedia: widget.currentMedia);
   }
 
-  Future<void> _saveProject() async {
-    final Future<String?> Function(String)? pick = widget.pickExportPath;
-    if (pick == null) return;
-    final String? target = await pick(
-      '工程.${TimelineEditorController.fileExtension}',
+  Future<void> _saveProject({bool saveAs = true}) async {
+    await _controller.runProjectAction(
+      () => saveTimeline(
+        context,
+        _controller,
+        pickPath: widget.pickExportPath,
+        currentMedia: widget.currentMedia,
+        saveAs: saveAs,
+      ),
     );
-    if (target == null || target.isEmpty) return;
-    await _controller.saveTo(target);
+  }
+
+  Future<void> _clearProject() async {
+    final title = context.ui('清空当前剪辑工程？');
+    if (!_controller.modified && !await confirmTimelineChange(context, title)) {
+      return;
+    }
+    if (!mounted) return;
+    await protectTimeline(
+      context,
+      _controller,
+      title: context.ui('清空前保存剪辑工程？'),
+      pickPath: widget.pickExportPath,
+      currentMedia: widget.currentMedia,
+      proceed: () async {
+        _controller.reset();
+        await _controller.pendingRecovery;
+        return true;
+      },
+    );
   }
 
   Future<void> _openProject() async {
     final Future<String?> Function()? pick = widget.pickProjectFile;
     if (pick == null) return;
     final String? path = await pick();
-    if (path == null || path.isEmpty) return;
-    final String? error = await _controller.loadFrom(path);
-    if (error != null && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
-    }
+    if (path == null || path.isEmpty || !mounted) return;
+    await protectTimeline(
+      context,
+      _controller,
+      title: context.ui('打开其他工程前保存当前剪辑？'),
+      pickPath: widget.pickExportPath,
+      currentMedia: widget.currentMedia,
+      proceed: () async => await _controller.loadFrom(path) == null,
+    );
   }
 
   Future<void> _pickSubtitle() async {
@@ -495,48 +1237,75 @@ class _EditorPageState extends State<EditorPage> {
     if (pick == null) return;
     final String? path = await pick();
     if (path == null || path.isEmpty || !mounted) return;
-    setState(() => _subtitlePath = path);
+    _controller.setSubtitle(path);
   }
+}
+
+String _editRange(Duration start, Duration end) =>
+    '${formatEditTimecode(start)} – ${formatEditTimecode(end)}';
+
+String _sourceRange(
+  BuildContext context,
+  Duration start,
+  Duration end,
+  double? rate,
+) {
+  final range = _editRange(start, end);
+  if (rate == null || rate <= 0 || !rate.isFinite) return range;
+  final count = FrameStepper(frameRate: rate).frameCount(end - start);
+  return '$range  ·  ${context.ui('%1 帧', [count])}';
 }
 
 /// 加片段的对话框。
 class _ClipDialog extends StatefulWidget {
   const _ClipDialog({
+    required this.controller,
     required this.track,
-    required this.trackTitle,
+    required this.tracks,
+    required this.clip,
+    required this.currentMedia,
+    required this.currentDuration,
     this.pickSourceFile,
-    required this.onSubmit,
   });
 
+  final TimelineEditorController controller;
   final TimelineTrack track;
-
-  /// 轨道标题。由页面按当前语言算好传进来，对话框自己不碰工程结构。
-  final String trackTitle;
+  final List<TimelineTrack> tracks;
+  final TimelineClip? clip;
+  final String? currentMedia;
+  final Duration currentDuration;
   final Future<String?> Function()? pickSourceFile;
-
-  /// 提交，返回错误文案或 null。
-  final String? Function({
-    required String sourcePath,
-    required Duration sourceStart,
-    required Duration sourceEnd,
-    required Duration position,
-    String? label,
-  })
-  onSubmit;
 
   @override
   State<_ClipDialog> createState() => _ClipDialogState();
 }
 
 class _ClipDialogState extends State<_ClipDialog> {
-  late final TextEditingController _source = TextEditingController();
-  late final TextEditingController _start = TextEditingController(text: '0');
-  late final TextEditingController _end = TextEditingController(text: '10');
-  late final TextEditingController _position = TextEditingController(text: '0');
-  late final TextEditingController _label = TextEditingController();
+  late TimelineTrack _track = widget.track;
+  late final _source = TextEditingController(
+    text: widget.clip?.sourcePath ?? widget.currentMedia,
+  );
+  bool _editPath = false;
+  late bool _precision = widget.clip == null || widget.clip?.id == 'current';
+  late final _start = TextEditingController(
+    text: _time(widget.clip?.sourceStart ?? Duration.zero),
+  );
+  late final _end = TextEditingController(
+    text: _time(
+      widget.clip?.sourceEnd ??
+          (widget.currentDuration > Duration.zero
+              ? widget.currentDuration
+              : const Duration(seconds: 10)),
+    ),
+  );
+  late final _position = TextEditingController(text: _time(_track.end));
+  late final _label = TextEditingController(text: widget.clip?.label);
   String? _error;
 
-  bool get _isVideo => widget.track.kind == TimelineTrackKind.video;
+  bool get _isVideo => _track.kind == TimelineTrackKind.video;
+  String _time(Duration value) => (value.inMicroseconds / 1e6)
+      .toStringAsFixed(6)
+      .replaceFirst(RegExp(r'\.?0+$'), '');
 
   @override
   void dispose() {
@@ -548,12 +1317,55 @@ class _ClipDialogState extends State<_ClipDialog> {
     super.dispose();
   }
 
+  // 未编辑的端点沿用原始微秒值，显示用的毫秒时间码永不参与反算。
+  Duration? _read(TextEditingController field, Duration? original) =>
+      original != null && field.text == _time(original)
+      ? original
+      : _seconds(field.text);
+
+  Duration? get _from => _read(_start, widget.clip?.sourceStart);
+  Duration? get _to => _read(_end, widget.clip?.sourceEnd);
+  Duration? get _at => _isVideo ? _track.end : _read(_position, _track.end);
+
   void _submit() {
-    final String? error = widget.onSubmit(
-      sourcePath: _source.text,
-      sourceStart: _seconds(_start.text),
-      sourceEnd: _seconds(_end.text),
-      position: _isVideo ? Duration.zero : _seconds(_position.text),
+    final start = _from;
+    final end = _to;
+    final position = _at;
+    final path = _source.text.trim();
+    if (start == null || end == null || position == null) {
+      setState(() {
+        _precision = true;
+        _error = context.ui('请输入有效的非负秒数');
+      });
+      return;
+    }
+    if (end <= start) {
+      setState(() {
+        _precision = true;
+        _error = context.ui('出点必须晚于入点');
+      });
+      return;
+    }
+    if (path == widget.currentMedia &&
+        widget.currentDuration > Duration.zero &&
+        end > widget.currentDuration) {
+      setState(() => _error = context.ui('片段超出当前影片时长'));
+      return;
+    }
+    if (_track.kind != TimelineTrackKind.audio && isAudioOnlyFile(path)) {
+      setState(() => _error = context.ui('请选择带画面的素材，或加入音频轨'));
+      return;
+    }
+    final same = path == widget.clip?.sourcePath;
+    final error = widget.controller.addClip(
+      trackId: _track.id,
+      newTrack: _track.id.isEmpty ? _track.kind : null,
+      sourcePath: path,
+      sourceStart: start,
+      sourceEnd: end,
+      position: position,
+      frameRate: same ? widget.clip?.frameRate : null,
+      aspectRatio: same ? widget.clip?.aspectRatio : null,
       label: _label.text.trim().isEmpty ? null : _label.text.trim(),
     );
     if (error == null) {
@@ -563,43 +1375,195 @@ class _ClipDialogState extends State<_ClipDialog> {
     setState(() => _error = error);
   }
 
-  Duration _seconds(String text) {
-    final double? value = double.tryParse(text.trim());
-    return Duration(milliseconds: ((value ?? 0) * 1000).round());
+  Duration? _seconds(String text) {
+    final value = double.tryParse(text.trim());
+    if (value == null || !value.isFinite || value < 0 || value > 9e12) {
+      return null;
+    }
+    return Duration(microseconds: (value * 1000000).round());
+  }
+
+  void _refreshSummary(String _) => setState(() => _error = null);
+
+  Widget _summary() {
+    final start = _from, end = _to, at = _at;
+    final rate = _source.text.trim() == widget.clip?.sourcePath
+        ? widget.clip?.frameRate
+        : null;
+    final valid = start != null && end != null && end > start;
+    final grid = rate == null || rate <= 0
+        ? null
+        : FrameStepper(frameRate: rate);
+    final theme = Theme.of(context);
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontFeatures: const [FontFeature.tabularFigures()],
+      fontWeight: FontWeight.w600,
+    );
+    Widget row(String id, String label, String value) => Row(
+      children: [
+        SizedBox(
+          width: 76,
+          child: Text(label, style: theme.textTheme.bodySmall),
+        ),
+        Expanded(
+          child: Text(value, key: Key(id), style: valueStyle),
+        ),
+      ],
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primary.withValues(alpha: .07),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Column(
+        children: [
+          row(
+            'clipSourceRange',
+            context.ui('来源片段'),
+            valid ? _sourceRange(context, start, end, rate) : '—',
+          ),
+          const SizedBox(height: 6),
+          row(
+            'clipTimelineRange',
+            context.ui('成片位置'),
+            valid && at != null ? _editRange(at, at + (end - start)) : '—',
+          ),
+          const SizedBox(height: 6),
+          row(
+            'clipDuration',
+            context.ui('时长'),
+            valid ? formatEditTimecode(end - start) : '—',
+          ),
+          if (valid && grid != null) ...[
+            const SizedBox(height: 6),
+            row(
+              'clipFirstFrame',
+              context.ui('首帧编号'),
+              '${grid.frameIndex(start)}  ·  ${grid.effectiveFrameRate.toStringAsFixed(2)} fps',
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final project = widget.controller.project;
     return AlertDialog(
-      title: Text(context.ui('往「%1」加片段', <Object>[widget.trackTitle])),
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+      title: Text(
+        widget.tracks.length > 1
+            ? context.ui('加入剪辑')
+            : context.ui('往「%1」加片段', [
+                project.titleOf(_track, context.strings),
+              ]),
+      ),
       content: SizedBox(
         width: 420,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            if (widget.tracks.length > 1) ...[
+              DropdownButtonFormField<TimelineTrack>(
+                key: const Key('clipTrack'),
+                initialValue: _track,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: context.ui('目标轨道'),
+                  border: const OutlineInputBorder(),
+                ),
+                items: [
+                  for (final t in widget.tracks)
+                    DropdownMenuItem(
+                      value: t,
+                      child: Text(
+                        project.titleOf(t, context.strings),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() {
+                    _track = value;
+                    _position.text = _time(value.end);
+                    _error = null;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
             Row(
               children: <Widget>[
                 Expanded(
-                  child: TextField(
-                    key: const Key('clipSource'),
-                    controller: _source,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: context.ui('源媒体路径'),
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
+                  child:
+                      !_editPath &&
+                          widget.clip != null &&
+                          _source.text.isNotEmpty
+                      ? Tooltip(
+                          message: _source.text,
+                          child: OutlinedButton.icon(
+                            key: const Key('clipSourceName'),
+                            icon: const Icon(
+                              Icons.insert_drive_file_outlined,
+                              size: 16,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                              minimumSize: const Size(0, 44),
+                            ),
+                            onPressed: () => setState(() {
+                              _editPath = true;
+                              _source.selection = TextSelection.collapsed(
+                                offset: _source.text.length,
+                              );
+                            }),
+                            label: Text(
+                              p.basename(_source.text),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                      : TextField(
+                          key: const Key('clipSource'),
+                          controller: _source,
+                          onChanged: _refreshSummary,
+                          autofocus: _editPath,
+                          autocorrect: false,
+                          decoration: InputDecoration(
+                            labelText: context.ui('源媒体路径'),
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
                 ),
                 if (widget.pickSourceFile != null) ...<Widget>[
                   const SizedBox(width: 8),
                   IconButton(
                     key: const Key('clipPickSource'),
-                    icon: const Icon(Icons.folder_open_outlined, size: 20),
+                    icon: Icon(
+                      Icons.folder_open_outlined,
+                      size: 20,
+                      semanticLabel: context.ui('选择文件'),
+                    ),
                     tooltip: context.ui('选择文件'),
                     onPressed: () async {
                       final String? path = await widget.pickSourceFile!.call();
                       if (path != null && mounted) {
-                        setState(() => _source.text = path);
+                        setState(() {
+                          if (_label.text == widget.clip?.label &&
+                              path != _source.text) {
+                            _label.text = p.basenameWithoutExtension(path);
+                          }
+                          _source.text = path;
+                          _editPath = false;
+                          _precision = path != widget.clip?.sourcePath;
+                          _error = null;
+                        });
                       }
                     },
                   ),
@@ -607,34 +1571,76 @@ class _ClipDialogState extends State<_ClipDialog> {
               ],
             ),
             const SizedBox(height: 8),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    key: const Key('clipStart'),
-                    controller: _start,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
-                      labelText: context.ui('入点（秒）'),
-                      border: const OutlineInputBorder(),
+            _summary(),
+            if (_track.kind == TimelineTrackKind.audio) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  context.ui('配音轨会替换原声，未覆盖的部分保持静音。'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('clipPrecision'),
+                onPressed: () => setState(() => _precision = !_precision),
+                icon: Icon(
+                  _precision ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                ),
+                label: Text(context.ui('精确秒数')),
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (_precision) ...[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      key: const Key('clipStart'),
+                      controller: _start,
+                      onChanged: _refreshSummary,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: context.ui('入点（秒）'),
+                        border: const OutlineInputBorder(),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    key: const Key('clipEnd'),
-                    controller: _end,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
-                      labelText: context.ui('出点（秒）'),
-                      border: const OutlineInputBorder(),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('clipEnd'),
+                      controller: _end,
+                      onChanged: _refreshSummary,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: context.ui('出点（秒）'),
+                        border: const OutlineInputBorder(),
+                      ),
                     ),
+                  ),
+                ],
+              ),
+              if (!_isVideo) ...<Widget>[
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('clipPosition'),
+                  controller: _position,
+                  onChanged: _refreshSummary,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: context.ui('在时间线上的起点（秒）'),
+                    helperText: context.ui('从成片开头计算'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
+              const SizedBox(height: 8),
+            ],
             TextField(
               key: const Key('clipLabel'),
               controller: _label,
@@ -643,19 +1649,6 @@ class _ClipDialogState extends State<_ClipDialog> {
                 border: const OutlineInputBorder(),
               ),
             ),
-            if (!_isVideo) ...<Widget>[
-              const SizedBox(height: 8),
-              TextField(
-                key: const Key('clipPosition'),
-                controller: _position,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: context.ui('在时间线上的起点（秒）'),
-                  helperText: context.ui('主视频轨是首尾相接的，不需要填位置'),
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ],
             if (_error != null) ...<Widget>[
               const SizedBox(height: 8),
               Text(
@@ -680,11 +1673,4 @@ class _ClipDialogState extends State<_ClipDialog> {
       ],
     );
   }
-}
-
-String _clock(Duration value) {
-  final int total = value.inSeconds < 0 ? 0 : value.inSeconds;
-  final int minutes = total ~/ 60;
-  final int seconds = total % 60;
-  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }

@@ -2,12 +2,51 @@
 library;
 
 import 'dart:io';
+
+import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
-import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
+import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
+import 'package:vsasr_app/src/video/remote_source.dart' show isAudioOnlyFile;
+import 'package:vsasr_app/src/video/video_player_widgets.dart'
+    show formatVideoDuration;
+
+String watchDate(WatchEntry watch) {
+  final date = DateTime.fromMicrosecondsSinceEpoch(watch.playedAt);
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(date.year, date.month, date.day);
+  String two(int value) => value.toString().padLeft(2, '0');
+  final time = '${two(date.hour)}:${two(date.minute)}';
+  if (day == today) return '今天 $time';
+  if (day == DateTime(now.year, now.month, now.day - 1)) return '昨天 $time';
+  return '${date.year}/${two(date.month)}/${two(date.day)}';
+}
+
+String watchRemaining(WatchEntry watch) {
+  final seconds = ((watch.duration - watch.position).inMilliseconds / 1000)
+      .ceil();
+  if (seconds <= 0) return '剩余 0 秒';
+  if (seconds < 60) return '剩余 $seconds 秒';
+  if (seconds < 600) {
+    final rest = seconds % 60;
+    return '剩余 ${seconds ~/ 60} 分${rest == 0 ? '' : ' $rest 秒'}';
+  }
+  return '剩余 ${formatVideoDuration(Duration(seconds: seconds))}';
+}
+
+String watchSource(WatchEntry watch) => watch.direct ? '直接播放' : '影视库';
+
+String watchSummary(WatchEntry watch, String path, {bool remaining = true}) {
+  final verb = isAudioOnlyFile(path) ? '已听' : '已看';
+  if (watch.progress >= .98) return '$verb完';
+  if (!watch.resumable) return formatVideoDuration(watch.duration);
+  final elapsed = '$verb ${formatVideoDuration(watch.position)}';
+  return remaining ? '$elapsed · ${watchRemaining(watch)}' : elapsed;
+}
 
 class MediaLibraryCard extends StatefulWidget {
   const MediaLibraryCard({
@@ -16,16 +55,44 @@ class MediaLibraryCard extends StatefulWidget {
     required this.onTap,
     this.onOpenStudio,
     this.onRelocate,
+    this.onRetry,
+    this.onReadSubtitles,
+    this.resumeView = false,
     this.onShowInFinder,
     this.onDelete,
+    this.watch = const WatchEntry(),
+    this.onFavorite,
+    this.onRestart,
+    this.listView = false,
+    this.featured = false,
+    this.historyView = false,
+    this.focusNode,
+    this.privateTitle,
+    this.onForget,
+    this.onRecognize,
+    this.modelReady = true,
   });
 
   final MediaItemRecord item;
   final VoidCallback onTap;
   final VoidCallback? onOpenStudio;
   final VoidCallback? onRelocate;
+  final VoidCallback? onRetry;
+  final VoidCallback? onReadSubtitles;
+  final bool resumeView;
   final VoidCallback? onShowInFinder;
   final VoidCallback? onDelete;
+  final WatchEntry watch;
+  final VoidCallback? onFavorite;
+  final VoidCallback? onRestart;
+  final bool listView;
+  final bool featured;
+  final bool historyView;
+  final FocusNode? focusNode;
+  final Widget? privateTitle;
+  final VoidCallback? onForget;
+  final VoidCallback? onRecognize;
+  final bool modelReady;
 
   @override
   State<MediaLibraryCard> createState() => _MediaLibraryCardState();
@@ -34,217 +101,666 @@ class MediaLibraryCard extends StatefulWidget {
 class _MediaLibraryCardState extends State<MediaLibraryCard> {
   bool _isHovered = false;
   bool _isPressed = false;
+  bool _keyboardFocus = false;
 
   @override
   Widget build(BuildContext context) {
     final MediaItemRecord item = widget.item;
 
-    return RepaintBoundary(
-      child: MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() {
-        _isHovered = false;
-        _isPressed = false;
-      }),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        onTapDown: (_) => setState(() => _isPressed = true),
-        onTapUp: (_) => setState(() => _isPressed = false),
-        onTapCancel: () => setState(() => _isPressed = false),
-        // 桌面右键、触屏长按都弹同一份菜单（移到废纸篓等）。
-        onSecondaryTapDown: (TapDownDetails details) =>
-            _showContextMenu(context, details.globalPosition),
-        onLongPressStart: (LongPressStartDetails details) =>
-            _showContextMenu(context, details.globalPosition),
-        child: AnimatedScale(
-          scale: _isPressed ? 0.975 : 1.0,
-          duration: const Duration(milliseconds: 110),
-          curve: Curves.easeOutCubic,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              // 16:9 封面缩略图 (Apple TV / Infuse 风格：柔和圆角 14 + 毛玻璃播放钮)
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: _isHovered
-                          ? StudioColors.primary.withValues(alpha: 0.6)
-                          : StudioColors.glassBorder,
-                      width: _isHovered ? 1.2 : 0.8,
-                    ),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13.2),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        AnimatedScale(
-                          scale: _isHovered ? 1.03 : 1.0,
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          child: _buildCover(item),
-                        ),
-                        // 悬停居中毛玻璃播放按钮
-                        if (item.taskPhase != MediaTaskPhase.transcribing &&
-                            item.taskPhase != MediaTaskPhase.translating &&
-                            item.taskPhase != MediaTaskPhase.queued &&
-                            item.taskPhase != MediaTaskPhase.missing)
-                          Center(
-                            child: AnimatedOpacity(
-                              opacity: _isHovered ? 1.0 : 0.0,
-                              duration: const Duration(milliseconds: 160),
-                              child: Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.56),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.28),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Icon(
-                                  CupertinoIcons.play_fill,
-                                  size: 20,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ),
-                        Positioned(
-                          top: 6,
-                          left: 6,
-                          child: _buildBadge(item.resolution),
-                        ),
-                        if (widget.onDelete != null)
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: AnimatedOpacity(
-                              opacity: _isHovered ? 1.0 : 0.0,
-                              duration: const Duration(milliseconds: 150),
-                              child: Tooltip(
-                                message: '移到废纸篓',
-                                child: AppleInteractiveSurface(
-                                  onTap: widget.onDelete,
-                                  borderRadius: BorderRadius.circular(12),
-                                  padding: const EdgeInsets.all(4),
-                                  hoverColor: Colors.black54,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: Colors.black45,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    padding: const EdgeInsets.all(4),
-                                    child: const Icon(
-                                      CupertinoIcons.trash,
-                                      size: 12,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                    // 如果正在识别/处理，在底部显示水平进度条与状态
-                    if (item.taskPhase == MediaTaskPhase.transcribing ||
-                        item.taskPhase == MediaTaskPhase.translating ||
-                        item.taskPhase == MediaTaskPhase.queued) ...<Widget>[
-                      _buildTaskOverlay(item),
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: LinearProgressIndicator(
-                          value: item.progress > 0 ? item.progress : null,
-                          minHeight: 3.5,
-                          backgroundColor: Colors.black38,
-                          valueColor: AlwaysStoppedAnimation<Color>(StudioColors.primary),
-                        ),
-                      ),
-                    ],
-                    if (item.taskPhase == MediaTaskPhase.missing)
-                      _buildMissingOverlay(),
-                  ],
-                ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-            // 元数据行：左侧 🔗 语言标牌（原声 / 译文），右侧行数与时长 (对齐 Vimpo 卡片行)
-            Row(
-              children: <Widget>[
-                Icon(
-                  CupertinoIcons.link,
-                  size: 13,
-                  color: StudioColors.warmTextFaint,
-                ),
-                const SizedBox(width: 4),
-                _buildSubtitlePill(item),
-                ..._buildLangBadges(item),
-                const Spacer(),
-                if (item.lineCount > 0) ...<Widget>[
-                  Text(
-                    '${item.lineCount} 行',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: StudioColors.warmTextFaint,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                Text(
-                  item.formattedDuration,
-                  style: StudioTypography.mono(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: StudioColors.warmTextTertiary,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            // 标题行：粗白字单行截断
-            Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: StudioColors.textPrimary,
-                letterSpacing: -0.1,
-              ),
-            ),
-          ],
+    return Semantics(
+      container: true,
+      button: true,
+      hint: _missing
+          ? '找回文件'
+          : widget.watch.resumable
+          ? '继续播放'
+          : '播放',
+      child: FocusableActionDetector(
+        focusNode: widget.focusNode,
+        onShowFocusHighlight: (value) => setState(() => _keyboardFocus = value),
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap();
+              return null;
+            },
+          ),
+        },
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: _keyboardFocus
+                ? Border.all(color: StudioColors.primary, width: 2)
+                : null,
+          ),
+          child: _card(item),
         ),
-        ),
-      ),
       ),
     );
   }
 
-  /// 卡片的右键 / 长按菜单：只列出外层接了回调的操作（当前只有「移到废纸篓」），
-  /// 一个都没接时不弹空菜单。确认与真正的删除都在外层做，卡片只转发点击。
-  Future<void> _showContextMenu(BuildContext context, Offset position) async {
-    final List<PopupMenuEntry<VoidCallback>> entries = <PopupMenuEntry<VoidCallback>>[
-      if (widget.onDelete != null)
-        PopupMenuItem<VoidCallback>(
-          key: const Key('mediaCardDelete'),
-          value: widget.onDelete,
-          height: 36,
-          child: Text(
-            '移到废纸篓',
-            style: TextStyle(fontSize: 13, color: StudioColors.error),
+  Widget _card(MediaItemRecord item) => RepaintBoundary(
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() {
+            _isHovered = false;
+            _isPressed = false;
+          }),
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            onTapDown: (_) => setState(() => _isPressed = true),
+            onTapUp: (_) => setState(() => _isPressed = false),
+            onTapCancel: () => setState(() => _isPressed = false),
+            // 桌面右键、触屏长按都弹同一份菜单（移到废纸篓等）。
+            onSecondaryTapUp: (TapUpDetails details) =>
+                _showContextMenu(context, details.globalPosition),
+            onLongPressStart: (LongPressStartDetails details) =>
+                _showContextMenu(context, details.globalPosition),
+            child: widget.featured
+                ? _featured(item)
+                : widget.listView
+                ? _listRow(item)
+                : AnimatedScale(
+                    scale: _isPressed ? .98 : 1,
+                    duration: const Duration(milliseconds: 100),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _poster(item),
+                        const SizedBox(height: 8),
+                        _title(item),
+                        const SizedBox(height: 4),
+                        if (_missing || widget.historyView)
+                          _caption(
+                            _missing
+                                ? widget.historyView && widget.watch.playedAt > 0
+                                      ? '文件失效 · $_historyTime'
+                                      : '文件失效 · 点按找回'
+                                : _historyDetail(showTime: true, wrap: true),
+                            lines: 2,
+                          )
+                        else
+                          _metadata(item),
+                      ],
+                    ),
+                  ),
           ),
         ),
+      );
+
+  bool get _processing => switch (widget.item.taskPhase) {
+    MediaTaskPhase.queued ||
+    MediaTaskPhase.transcribing ||
+    MediaTaskPhase.translating => true,
+    _ => false,
+  };
+
+  bool get _missing => widget.item.missing;
+  String get _historyTime => widget.resumeView && widget.watch.resumable
+      ? watchRemaining(widget.watch)
+      : watchDate(widget.watch);
+
+  String _historyDetail({required bool showTime, required bool wrap}) {
+    final watch = widget.watch;
+    final info = [
+      if (watch.playedAt > 0 && watch.duration > Duration.zero)
+        watchSummary(
+          watch,
+          widget.item.mediaPath,
+          remaining: !widget.resumeView,
+        ),
+      watchSource(watch),
+    ].join(' · ');
+    final extra = [
+      if (showTime && watch.playedAt > 0) _historyTime,
+      if (widget.item.availability != null) _captionSummary,
     ];
+    if (extra.isEmpty) return info;
+    return [info, extra.join(' · ')].join(wrap ? '\n' : '  ·  ');
+  }
+
+  String get _recognizeLabel => widget.modelReady ? '识别字幕' : '设置本地字幕模型';
+
+  Widget _recognizeButton({bool overlay = true}) => IconButton(
+    key: ValueKey('recognize-${widget.item.id}'),
+    tooltip: _recognizeLabel,
+    onPressed: widget.onRecognize,
+    style: IconButton.styleFrom(
+      backgroundColor: overlay ? Colors.black54 : Colors.transparent,
+      minimumSize: const Size.square(30),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: Icon(
+      CupertinoIcons.waveform,
+      size: 17,
+      color: overlay ? Colors.white : StudioColors.textSecondary,
+      semanticLabel: _recognizeLabel,
+    ),
+  );
+
+  Widget _poster(MediaItemRecord item) {
+    final showRecognition =
+        _isHovered &&
+        !widget.featured &&
+        widget.onRecognize != null &&
+        !_processing &&
+        !_missing;
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedScale(
+              scale: _isHovered ? 1.03 : 1,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: _buildCover(item),
+            ),
+            if (!_processing && !_missing && _isHovered) ...[
+              const ColoredBox(color: Color(0x1A000000)),
+              Center(
+                child: IconButton.filled(
+                  key: ValueKey('play-${item.id}'),
+                  tooltip: widget.watch.resumable ? '继续播放' : '播放',
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.black54,
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: Icon(
+                    CupertinoIcons.play_fill,
+                    size: 20,
+                    semanticLabel: widget.watch.resumable ? '继续播放' : '播放',
+                  ),
+                  onPressed: widget.onTap,
+                ),
+              ),
+            ],
+            if (showRecognition)
+              Positioned(top: 6, left: 6, child: _recognizeButton())
+            else if (item.resolution.isNotEmpty)
+              Positioned(top: 8, left: 8, child: _buildBadge(item.resolution)),
+            if (item.duration > Duration.zero && !_missing)
+              Positioned(
+                bottom: 8,
+                right: 8,
+                child: _buildBadge(item.formattedDuration),
+              ),
+            if (!widget.featured &&
+                !widget.historyView &&
+                !_missing &&
+                widget.watch.resumable)
+              Positioned(
+                bottom: 8,
+                left: 8,
+                child: _buildBadge('续播 ${_elapsed()}'),
+              ),
+            if (_processing) _buildTaskOverlay(item),
+            if (_missing) _buildMissingOverlay(),
+            if (_missing && widget.onRelocate != null && !widget.featured)
+              Positioned(bottom: 4, right: 4, child: _more(overlay: true)),
+            if (widget.onFavorite != null &&
+                (_isHovered ||
+                    widget.featured ||
+                    widget.watch.favorite ||
+                    Platform.isIOS ||
+                    Platform.isAndroid))
+              Positioned(top: 6, right: 6, child: _favoriteButton()),
+            if (_processing)
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: LinearProgressIndicator(
+                  value: item.progress > 0 ? item.progress.clamp(0, 1) : null,
+                  minHeight: 3,
+                  color: StudioColors.primary,
+                ),
+              )
+            else if (!widget.featured && widget.watch.playedAt > 0)
+              Positioned(bottom: 0, left: 0, right: 0, child: _progress()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 单部影片与最近的续播项共用一个版式，保留封面、字幕状态和右键操作。
+  Widget _featured(MediaItemRecord item) => LayoutBuilder(
+    builder: (context, box) {
+      final stacked = box.maxWidth < 370;
+      final resume = widget.watch.resumable;
+      final details = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (resume && widget.onRecognize != null && !_processing && !_missing)
+            Row(
+              children: [
+                Expanded(child: widget.privateTitle ?? _title(item)),
+                _recognizeButton(overlay: false),
+              ],
+            )
+          else
+            widget.privateTitle ?? _title(item),
+          const SizedBox(height: 6),
+          if (widget.privateTitle == null || item.availability != null)
+            _metadata(item),
+          if (resume) ...[
+            const SizedBox(height: 10),
+            Text(
+              '${watchSummary(widget.watch, item.mediaPath)} · ${watchSource(widget.watch)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: _progress(),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (_missing)
+                _relocateButton()
+              else
+                FilledButton.icon(
+                  key: resume
+                      ? const Key('continueLatest')
+                      : const Key('playFeatured'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                  ),
+                  onPressed: widget.onTap,
+                  icon: const Icon(CupertinoIcons.play_fill, size: 13),
+                  label: Text(resume ? '继续播放' : '播放'),
+                ),
+              if (!_missing && resume && widget.onRestart != null)
+                TextButton(
+                  onPressed: widget.onRestart,
+                  child: const Text('从头播放'),
+                ),
+              if (!resume &&
+                  widget.onRecognize != null &&
+                  !_processing &&
+                  !_missing)
+                TextButton.icon(
+                  key: ValueKey('recognize-${item.id}'),
+                  onPressed: widget.onRecognize,
+                  icon: const Icon(CupertinoIcons.waveform, size: 16),
+                  label: Text(_recognizeLabel),
+                ),
+              if (widget.onForget != null || _missing) _more(),
+            ],
+          ),
+        ],
+      );
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: StudioColors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: StudioColors.glassBorder),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: stacked
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 134),
+                      child: _poster(item),
+                    ),
+                    const SizedBox(height: 10),
+                    details,
+                  ],
+                )
+              : Row(
+                  children: [
+                    SizedBox(
+                      width: (box.maxWidth * .37).clamp(138, 254),
+                      child: _poster(item),
+                    ),
+                    const SizedBox(width: 15),
+                    Expanded(child: details),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+        ),
+      );
+    },
+  );
+
+  String _elapsed() => formatVideoDuration(widget.watch.position);
+
+  Widget _progress() => LinearProgressIndicator(
+    semanticsLabel: '播放进度',
+    value: widget.watch.progress,
+    minHeight: 3,
+    backgroundColor: StudioColors.border,
+    color: StudioColors.primary,
+  );
+
+  Widget _title(MediaItemRecord item) => Tooltip(
+    // 鼠标悬停仍显示完整片名，长按交给卡片菜单。
+    triggerMode: TooltipTriggerMode.manual,
+    message: item.title,
+    child: Text(
+      item.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: widget.featured ? 18 : 14,
+        fontWeight: FontWeight.w600,
+        color: StudioColors.textPrimary,
+      ),
+    ),
+  );
+
+  String get _captionSummary {
+    final item = widget.item;
+    final summary = item.subtitleSummary(off: widget.watch.subtitles.isOff);
+    final info = item.availability;
+    if (widget.historyView &&
+        !widget.watch.direct &&
+        info?.source == SubtitleSource.library) {
+      return summary.replaceFirst('${info!.sourceName} · ', '');
+    }
+    return summary;
+  }
+
+  Widget _metadata(MediaItemRecord item) => FittedBox(
+    fit: BoxFit.scaleDown,
+    alignment: Alignment.centerLeft,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildSubtitlePill(item),
+        if (item.availability?.source == SubtitleSource.library)
+          _caption(' · 库内'),
+        if (widget.watch.subtitles.isOff &&
+            item.subtitleState != SubtitleState.none)
+          _caption(' · 已关闭'),
+        if (item.unalignedTranslationCount == null) ..._buildLangBadges(item),
+        if (item.lineCount > 0) ...[
+          const SizedBox(width: 8),
+          Text(
+            subtitleCountLabel(
+              item.lineCount,
+              source: item.spokenLanguage,
+              target: item.targetLanguage,
+              unaligned: item.unalignedTranslationCount,
+            ),
+            style: TextStyle(fontSize: 11, color: StudioColors.textMuted),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _caption(String text, {bool primary = false, int lines = 1}) => Text(
+    text,
+    maxLines: lines,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(
+      fontSize: primary ? 12 : 11.5,
+      height: lines == 2 ? 1.25 : null,
+      fontWeight: primary ? FontWeight.w500 : null,
+      color: primary ? StudioColors.textPrimary : StudioColors.textSecondary,
+    ),
+  );
+
+  Widget _relocateButton() => TextButton.icon(
+    key: ValueKey('relink-${widget.item.id}'),
+    onPressed: widget.onRelocate ?? widget.onTap,
+    icon: const Icon(CupertinoIcons.folder, size: 15),
+    label: const Text('重新定位'),
+  );
+
+  Widget _favoriteButton() => IconButton(
+    key: ValueKey('favorite-${widget.item.id}'),
+    tooltip: widget.watch.favorite ? '取消收藏' : '加入收藏',
+    onPressed: widget.onFavorite,
+    style: IconButton.styleFrom(
+      backgroundColor: widget.listView ? Colors.transparent : Colors.black54,
+      minimumSize: const Size.square(30),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: Semantics(
+      label: widget.watch.favorite ? '取消收藏' : '加入收藏',
+      hint: '按回车键切换收藏',
+      child: Icon(
+        widget.watch.favorite
+            ? CupertinoIcons.heart_fill
+            : CupertinoIcons.heart,
+        size: 17,
+        color: widget.watch.favorite
+            ? const Color(0xFFFF6961)
+            : widget.listView
+            ? StudioColors.textSecondary
+            : Colors.white,
+      ),
+    ),
+  );
+
+  Widget _listRow(MediaItemRecord item) => LayoutBuilder(
+    builder: (context, box) {
+      final slim = box.maxWidth < 465;
+      final showTime = widget.watch.playedAt > 0 && widget.historyView;
+      final time = widget.watch.resumable
+          ? '${_elapsed()} / ${item.formattedDuration}'
+          : item.duration > Duration.zero
+          ? item.formattedDuration
+          : '';
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        decoration: BoxDecoration(
+          color: _isHovered ? StudioColors.surfaceSubtle : null,
+          border: Border(bottom: BorderSide(color: StudioColors.border)),
+        ),
+        child: Row(
+          children: [
+            if (box.maxWidth >= 265) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: slim ? 70 : 96,
+                  height: slim ? 44 : 54,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _buildCover(item),
+                      if (_missing)
+                        _buildMissingOverlay()
+                      else if (_processing)
+                        _buildTaskOverlay(item)
+                      else if (_isHovered)
+                        const ColoredBox(
+                          color: Colors.black38,
+                          child: Icon(
+                            CupertinoIcons.play_fill,
+                            color: Colors.white,
+                            size: 19,
+                          ),
+                        ),
+                      if (widget.watch.playedAt > 0)
+                        Positioned(
+                          bottom: 0,
+                          left: 0,
+                          right: 0,
+                          child: _progress(),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _title(item),
+                  const SizedBox(height: 5),
+                  if (_missing)
+                    _caption(
+                      showTime
+                          ? '文件失效 · $_historyTime'
+                          : widget.onReadSubtitles == null
+                          ? '文件失效'
+                          : '文件失效 · 可查看字幕',
+                    )
+                  else if (widget.historyView)
+                    _caption(
+                      _historyDetail(showTime: slim, wrap: box.maxWidth < 620),
+                      lines: 2,
+                    )
+                  else if (slim && widget.watch.resumable)
+                    _caption(
+                      item.availability == null
+                          ? time
+                          : '$time · $_captionSummary',
+                      lines: 2,
+                    )
+                  else
+                    _metadata(item),
+                ],
+              ),
+            ),
+            if (_missing && !slim && widget.onRelocate != null)
+              _relocateButton()
+            else if (!slim && !_missing) ...[
+              const SizedBox(width: 8),
+              _caption(showTime ? _historyTime : time, primary: showTime),
+              const SizedBox(width: 8),
+            ],
+            if (widget.resumeView && !_missing && box.maxWidth >= 355)
+              IconButton(
+                key: ValueKey('resume-${item.id}'),
+                tooltip: '继续播放',
+                onPressed: widget.onTap,
+                icon: Icon(
+                  CupertinoIcons.play_circle_fill,
+                  semanticLabel: '继续播放',
+                  size: 24,
+                  color: StudioColors.primaryBright,
+                ),
+              ),
+            if (!showTime &&
+                widget.onRecognize != null &&
+                !_processing &&
+                !_missing &&
+                (box.maxWidth > 340 || _isHovered))
+              _recognizeButton(overlay: false),
+            if (widget.onFavorite != null) _favoriteButton(),
+            if (widget.onForget != null || _missing || widget.onDelete != null)
+              _more(),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _more({bool overlay = false}) => Builder(
+    builder: (context) => IconButton(
+      key: ValueKey('more-${widget.item.id}'),
+      tooltip: '更多操作',
+      icon: Semantics(
+        label: '更多操作',
+        hint: '按回车键打开菜单',
+        child: Icon(
+          CupertinoIcons.ellipsis,
+          size: 17,
+          color: overlay ? Colors.white : null,
+        ),
+      ),
+      visualDensity: VisualDensity.compact,
+      onPressed: () {
+        final box = context.findRenderObject()! as RenderBox;
+        _showContextMenu(
+          context,
+          box.localToGlobal(Offset(0, box.size.height)),
+        );
+      },
+    ),
+  );
+
+  /// 卡片的右键 / 长按菜单：只列出外层接了回调的操作，
+  /// 一个都没接时不弹空菜单。确认与真正的删除都在外层做，卡片只转发点击。
+  Future<void> _showContextMenu(BuildContext context, Offset position) async {
+    final List<PopupMenuEntry<VoidCallback>> entries =
+        <PopupMenuEntry<VoidCallback>>[
+          if (!_missing && widget.item.availability != null)
+            PopupMenuItem<VoidCallback>(
+              enabled: false,
+              child: Text(
+                '字幕  ·  ${widget.item.subtitleSummary(off: widget.watch.subtitles.isOff)}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          if (_missing && widget.onRelocate != null)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onRelocate,
+              child: const Text('重新定位'),
+            ),
+          if (_missing && widget.onRetry != null)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onRetry,
+              child: const Text('重试'),
+            ),
+          if (_missing && widget.onReadSubtitles != null)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onReadSubtitles,
+              child: const Text('查看字幕'),
+            ),
+          if (!_missing && widget.onRestart != null && widget.watch.resumable)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onRestart,
+              child: const Text('从头播放'),
+            ),
+          if (widget.onFavorite != null)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onFavorite,
+              child: Text(widget.watch.favorite ? '取消收藏' : '加入收藏'),
+            ),
+          if (widget.onRecognize != null && !_processing && !_missing)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onRecognize,
+              child: Text(_recognizeLabel),
+            ),
+          if (widget.onForget != null)
+            PopupMenuItem<VoidCallback>(
+              value: widget.onForget,
+              child: const Text('移除播放记录'),
+            ),
+          if (widget.onDelete != null)
+            PopupMenuItem<VoidCallback>(
+              key: const Key('mediaCardDelete'),
+              value: widget.onDelete,
+              height: 36,
+              child: Text(
+                '移到废纸篓',
+                style: TextStyle(fontSize: 13, color: StudioColors.error),
+              ),
+            ),
+        ];
     if (entries.isEmpty) return;
     final RenderBox overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
@@ -280,7 +796,8 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
 
   Widget _buildTaskOverlay(MediaItemRecord item) {
     final String label = switch (item.taskPhase) {
-      MediaTaskPhase.transcribing => '识别中 ${(item.progress * 100).toInt()}%',
+      MediaTaskPhase.transcribing =>
+        item.progress > 0 ? '识别中 ${(item.progress * 100).toInt()}%' : '正在识别字幕',
       MediaTaskPhase.translating => '翻译中 ${(item.progress * 100).toInt()}%',
       MediaTaskPhase.queued => '排队中',
       _ => '处理中',
@@ -290,6 +807,9 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
       child: Center(
         child: Text(
           label,
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             color: Colors.white,
             fontSize: 11,
@@ -301,30 +821,25 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
   }
 
   Widget _buildSubtitlePill(MediaItemRecord item) {
-    final String text = switch (item.subtitleState) {
-      SubtitleState.bilingual => '双语',
-      SubtitleState.recognizedOnly => '原声 · 语音识别',
-      SubtitleState.embeddedOnly => '原声 · 视频自带',
-      SubtitleState.none => '还没有字幕',
+    final String text = switch (item.taskPhase) {
+      MediaTaskPhase.transcribing => '本地识别中',
+      MediaTaskPhase.translating => '正在翻译',
+      MediaTaskPhase.queued => '等待处理',
+      _ =>
+        item.availability?.source == SubtitleSource.library
+            ? (item.subtitleState == SubtitleState.bilingual ? '双语' : '原文字幕')
+            : item.subtitleLabel,
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: StudioColors.primary.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(StudioRadius.xs),
-        border: Border.all(
-          color: StudioColors.primary.withValues(alpha: 0.25),
-          width: 0.8,
-        ),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: StudioColors.primary,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
+    final color = item.subtitleState == SubtitleState.none && !_processing
+        ? StudioColors.textMuted
+        : StudioColors.primaryBright;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(CupertinoIcons.captions_bubble, size: 13, color: color),
+        const SizedBox(width: 5),
+        Text(text, style: TextStyle(color: color, fontSize: 11)),
+      ],
     );
   }
 
@@ -382,46 +897,68 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     if (item.coverPath != null && File(item.coverPath!).existsSync()) {
       return Image.file(
         File(item.coverPath!),
+        excludeFromSemantics: true,
         fit: BoxFit.cover,
         cacheWidth: 480,
         filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) => _placeholder(item),
       );
     }
-    // 默认深黑灰色占位色块 (对齐 Vimpo SONE-614 无封面样式)
-    return Container(
-      color: StudioColors.chromeFill,
-      child: Center(
-        child: Icon(
-          CupertinoIcons.play_circle,
-          size: 32,
-          color: StudioColors.chromeHairline,
-        ),
-      ),
-    );
+    return _placeholder(item);
   }
 
-  Widget _buildMissingOverlay() {
-    return Container(
-      color: StudioColors.error.withValues(alpha: 0.7),
-      padding: const EdgeInsets.all(8),
-      child: const Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(CupertinoIcons.exclamationmark_triangle_fill, color: Colors.white, size: 24),
-            SizedBox(height: 4),
-            Text(
-              '原文件已丢失',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
+  Widget _placeholder(MediaItemRecord item) {
+    final audio = isAudioOnlyFile(item.mediaPath);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.alphaBlend(
+              StudioColors.primary.withValues(alpha: .20),
+              StudioColors.surfaceSubtle,
             ),
+            StudioColors.surfaceElevated,
           ],
         ),
       ),
+      child: _processing || _isHovered || _missing
+          ? null
+          : Center(
+              child: Icon(
+                audio ? CupertinoIcons.waveform : CupertinoIcons.film,
+                size: widget.listView && !widget.featured ? 22 : 34,
+                color: StudioColors.textMuted,
+              ),
+            ),
     );
   }
 
+  Widget _buildMissingOverlay() => ColoredBox(
+    color: Colors.black54,
+    child: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            CupertinoIcons.exclamationmark_circle,
+            color: Colors.white,
+            size: widget.listView ? 19 : 24,
+          ),
+          if (!widget.listView) ...[
+            const SizedBox(height: 4),
+            const Text(
+              '找回文件',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }

@@ -4,6 +4,32 @@ import 'package:vsasr_app/src/player/frame_stepper.dart';
 
 void main() {
   group('FrameStepper', () {
+    test('跨小时的帧号与工程导出一致，毫秒回报只补齐帧边界', () {
+      const stepper = FrameStepper(frameRate: 29.97);
+      const time = Duration(microseconds: 3600029767);
+      expect(stepper.frameIndex(time), 107893);
+      expect(stepper.timeAtFrame(107893), time);
+      expect(
+        stepper.alignReportedTime(
+          const Duration(milliseconds: 3600029),
+          Duration.zero,
+        ),
+        time,
+      );
+      const arbitrary = Duration(microseconds: 3600020000);
+      expect(stepper.alignReportedTime(arbitrary, Duration.zero), arbitrary);
+      expect(stepper.alignReportedTime(arbitrary, arbitrary), arbitrary);
+      const single = FrameStepper(frameRate: 24);
+      expect(
+        single.step(
+          current: Duration.zero,
+          frames: 1,
+          total: single.frameDuration,
+        ),
+        Duration.zero,
+      );
+    });
+
     test('按帧率得到帧长', () {
       expect(
         const FrameStepper(frameRate: 25).frameDuration,
@@ -61,8 +87,24 @@ void main() {
         frames: 1,
         total: const Duration(seconds: 1),
       );
-      expect(result.inMicroseconds, 30 * 33333);
-      expect(result <= const Duration(seconds: 1), isTrue);
+      expect(result.inMicroseconds, 966667);
+      expect(result < const Duration(seconds: 1), isTrue);
+    });
+
+    test('长片和分数帧率按绝对帧号定位，连续来回不会漂移', () {
+      for (final fps in [24.0, 30.0, 24000 / 1001, 60000 / 1001]) {
+        final stepper = FrameStepper(frameRate: fps);
+        final index = (fps * 7200).round();
+        Duration boundary(int frame) =>
+            Duration(microseconds: (frame * 1e6 / fps).round());
+        final next = stepper.step(current: boundary(index), frames: 1);
+        expect(next, boundary(index + 1));
+        expect(stepper.step(current: next, frames: -1), boundary(index));
+      }
+      expect(
+        const FrameStepper(frameRate: double.infinity).effectiveFrameRate,
+        kDefaultFrameRate,
+      );
     });
 
     test('时长未知时不做上限裁剪', () {

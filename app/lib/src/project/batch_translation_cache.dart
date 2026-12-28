@@ -53,7 +53,9 @@ class BatchTranslationCache {
           !_hasTranslations(source, translated)) {
         return null;
       }
-      return translated;
+      return translated.translationLanguage.isEmpty
+          ? translated.copyWith(translationLanguage: targetLanguage.trim())
+          : translated;
     } on Object {
       return null;
     }
@@ -168,7 +170,9 @@ String _cacheKey({
 
 Map<String, dynamic> _sourceJson(TranscriptionResult result) {
   final Map<String, dynamic> json = Map<String, dynamic>.of(result.toJson())
-    ..remove('text');
+    ..remove('text')
+    ..remove('translation_language')
+    ..remove('unaligned_translation_count');
   final List<dynamic> rawSegments = json['segments'] as List<dynamic>;
   json['segments'] = rawSegments
       .map((dynamic raw) {

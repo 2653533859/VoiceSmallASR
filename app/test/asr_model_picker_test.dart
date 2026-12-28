@@ -72,26 +72,40 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// 读某个模型行展示的状态文案（"已下载 · 使用中" / "已下载" / "未下载"）。
+  /// 读某个模型行展示的状态文案（"已就绪 · 已选中" / "已就绪" / "未安装"）。
   String stateOf(WidgetTester tester, String id) {
     final Text text = tester.widget<Text>(
       find.byKey(Key('asrModelState-$id')),
     );
     final String raw = text.data ?? '';
-    // 文案形如「约 155 MB · 已下载 · 使用中」，去掉体积前缀。
+    // 文案形如「约 155 MB · 已就绪 · 已选中」，去掉体积前缀。
     final int separator = raw.indexOf(' · ');
-    return separator < 0 ? raw : raw.substring(separator + 3);
+    return separator >= 0 && (raw.startsWith('占用') || raw.startsWith('需下载'))
+        ? raw.substring(separator + 3)
+        : raw;
   }
 
   testWidgets('列出全部可选模型并标出当前选中与下载状态', (tester) async {
     await mountPicker(tester, ready: <String>{kSenseVoiceModelId});
 
     for (final AsrModelOption option in kAsrModelOptions) {
-      expect(find.byKey(Key('asrModelTile-${option.id}')), findsOneWidget);
+      final tile = find.byKey(Key('asrModelTile-${option.id}'));
+      expect(
+        tester.widget<ListTile>(tile).selected,
+        option.id == kSenseVoiceModelId,
+      );
+      final radio = find.byKey(Key('asrModelRadio-${option.id}'));
+      expect(
+        tester.getSemantics(radio),
+        isSemantics(
+          label: option.label,
+          isChecked: option.id == kSenseVoiceModelId,
+        ),
+      );
     }
-    expect(stateOf(tester, kSenseVoiceModelId), '已下载 · 使用中');
-    expect(stateOf(tester, 'whisper-tiny'), '未下载');
-    expect(stateOf(tester, 'whisper-small'), '未下载');
+    expect(stateOf(tester, kSenseVoiceModelId), '已就绪 · 已选中');
+    expect(stateOf(tester, 'whisper-tiny'), '未安装');
+    expect(stateOf(tester, 'whisper-small'), '未安装');
   });
 
   testWidgets('选未下载的模型会先询问，选「稍后」只切换不下载', (tester) async {
@@ -104,7 +118,7 @@ void main() {
 
     expect(controller.config.modelId, 'whisper-tiny');
     expect(controller.calls, isEmpty);
-    expect(stateOf(tester, 'whisper-tiny'), '未下载');
+    expect(stateOf(tester, 'whisper-tiny'), '未安装');
   });
 
   testWidgets('确认下载后调用下载并刷新状态', (tester) async {
@@ -116,7 +130,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.calls, <String>['download:whisper-tiny']);
-    expect(stateOf(tester, 'whisper-tiny'), '已下载 · 使用中');
+    expect(stateOf(tester, 'whisper-tiny'), '已就绪 · 已选中');
   });
 
   testWidgets('已下载的模型可以单独删除', (tester) async {
@@ -124,7 +138,7 @@ void main() {
       tester,
       ready: <String>{kSenseVoiceModelId, 'whisper-base'},
     );
-    expect(stateOf(tester, 'whisper-base'), '已下载');
+    expect(stateOf(tester, 'whisper-base'), '已就绪');
 
     final Finder delete = find.byKey(const Key('asrModelDelete-whisper-base'));
     await tester.ensureVisible(delete);
@@ -137,8 +151,8 @@ void main() {
 
     expect(controller.calls, <String>['delete:whisper-base']);
     // 只删了 base，SenseVoice 仍在且仍被选中。
-    expect(stateOf(tester, 'whisper-base'), '未下载');
-    expect(stateOf(tester, kSenseVoiceModelId), '已下载 · 使用中');
+    expect(stateOf(tester, 'whisper-base'), '未安装');
+    expect(stateOf(tester, kSenseVoiceModelId), '已就绪 · 已选中');
   });
 
   testWidgets('粤语配 Whisper 时给出提示，配 SenseVoice 时不提示', (tester) async {

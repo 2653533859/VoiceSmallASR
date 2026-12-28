@@ -85,7 +85,7 @@ void main() {
       );
       expect(
         tester.widget<FilterChip>(find.byType(FilterChip)).selected,
-        isTrue,
+        isFalse,
       );
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('folderPick')));
@@ -96,6 +96,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, 0);
       expect(find.textContaining('跳过 1'), findsOneWidget);
+      await tester.tap(find.byType(FilterChip));
+      await tester.pumpAndSettle();
+      expect(controller.translate, isTrue);
       await tester.tap(find.byType(FilterChip));
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('folderStart')));

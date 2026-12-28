@@ -176,6 +176,13 @@ void main() {
   }
 
   group('工具解析', () {
+    test('探测工具期间退出页面，完成后不再通知已销毁的控制器', () async {
+      final controller = buildController(toolManager: toolsWithDeployedYtDlp());
+      final pending = controller.checkTools();
+      controller.dispose();
+      expect((await pending).available, isTrue);
+    });
+
     test('已部署的 yt-dlp 被识别为可用', () async {
       final DownloadController controller = buildController(
         toolManager: toolsWithDeployedYtDlp(),

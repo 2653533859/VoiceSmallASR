@@ -2,6 +2,9 @@
 library;
 
 import 'dart:convert';
+import 'package:vsasr_app/src/library/watch_history.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart';
+import 'package:vsasr_app/src/video/media_source.dart';
 import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:flutter/material.dart';
@@ -9,6 +12,7 @@ import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/asr/asr_models.dart';
 import 'package:vsasr_app/src/download/browser_cookies.dart';
 import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
@@ -18,6 +22,7 @@ import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
 
 const String _languageKey = 'settings.asr.language';
+const String _asrModelKey = 'settings.asr.model_id';
 const String _useItnKey = 'settings.asr.use_itn';
 const String _numThreadsKey = 'settings.asr.num_threads';
 const String _inputGainDbKey = 'settings.asr.input_gain_db';
@@ -49,6 +54,7 @@ const String _themeModeKey = 'settings.appearance.theme_mode';
 const String _themeAccentKey = 'settings.appearance.theme_accent';
 const String _libraryPathKey = 'settings.library.current_path';
 const String _subtitleStyleKey = 'settings.video.subtitle_style';
+const String _readerPrefsKey = 'settings.video.reader';
 const String _videoSubtitlesEnabledKey = 'settings.video.subtitles_enabled';
 const String _videoSubtitleDisplayModeKey =
     'settings.video.subtitle_display_mode';
@@ -85,6 +91,7 @@ const String _onboardingDoneKey = 'settings.onboarding.done';
 
 /// 播放器观看偏好。
 const String _videoFullscreenOnOpenKey = 'settings.video.fullscreen_on_open';
+const String _queueAutoplayKey = 'settings.video.queue_autoplay';
 
 /// 外部组件（yt-dlp / ffmpeg / ffprobe）的用户自定义路径。
 /// 一个工具一个键，值为空串表示「没指定，按自动探测走」。
@@ -180,6 +187,13 @@ class VideoViewingSettings {
       );
 }
 
+/// 文稿的停靠方式与上次自定义样式独立于逐片的字幕开关、顺序和偏移。
+typedef ReaderPreferences = ({
+  double? width,
+  bool docked,
+  SubtitleStyle? customStyle,
+});
+
 /// 最近项目最多保留的路径数，最新打开的项目排在最前面。
 const int kMaxRecentProjects = 8;
 
@@ -259,6 +273,7 @@ class AppSettingsRepository {
   /// 读取持久化配置。损坏或越界的值回退到当前默认配置，不阻塞应用启动。
   Future<AsrConfig> loadConfig({AsrConfig? fallback}) async {
     final AsrConfig base = fallback ?? AsrConfig();
+    final modelId = await _preferences.readString(_asrModelKey);
     final String? storedLanguage = await _preferences.readString(_languageKey);
     final bool? storedUseItn = await _preferences.readBool(_useItnKey);
     final int? storedThreads = await _preferences.readInt(_numThreadsKey);
@@ -312,6 +327,9 @@ class AppSettingsRepository {
           : baseVad.maxSpeechDuration,
     );
     return base.copyWith(
+      modelId: kAsrModelOptions.any((m) => m.id == modelId)
+          ? modelId
+          : base.modelId,
       language: language,
       useItn: storedUseItn ?? base.useItn,
       numThreads: numThreads,
@@ -325,6 +343,7 @@ class AppSettingsRepository {
 
   /// 持久化普通设置；API Key 由 [translationSecrets] 单独处理。
   Future<void> saveConfig(AsrConfig config) async {
+    await _preferences.writeString(_asrModelKey, config.modelId);
     await _preferences.writeString(_languageKey, config.language);
     await _preferences.writeBool(_useItnKey, config.useItn);
     await _preferences.writeInt(_numThreadsKey, config.numThreads);
@@ -351,6 +370,42 @@ class AppSettingsRepository {
 
   Future<void> saveOfflineMode(bool enabled) =>
       _preferences.writeBool(_offlineModeKey, enabled);
+
+  Future<bool> loadQueueAutoplay() async =>
+      await _preferences.readBool(_queueAutoplayKey) ?? false;
+
+  Future<void> saveQueueAutoplay(bool enabled) =>
+      _preferences.writeBool(_queueAutoplayKey, enabled);
+
+  Future<ReaderPreferences?> loadReaderPreferences() async {
+    final raw = await _preferences.readString(_readerPrefsKey);
+    if (raw == null) return null;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final width = data['width'];
+      return (
+        width: width is num && width.isFinite
+            ? width.toDouble().clamp(260.0, 540.0)
+            : null,
+        docked: data['docked'] != false,
+        customStyle: data['custom'] is Map
+            ? SubtitleStyle.fromJson(data['custom'])
+            : null,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> saveReaderPreferences(ReaderPreferences value) =>
+      _preferences.writeString(
+        _readerPrefsKey,
+        jsonEncode({
+          'width': ?value.width,
+          'docked': value.docked,
+          'custom': ?value.customStyle?.toJson(),
+        }),
+      );
 
   /// 读取视频页字幕样式；损坏或越界数据回退到默认样式。
   Future<SubtitleStyle> loadSubtitleStyle({SubtitleStyle? fallback}) async {
@@ -501,6 +556,76 @@ class AppSettingsRepository {
   Future<AppThemeAccent> loadThemeAccent() async {
     final String? raw = await _preferences.readString(_themeAccentKey);
     return AppThemeAccent.fromName(raw);
+  }
+
+  Future<Map<String, WatchEntry>> loadWatchHistory() async =>
+      WatchEntry.decode(await _preferences.readString('library.watch.v1'));
+
+  Future<void> saveWatchHistory(Map<String, WatchEntry> entries) =>
+      _preferences.writeString('library.watch.v1', jsonEncode(entries));
+
+  /// 合并前单独保留两个旧键的原始状态，不向共享资料库写入本机观看信息。
+  Future<void> backupWatchEntries(Map<String, WatchEntry> entries) async {
+    final json = jsonEncode(entries);
+    final key = 'library.watch.beforeLink.v1.${LibraryItem.newId(json)}';
+    if (await _preferences.readString(key) == null) {
+      await _preferences.writeString(key, json);
+    }
+  }
+
+  // 按本机路径隔离，不在视频目录写文件，也不随历史记录的淘汰而丢失。
+  String _directClipKey(String path) {
+    if (path.trim().isEmpty || isNetworkMediaSource(path)) {
+      throw ArgumentError('片段标记需要本地文件');
+    }
+    return 'library.directClips.v1.${LibraryItem.newId(p.normalize(p.absolute(path)))}';
+  }
+
+  Future<List<LibraryClip>> loadDirectClips(String path) async {
+    final raw = await _preferences.readString(_directClipKey(path));
+    if (raw == null) return const [];
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) throw const FormatException('本地片段列表格式错误');
+    return decoded.map<LibraryClip>((entry) {
+      if (entry is! Map || entry['start'] is! num || entry['end'] is! num) {
+        throw const FormatException('本地片段缺少时间');
+      }
+      final clip = LibraryClip.fromJson(entry);
+      if (clip.start.isNegative || clip.end <= clip.start) {
+        throw const FormatException('本地片段时间无效');
+      }
+      return clip;
+    }).toList(growable: false);
+  }
+
+  /// 调用方串行追加。先读出完整列表，旧数据无法解析时不覆盖。
+  Future<void> appendDirectClip(String path, LibraryClip clip) async {
+    if (clip.start.isNegative || clip.end.inMilliseconds <= clip.start.inMilliseconds) {
+      throw const FormatException('本地片段时间无效');
+    }
+    final saved = await loadDirectClips(path);
+    await _preferences.writeString(_directClipKey(path), jsonEncode([...saved, clip]));
+  }
+
+  /// 已确认找回原文件后复制标记。更换路径不删除旧记录，也不合并无关片段。
+  Future<void> copyDirectClips(
+    String oldPath,
+    String newPath, {
+    bool checkOnly = false,
+  }) async {
+    final clips = await loadDirectClips(oldPath);
+    if (clips.isEmpty) return;
+    final target = await loadDirectClips(newPath);
+    if (target.isNotEmpty) {
+      if (jsonEncode(target) == jsonEncode(clips)) return;
+      throw StateError('所选文件已有其他片段，请检查文件');
+    }
+    if (!checkOnly) {
+      await _preferences.writeString(
+        _directClipKey(newPath),
+        jsonEncode(clips),
+      );
+    }
   }
 
   Future<void> saveThemeAccent(AppThemeAccent accent) async {
@@ -757,6 +882,12 @@ class AppSettingsRepository {
           ? promptTemplate.trim()
           : base.promptTemplate,
     );
+  }
+
+  /// 播放器只改目标语言，不读写服务密钥、自定义请求头等其它偏好。
+  Future<void> saveTranslationTargetLanguage(String value) {
+    if (value.trim().isEmpty) throw ArgumentError.value(value, 'targetLanguage');
+    return _preferences.writeString(_translationTargetLanguageKey, value.trim());
   }
 
   /// 持久化第三方翻译 API 的普通配置，不保存 API Key。

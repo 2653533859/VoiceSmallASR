@@ -21,6 +21,60 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
+  test('找回改名文件时只读预览原缓存，保持原配置和旧副本', () async {
+    const result = TranscriptionResult(
+      segments: [Segment(index: 0, text: '原文', start: 0, end: 1)],
+      duration: 1,
+    );
+    await cache.write(video.path, result, configurationScope: '原配置');
+    final moved = await video.rename(p.join(root.path, '已移动.mp4'));
+    expect(await cache.read(video.path, configurationScope: '原配置'), isNull);
+    expect(
+      (await cache.readForRelink(video.path))?.result.segments.first.text,
+      '原文',
+    );
+    expect(await cache.hasSavedResult(video.path), isTrue);
+    expect(await cache.hasSavedResult(moved.path), isFalse);
+    await cache.copyForRelink(video.path, moved.path);
+    expect(await cache.hasSavedResult(moved.path), isTrue);
+    await cache.copyForRelink(video.path, moved.path);
+    expect(
+      (await cache.read(
+        moved.path,
+        configurationScope: '原配置',
+      ))?.segments.single.text,
+      '原文',
+    );
+    expect(await cache.read(moved.path, configurationScope: '其他配置'), isNull);
+    expect(await cache.readForRelink(video.path), isNotNull);
+  });
+
+  test('找回时拒绝串用文件大小不符的缓存，不覆盖新位置已有的文稿', () async {
+    const result = TranscriptionResult(
+      segments: [Segment(index: 0, text: '原文', start: 0, end: 1)],
+      duration: 1,
+    );
+    const other = TranscriptionResult(
+      segments: [Segment(index: 0, text: '其他', start: 0, end: 1)],
+      duration: 1,
+    );
+    await cache.write(video.path, result);
+    final target = await File(p.join(root.path, '目标.mp4'))
+        .writeAsString('longer');
+    await expectLater(
+      cache.copyForRelink(video.path, target.path),
+      throwsStateError,
+    );
+    expect(await cache.read(target.path), isNull);
+    await target.writeAsString('video');
+    await cache.write(target.path, other);
+    await expectLater(
+      cache.copyForRelink(video.path, target.path),
+      throwsStateError,
+    );
+    expect((await cache.read(target.path))!.segments.single.text, '其他');
+  });
+
   test('输入增益隔离完整字幕和检查点缓存', () async {
     const TranscriptionResult result = TranscriptionResult(
       segments: <Segment>[],

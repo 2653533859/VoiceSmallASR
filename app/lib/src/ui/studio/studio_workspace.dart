@@ -10,6 +10,7 @@ import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
+import 'package:vsasr_app/src/translation/translation_disclosure.dart';
 import 'package:vsasr_app/src/translation/translation_provider.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
 import 'package:vsasr_app/src/ui/studio/studio_header_bar.dart';
@@ -17,6 +18,7 @@ import 'package:vsasr_app/src/ui/studio/waveform_timeline_dialog.dart';
 import 'package:vsasr_app/src/ui/studio/range_retranscription_dialog.dart';
 import 'package:vsasr_app/src/ui/studio/studio_subtitle_panel.dart';
 import 'package:vsasr_app/src/ui/studio/studio_video_monitor.dart';
+import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
@@ -520,10 +522,18 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
     }
   }
 
-  void _handleUpdateTranslation(int index, String? translation) {
+  void _handleUpdateTranslation(
+    int index,
+    String? translation, {
+    String? targetLanguage,
+  }) {
     if (_editor == null) return;
     try {
-      _editor!.updateTranslation(index, translation);
+      _editor!.updateTranslation(
+        index,
+        translation,
+        targetLanguage: targetLanguage,
+      );
       _commitEditorChange();
     } on Object catch (error) {
       if (!mounted) return;
@@ -602,11 +612,20 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       }
       final List<Segment> allSegs = _editor?.result.segments ?? const <Segment>[];
       final int segIdx = allSegs.indexWhere((s) => s.index == segment.index);
+      if (!mounted || _subtitleGeneration != generation || segIdx < 0) return;
+      final confirmed = await confirmThirdPartyTranslation(
+        context,
+        settings: settings,
+        sentence: segIdx + 1,
+        replacing: segment.translation?.trim().isNotEmpty ?? false,
+      );
+      if (!confirmed || !mounted || _subtitleGeneration != generation) return;
+      final window = settings.contextWindowSize.clamp(0, 5);
       final List<String> contextBefore = (segIdx > 0)
-          ? allSegs.sublist(math.max(0, segIdx - 5), segIdx).map((s) => s.text).toList()
+          ? allSegs.sublist(math.max(0, segIdx - window), segIdx).map((s) => s.text).toList()
           : const <String>[];
       final List<String> contextAfter = (segIdx >= 0 && segIdx < allSegs.length - 1)
-          ? allSegs.sublist(segIdx + 1, math.min(allSegs.length, segIdx + 6)).map((s) => s.text).toList()
+          ? allSegs.sublist(segIdx + 1, math.min(allSegs.length, segIdx + 1 + window)).map((s) => s.text).toList()
           : const <String>[];
 
       final List<String> translated = await translateTexts(
@@ -623,7 +642,11 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       if (!mounted || current == null || _subtitleGeneration != generation) {
         return;
       }
-      _handleUpdateTranslation(current.index, translated.single);
+      _handleUpdateTranslation(
+        current.index,
+        translated.single,
+        targetLanguage: settings.targetLanguage,
+      );
     } on TranslationCancelledException {
       // 编辑或离开页面后丢弃迟到结果，不显示为服务故障。
     } on Object catch (error) {
@@ -812,6 +835,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
                       ignoring: c.busy,
                       child: StudioSubtitlePanel(
                         segments: segments,
+                        countLabel: result?.subtitleCount,
                         videoController: widget.videoController,
                         onSeek: (Duration pos) {
                           unawaited(widget.videoController.seek(pos));
@@ -970,7 +994,7 @@ class _StudioFooter extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Text(
-        '${result.length} 段　音频 ${result.duration.toStringAsFixed(2)}s'
+        '${result.subtitleCount}　音频 ${result.duration.toStringAsFixed(2)}s'
         '${elapsed == null ? '' : '　耗时 ${(elapsed.inMilliseconds / 1000).toStringAsFixed(2)}s'}'
         '$rtf',
         style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),

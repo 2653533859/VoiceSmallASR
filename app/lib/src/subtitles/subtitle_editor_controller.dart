@@ -112,6 +112,14 @@ class SubtitleEditorController extends ChangeNotifier {
     return (start: start, end: end);
   }
 
+  /// 整片重识别时一并替换原文语种、对齐信息和译文，撤销时完整恢复旧稿。
+  void replaceTranscript(TranscriptionResult result) {
+    if (result.isEmpty) {
+      throw SubtitleEditException(strings.ui('没有识别到语音，保留原字幕'));
+    }
+    _commitResult(_withIndexes(result));
+  }
+
   /// 替换完整选区；新字幕采用绝对时间，作为一次可撤销编辑。
   void replaceRange(
     double start,
@@ -269,12 +277,24 @@ class SubtitleEditorController extends ChangeNotifier {
   }
 
   /// 更新第 [index] 条字幕的译文。
-  void updateTranslation(int index, String? translation) {
+  void updateTranslation(
+    int index,
+    String? translation, {
+    String? targetLanguage,
+  }) {
     final Segment current = _segmentAt(index);
     final String? next = translation == null || translation.trim().isEmpty
         ? null
         : translation.trim();
-    if (next == current.translation) return;
+    final language = targetLanguage == null || next == null
+        ? _result.translationLanguage
+        : _result.languageAfterPartialTranslation(
+            targetLanguage,
+            replacingIndex: index,
+          );
+    if (next == current.translation && language == _result.translationLanguage) {
+      return;
+    }
     final Segment updated = Segment(
       text: current.text,
       start: current.start,
@@ -288,7 +308,7 @@ class SubtitleEditorController extends ChangeNotifier {
     );
     final List<Segment> segments = List<Segment>.of(_result.segments);
     segments[index] = updated;
-    _commit(segments);
+    _commit(segments, translationLanguage: language);
   }
 
   /// 将整份字幕和 token 时间戳一起平移 [seconds] 秒。
@@ -578,11 +598,20 @@ class SubtitleEditorController extends ChangeNotifier {
     return _result.segments[index];
   }
 
-  void _commit(List<Segment> segments, {double? duration}) {
+  void _commit(
+    List<Segment> segments, {
+    double? duration,
+    String? translationLanguage,
+  }) {
     final TranscriptionResult next = _result.copyWith(
       segments: _withIndexesFrom(segments),
       duration: duration,
+      translationLanguage: translationLanguage,
     );
+    _commitResult(next);
+  }
+
+  void _commitResult(TranscriptionResult next) {
     _ensureValid(next);
     _undo.add(_result);
     _result = next;

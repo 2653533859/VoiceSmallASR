@@ -977,7 +977,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 Text(
                   widget.controller.modelReady
                       ? '模型已就绪，占用 ${_formatBytes(widget.controller.modelBytes)}'
-                      : '模型尚未下载',
+                      : '${widget.controller.modelStatus} · '
+                          '需下载${widget.controller.currentInspection?.downloadLabel ?? widget.controller.currentModel.sizeLabel}',
                 ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
@@ -1005,7 +1006,8 @@ class _SettingsPageState extends State<SettingsPage> {
                               ? null
                               : widget.controller.downloadModel,
                           icon: const Icon(Icons.download),
-                          label: const Text('下载模型'),
+                          label: Text(widget.controller.currentInspection?.repair == true
+                              ? '修复缺项' : '下载模型'),
                         ),
                       ),
                     if (widget.controller.modelReady)

@@ -4,6 +4,32 @@ import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/player/clip_marker.dart';
 
 void main() {
+  test('秒数存档保留帧边界，不截掉亚毫秒，也能读取旧记录', () {
+    const clip = LibraryClip(
+      start: Duration(microseconds: 12041667),
+      end: Duration(microseconds: 13958333),
+    );
+    final restored = LibraryClip.fromJson(clip.toJson());
+    expect(restored.start, clip.start);
+    expect(restored.end, clip.end);
+    final old = LibraryClip.fromJson({'start': 12, 'end': 13.958});
+    expect(old.end, const Duration(milliseconds: 13958));
+  });
+
+  test('精剪时间码区分相邻帧并保留小时', () {
+    expect(
+      formatEditTimecode(const Duration(microseconds: 41667)),
+      '00:00.041',
+    );
+    expect(
+      formatEditTimecode(
+        const Duration(hours: 2, seconds: 17, milliseconds: 7),
+      ),
+      '02:00:17.007',
+    );
+    expect(formatEditTimecode(const Duration(seconds: -1)), '00:00.000');
+  });
+
   group('formatClipTimestamp', () {
     test('格式化到十分之一秒', () {
       expect(formatClipTimestamp(Duration.zero), '00:00.0');

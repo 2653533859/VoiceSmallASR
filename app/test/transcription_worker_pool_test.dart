@@ -9,6 +9,30 @@ import 'package:vsasr_app/src/asr/transcription_worker_pool.dart';
 import 'support/fake_asr.dart';
 
 void main() {
+  test('同一语言下切换模型也必须换识别器', () async {
+    final pool = TranscriptionWorkerPool(
+      launch: ({
+        required config,
+        required allowDownload,
+        required onModelProgress,
+      }) async => FakeTranscriber(),
+    );
+    addTearDown(pool.dispose);
+    Future<Transcriber> open(AsrConfig config) => pool.acquire(
+      config: config,
+      allowDownload: false,
+      onModelProgress: (_, _, _) {},
+    );
+    final first = await open(AsrConfig());
+    pool.release(first);
+    final next = await open(AsrConfig(modelId: 'whisper-tiny'));
+    expect(next, isNot(same(first)));
+    pool.release(next);
+    final reused = await open(AsrConfig(modelId: 'whisper-tiny'));
+    expect(reused, same(next));
+    pool.release(reused);
+  });
+
   test('增益变化不复用旧worker，同增益仍复用', () async {
     final TranscriptionWorkerPool pool = TranscriptionWorkerPool(
       launch: ({

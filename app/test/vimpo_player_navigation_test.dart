@@ -89,16 +89,17 @@ void main() {
     // 此时应当立刻进入现代 VimpoPlayerView，并且显示转写提示，而不是跳回旧款 _Tabs
     expect(find.byType(VimpoPlayerView), findsOneWidget);
     expect(find.text('sample_movie.mp4'), findsWidgets);
+    expect(find.textContaining('识别中'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看识别进度'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('正在进行离线语音识别'), findsOneWidget);
     expect(find.text('文件转写'), findsNothing);
     expect(find.text('实时字幕'), findsNothing);
 
-    // 侧边栏应当出现「当前播放」并且标记为转写中
-    expect(find.text('当前播放'), findsOneWidget);
-    expect(find.text('转写中'), findsOneWidget);
-
-    // 用户在转写期间点击侧栏「全部影片」，可以无缝切回影视库浏览
-    await tester.tap(find.text('全部影片'));
+    // 影院隐藏片库导航，使用顶栏返回，后台识别继续。
+    expect(find.byType(VimpoSidebar), findsNothing);
+    await tester.tap(find.byKey(const Key('playerBackButton')));
     await tester.pump();
     expect(find.byType(VimpoPlayerView), findsNothing);
     expect(find.text('全部影片'), findsWidgets);
@@ -114,6 +115,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.busy, isFalse);
+    await tester.tap(find.byTooltip('展开侧栏'));
+    await tester.pumpAndSettle();
     expect(find.text('识别字幕文本'), findsOneWidget);
 
     // 点击播放器返回按钮回到影视库

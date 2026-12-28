@@ -33,6 +33,10 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
   bool _busy = false;
   String? _cleanupResult;
 
+  bool _isProtected(VideoSubtitleCacheEntry entry) => widget.protectedMediaPaths
+      .map(p.normalize)
+      .contains(p.normalize(entry.mediaPath));
+
   Future<void> _reload() async {
     final VideoSubtitleCacheSummary summary = await widget.cache.inspect(
       configurationScope: widget.configurationScope,
@@ -63,6 +67,26 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
   }
 
   Future<void> _clearAll() async {
+    final count = _summary.entries.where((e) => !_isProtected(e)).length;
+    if (count == 0) return;
+    final clear = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('清理 $count 项字幕缓存？'),
+        content: const Text('清理后可能需要重新识别。正在使用的缓存、影视库字幕和原文件都会保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确认清理'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || clear != true) return;
     setState(() => _busy = true);
     try {
       final VideoSubtitleCacheCleanupReport report = await widget.cache
@@ -83,17 +107,37 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final entries = _summary.entries;
+    final location = widget.cacheDirectory ?? '应用数据目录/video_subtitles';
+    final limit = formatVideoCacheBytes(kDefaultVideoSubtitleCacheMaxBytes);
     return AlertDialog(
       title: const Text('字幕缓存管理'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       content: SizedBox(
-        width: 640,
-        height: 380,
+        width: 510,
+        height: (145 + entries.length * 76).clamp(210, 365).toDouble(),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
-              '默认位置：${widget.cacheDirectory ?? '应用数据目录/video_subtitles'}\n'
-              '共 ${_summary.entries.length} 项，${formatVideoCacheBytes(_summary.bytes)}；上限 ${formatVideoCacheBytes(kDefaultVideoSubtitleCacheMaxBytes)}',
+              '${entries.length} 项 · 已用 ${formatVideoCacheBytes(_summary.bytes)} / $limit',
+            ),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: (_summary.bytes / kDefaultVideoSubtitleCacheMaxBytes)
+                  .clamp(0, 1),
+              semanticsLabel: '字幕缓存占用',
+              borderRadius: BorderRadius.circular(3),
+            ),
+            const SizedBox(height: 8),
+            Tooltip(
+              message: location,
+              child: Text(
+                '本机缓存文件夹  ${p.basename(location)}',
+                style: Theme.of(context).textTheme.bodySmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             if (_cleanupResult != null) ...<Widget>[
               const SizedBox(height: 4),
@@ -110,9 +154,7 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
                       itemBuilder: (BuildContext context, int index) {
                         final VideoSubtitleCacheEntry entry =
                             _summary.entries[index];
-                        final bool protected = widget.protectedMediaPaths
-                            .map(p.normalize)
-                            .contains(p.normalize(entry.mediaPath));
+                        final bool protected = _isProtected(entry);
                         final String status = !entry.mediaExists
                             ? '原视频不存在'
                             : !entry.isValid
@@ -126,22 +168,31 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
                             : '可用';
                         return ListTile(
                           dense: true,
-                          title: Text(
-                            p.basename(entry.mediaPath),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          contentPadding: EdgeInsets.zero,
+                          title: Tooltip(
+                            message: entry.mediaPath,
+                            child: Text(
+                              p.basename(entry.mediaPath),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           subtitle: Text(
                             '$status · ${formatVideoCacheBytes(entry.bytes)}\n'
                             '最后访问：${formatVideoCacheTime(entry.lastAccessedAt)}',
                           ),
-                          trailing: IconButton(
-                            tooltip: protected ? '当前使用中，暂不能删除' : '删除缓存',
-                            onPressed: _busy || protected
-                                ? null
-                                : () => unawaited(_delete(entry)),
-                            icon: const Icon(Icons.delete_outline),
-                          ),
+                          trailing: protected
+                              ? const Tooltip(
+                                  message: '当前使用中，暂不能删除',
+                                  child: Text('使用中'),
+                                )
+                              : IconButton(
+                                  tooltip: '删除缓存',
+                                  onPressed: _busy
+                                      ? null
+                                      : () => unawaited(_delete(entry)),
+                                  icon: const Icon(Icons.delete_outline),
+                                ),
                         );
                       },
                     ),
@@ -151,7 +202,9 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
       ),
       actions: <Widget>[
         TextButton(
-          onPressed: _busy ? null : () => unawaited(_clearAll()),
+          onPressed: _busy || entries.every(_isProtected)
+              ? null
+              : () => unawaited(_clearAll()),
           child: const Text('清理其他缓存'),
         ),
         FilledButton(

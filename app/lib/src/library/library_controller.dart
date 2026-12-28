@@ -322,6 +322,7 @@ class LibraryController extends ChangeNotifier {
         duration: probed ?? Duration.zero,
         createdAt: DateTime.now().toUtc(),
         linkedVideo: videoPath,
+        mediaSignature: await LibraryItem.sampleMedia(videoPath),
         remoteSource: remoteSource,
       );
       final LibraryItem written = await _store.saveItem(current, draft);
@@ -426,15 +427,38 @@ class LibraryController extends ChangeNotifier {
   }
 
   /// 重新定位缺失的媒体。
-  Future<void> relinkMedia(String id, String videoPath) async {
-    await _updateItem(id, (LibraryItem item) {
-      return item.copyWith(
-        linkedVideo: videoPath,
-        title: item.title.isEmpty || item.title == '未命名'
-            ? LibraryItem.titleFromPath(videoPath)
-            : item.title,
+  Future<void> relinkMedia(
+    String id,
+    String videoPath, {
+    String? expectedDirectory,
+    String? expectedPath,
+    String? expectedSignature,
+    Duration? duration,
+  }) async {
+    await _guard(() async {
+      final current = _library;
+      final directory = itemDirectoryFor(id);
+      if (current == null ||
+          directory == null ||
+          (expectedDirectory != null && expectedDirectory != directory)) {
+        throw StateError('原条目已发生变化，请刷新后重试');
+      }
+      final signature = await LibraryItem.sampleMedia(videoPath);
+      if (expectedSignature != null && signature != expectedSignature) {
+        throw StateError('所选文件已被移动或更改，请重新选择');
+      }
+      final updated = await _store.relinkMediaAt(
+        directory,
+        id: id,
+        videoPath: videoPath,
+        expectedPath: expectedPath,
+        signature: signature,
+        duration: duration,
       );
-    });
+      _replaceItem(updated);
+      _holdsVideo[id] = await _store.itemHoldsVideoFile(current, updated);
+      _status = LibraryStatus.ready;
+    }, keepLibraryOnError: true);
   }
 
   /// 记录（或更新）条目的网页来源与直链。

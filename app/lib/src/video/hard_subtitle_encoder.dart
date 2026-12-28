@@ -220,8 +220,8 @@ String buildAssSubtitle(TranscriptionResult result, SubtitleStyle style) {
       '${_assColor(style.effectiveSecondaryTextColor)},'
       '${_assColor(style.effectiveSecondaryTextColor)},'
       '${_assColor(style.outlineColor)},${_assColor(style.backgroundColor)},'
-      '${style.bold ? -1 : 0},0,0,0,100,100,0,0,${style.boxEnabled ? 3 : 1},'
-      '${style.outlineWidth.toStringAsFixed(1)},0,'
+      '${style.effectiveSecondaryBold ? -1 : 0},0,0,0,100,100,0,0,${style.boxEnabled ? 3 : 1},'
+      '${style.effectiveSecondaryOutlineWidth.toStringAsFixed(1)},0,'
       '${_assAlignment(style.position)},40,40,'
       '${style.bottomMargin.round()},1',
     );

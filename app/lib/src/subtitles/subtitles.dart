@@ -47,6 +47,51 @@ final RegExp _subtitleTimingStart = RegExp(
   r'^\s*(?:\d{1,2}:)?\d{2}:\d{2}(?:[,.]\d{1,3})?\s*-->',
 );
 
+/// 仅为整份双行字幕提供中英分轨预览。文字形态不能确定语种，须由用户确认。
+TranscriptionResult? suggestBilingualImport(TranscriptionResult source) {
+  if (source.length < 2 ||
+      source.language != 'auto' ||
+      source.translationLanguage.isNotEmpty) {
+    return null;
+  }
+  final nonLetters = RegExp(r'[^\p{L}]', unicode: true);
+  final han = RegExp(r'^[\u3400-\u9fff]+$');
+  final latin = RegExp(r'^[A-Za-z]+$');
+  String? script(String line) {
+    final letters = line.replaceAll(nonLetters, '');
+    if (han.hasMatch(letters)) return 'zh';
+    if (latin.hasMatch(letters)) return 'en';
+    return null;
+  }
+
+  String? first;
+  final split = <Segment>[];
+  for (final segment in source.segments) {
+    if (segment.translation != null || segment.language.isNotEmpty) return null;
+    final lines = segment.text.split('\n');
+    if (lines.length != 2) return null;
+    final language = script(lines.first);
+    if (language == null ||
+        (first != null && first != language) ||
+        script(lines.last) != (language == 'zh' ? 'en' : 'zh')) {
+      return null;
+    }
+    first = language;
+    split.add(
+      segment.copyWith(
+        text: lines.first,
+        translation: lines.last,
+        language: language,
+      ),
+    );
+  }
+  return source.copyWith(
+    segments: List.unmodifiable(split),
+    language: first,
+    translationLanguage: first == 'zh' ? 'en' : 'zh',
+  );
+}
+
 /// 解析 SRT、VTT 或本项目导出的字幕 JSON。
 ///
 /// 导入结果会统一成 [TranscriptionResult]，并复用项目时间轴校验；导入的
@@ -579,6 +624,22 @@ String _withSpeaker(String text, String? speaker) {
   return label.isEmpty ? text : '[speaker:$label] $text';
 }
 
+/// 片库的每一轨保留同一套时间码。长句不能按照原文和译文各自的字数拆开。
+String renderSubtitleTrack(Iterable<Segment> segments) => _writeSrt(
+  segments
+      .where((s) => s.text.trim().isNotEmpty)
+      .map(
+        (s) => Cue(
+          text: s.text.trim(),
+          start: s.start,
+          end: s.end,
+          speaker: s.speaker,
+        ),
+      ),
+  bilingual: false,
+  translationFirst: false,
+);
+
 /// 生成 SRT 字幕内容。[bilingual] 为真且段带译文时输出双行。
 String toSrt(
   Iterable<Segment> segments, {
@@ -586,14 +647,20 @@ String toSrt(
   double maxDuration = kDefaultMaxDuration,
   bool bilingual = true,
   bool translationFirst = false,
+}) => _writeSrt(
+  buildCues(segments, maxChars: maxChars, maxDuration: maxDuration),
+  bilingual: bilingual,
+  translationFirst: translationFirst,
+);
+
+String _writeSrt(
+  Iterable<Cue> cues, {
+  required bool bilingual,
+  required bool translationFirst,
 }) {
   final StringBuffer buf = StringBuffer();
   int number = 1;
-  for (final Cue cue in buildCues(
-    segments,
-    maxChars: maxChars,
-    maxDuration: maxDuration,
-  )) {
+  for (final Cue cue in cues) {
     buf.writeln(number++);
     buf.writeln(
       '${formatTimestamp(cue.start)} --> ${formatTimestamp(_safeEnd(cue))}',
