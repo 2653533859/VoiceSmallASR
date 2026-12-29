@@ -81,6 +81,7 @@ class CinemaControls extends StatefulWidget {
     super.key,
     required this.video,
     required this.scrubber,
+    this.mobile = false,
     required this.onMove,
     required this.onReset,
     required this.onSeekBy,
@@ -99,6 +100,7 @@ class CinemaControls extends StatefulWidget {
 
   final VideoPlaybackController video;
   final Widget scrubber;
+  final bool mobile;
   final ValueChanged<Offset> onMove;
   final VoidCallback onReset;
   final ValueChanged<int> onSeekBy;
@@ -143,7 +145,23 @@ class CinemaControls extends StatefulWidget {
   static double _height(Size size, bool reading) =>
       size.height < 280 || (reading && size.height <= 560) ? 68 : 84;
 
-  static Rect bounds(Size size, Offset? anchor, {bool reading = false}) {
+  static Rect bounds(
+    Size size,
+    Offset? anchor, {
+    bool reading = false,
+    bool mobile = false,
+  }) {
+    if (mobile) {
+      final width = (size.width - 16).clamp(0.0, 640.0);
+      final height = size.height < 236 ? 84.0 : 96.0;
+      final gap = size.height < 400 ? 6.0 : 14.0;
+      return Rect.fromLTWH(
+        (size.width - width) / 2,
+        size.height - height - gap,
+        width,
+        height,
+      );
+    }
     final width = (size.width - 24).clamp(0.0, 540.0);
     final travel = movement(size, reading: reading);
     final dx = (anchor?.dx ?? 0.5) * travel.dx;
@@ -224,20 +242,167 @@ class _CinemaControlsState extends State<CinemaControls> {
           key: Key(key),
           borderRadius: BorderRadius.circular(5),
           onTap: action,
-          child: Padding(
+          child: Container(
+            width: widget.mobile ? (label.length > 6 ? 68 : 52) : null,
+            alignment: widget.mobile ? Alignment.center : null,
             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: Color(0xD9FFFFFF),
-                fontFeatures: StudioTypography.tabularFigures,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xD9FFFFFF),
+                  fontFeatures: StudioTypography.tabularFigures,
+                ),
               ),
             ),
           ),
         ),
       );
+
+  Widget _progressRow(double width, Duration rest, {required bool short}) {
+    final video = widget.video;
+    return Row(
+      children: [
+        if (width >= 235)
+          time(
+            formatVideoDuration(video.position),
+            widget.mobile ? '跳转至…' : '跳转至… (⌘J)',
+            widget.onJump,
+            'cinemaCurrentTime',
+          ),
+        Expanded(
+          child: SizedBox(
+            height: widget.mobile
+                ? double.infinity
+                : short
+                ? 28
+                : 32,
+            child: CinemaControls.progressSemantics(
+              video: video,
+              onSeekBy: widget.onSeekBy,
+              child: widget.scrubber,
+            ),
+          ),
+        ),
+        if (width >= 235)
+          time(
+            remaining
+                ? '−${formatVideoDuration(rest.isNegative ? Duration.zero : rest)}'
+                : formatVideoDuration(video.duration),
+            remaining ? '显示总时长' : '显示剩余时间',
+            () => setState(() => remaining = !remaining),
+            'cinemaEndTime',
+          ),
+      ],
+    );
+  }
+
+  Widget _touchBar(double width, Duration rest) {
+    final video = widget.video;
+    final wide = width >= 294;
+    Widget action(
+      String key,
+      IconData icon,
+      String label,
+      VoidCallback? tap, {
+      bool primary = false,
+    }) => Expanded(
+      child: IconButton(
+        key: Key(key),
+        tooltip: label,
+        onPressed: tap,
+        padding: EdgeInsets.zero,
+        color: Colors.white,
+        disabledColor: Colors.white30,
+        icon: primary
+            ? CircleAvatar(
+                radius: 21,
+                backgroundColor: Colors.white,
+                child: Icon(icon, size: 24, color: Colors.black),
+              )
+            : Icon(icon, size: 23),
+      ),
+    );
+    return Column(
+      children: [
+        Expanded(
+          flex: 7,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (wide)
+                if (widget.onPlaylist != null)
+                  action(
+                    'cinemaPlaylist',
+                    CupertinoIcons.list_bullet,
+                    '播放列表',
+                    widget.onPlaylist,
+                  )
+                else
+                  action(
+                    'cinemaMute',
+                    video.muted
+                        ? CupertinoIcons.speaker_slash_fill
+                        : CupertinoIcons.speaker_2_fill,
+                    video.muted ? '取消静音' : '静音',
+                    widget.onMute,
+                  ),
+              if (wide)
+                action(
+                  'cinemaCaptions',
+                  CupertinoIcons.captions_bubble,
+                  widget.captionLabel,
+                  widget.onCaptions,
+                ),
+              if (width >= 218)
+                action(
+                  'cinemaBack10',
+                  Icons.replay_10_rounded,
+                  '后退 10 秒',
+                  video.duration > Duration.zero
+                      ? () => widget.onSeekBy(-10)
+                      : null,
+                ),
+              action(
+                'cinemaPlayPause',
+                video.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                video.playing ? '暂停' : '播放',
+                widget.onPlayPause,
+                primary: true,
+              ),
+              if (width >= 218)
+                action(
+                  'cinemaForward10',
+                  Icons.forward_10_rounded,
+                  '前进 10 秒',
+                  video.duration > Duration.zero
+                      ? () => widget.onSeekBy(10)
+                      : null,
+                ),
+              action(
+                'cinemaSettings',
+                CupertinoIcons.gear_alt,
+                '快速设置',
+                widget.onQuickSettings,
+              ),
+              action(
+                'cinemaFullscreen',
+                widget.fullscreen
+                    ? CupertinoIcons.fullscreen_exit
+                    : CupertinoIcons.fullscreen,
+                widget.fullscreen ? '退出全屏' : '全屏播放',
+                widget.onFullscreen,
+              ),
+            ],
+          ),
+        ),
+        Expanded(flex: 6, child: _progressRow(width, rest, short: false)),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -257,6 +422,7 @@ class _CinemaControlsState extends State<CinemaControls> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
+          if (widget.mobile) return _touchBar(width, rest);
           final compact = width < 420;
           final narrow = width < 244;
           final short = constraints.maxHeight < 80;
@@ -439,39 +605,7 @@ class _CinemaControlsState extends State<CinemaControls> {
                         ],
                       ),
                     ),
-                    Expanded(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          if (width >= 235)
-                            time(
-                              formatVideoDuration(video.position),
-                              '跳转至… (⌘J)',
-                              widget.onJump,
-                              'cinemaCurrentTime',
-                            ),
-                          Expanded(
-                            child: SizedBox(
-                              height: short ? 28 : 32,
-                              child: CinemaControls.progressSemantics(
-                                video: video,
-                                onSeekBy: widget.onSeekBy,
-                                child: widget.scrubber,
-                              ),
-                            ),
-                          ),
-                          if (width >= 235)
-                            time(
-                              remaining
-                                  ? '−${formatVideoDuration(rest.isNegative ? Duration.zero : rest)}'
-                                  : formatVideoDuration(video.duration),
-                              remaining ? '显示总时长' : '显示剩余时间',
-                              () => setState(() => remaining = !remaining),
-                              'cinemaEndTime',
-                            ),
-                        ],
-                      ),
-                    ),
+                    Expanded(child: _progressRow(width, rest, short: short)),
                   ],
                 ),
               ),

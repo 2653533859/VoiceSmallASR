@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/diagnostics/feedback_center.dart';
@@ -460,81 +461,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                         ],
                       ),
                       Divider(color: StudioColors.glassBorder, height: 26),
-                      Row(
-                        children: <Widget>[
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                '主题强调色',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: StudioColors.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                currentAccent.label,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: StudioColors.warmTextTertiary,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const Spacer(),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
-                            children: AppThemeAccent.values.map((AppThemeAccent accent) {
-                              final bool active = currentAccent == accent;
-                              return Semantics(
-                                button: true,
-                                label: '强调色，${accent.label}',
-                                selected: active,
-                                child: Tooltip(
-                                  excludeFromSemantics: true,
-                                  message: accent.label,
-                                  child: InkWell(
-                                    key: Key('themeAccent_${accent.name}'),
-                                    borderRadius: BorderRadius.circular(18),
-                                    onTap: () => scope?.setTheme(currentMode, accent),
-                                    child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 160),
-                                      width: 28,
-                                      height: 28,
-                                      padding: const EdgeInsets.all(2.5),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: active
-                                              ? accent.primary
-                                              : StudioColors.glassBorder,
-                                          width: active ? 2.0 : 1.0,
-                                        ),
-                                      ),
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: accent.primary,
-                                        ),
-                                        child: active
-                                            ? const Icon(
-                                                CupertinoIcons.checkmark_alt,
-                                                size: 13,
-                                                color: Colors.white,
-                                              )
-                                            : null,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ],
-                      ),
+                      _accentPicker(currentAccent, (accent) {
+                        scope?.setTheme(currentMode, accent);
+                      }),
                     ],
                   );
                 },
@@ -546,26 +475,33 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
           SettingsSectionHeader('资料库'),
           SettingsCard(
             children: <Widget>[
+              if (Platform.isAndroid)
+                Text(
+                  '当前资料库 · ${p.basenameWithoutExtension(widget.currentLibraryPath)}',
+                  style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
+                ),
               Row(
                 children: <Widget>[
-                  Text(
-                    '当前资料库',
-                    style: TextStyle(fontSize: 13, color: StudioColors.textPrimary, fontWeight: FontWeight.w500),
-                  ),
-                  const SizedBox(width: 12),
-                  // 资料库路径可能很长，窄窗口下必须可收缩，否则整行溢出。
-                  Expanded(
-                    child: Text(
-                      widget.currentLibraryPath,
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
+                  if (!Platform.isAndroid) ...[
+                    Text(
+                      '当前资料库',
+                      style: TextStyle(fontSize: 13, color: StudioColors.textPrimary, fontWeight: FontWeight.w500),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(CupertinoIcons.folder, size: 16, color: StudioColors.warmTextTertiary),
-                  const SizedBox(width: 12),
+                    const SizedBox(width: 12),
+                    // 资料库路径可能很长，窄窗口下必须可收缩，否则整行溢出。
+                    Expanded(
+                      child: Text(
+                        widget.currentLibraryPath,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(CupertinoIcons.folder, size: 16, color: StudioColors.warmTextTertiary),
+                    const SizedBox(width: 12),
+                  ],
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -1054,6 +990,122 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     );
   }
 
+  Widget _accentPicker(
+    AppThemeAccent current,
+    ValueChanged<AppThemeAccent> onChanged,
+  ) => LayoutBuilder(
+    builder: (context, box) {
+      // 横排布局也要为颜色组分配有限宽度，否则 Wrap 会按单行宽度布局。
+      final stacked =
+          box.maxWidth < (Platform.isAndroid ? 450 : 370) ||
+          MediaQuery.textScalerOf(context).scale(13) > 17;
+      final touch = Platform.isAndroid || stacked;
+      final title = Text(
+        '主题强调色',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: StudioColors.textPrimary,
+        ),
+      );
+      final name = Text(
+        current.label,
+        style: TextStyle(fontSize: 11.5, color: StudioColors.textSecondary),
+      );
+      final count = AppThemeAccent.values.length;
+      final split = stacked && box.maxWidth < 42 * count;
+      final touchWidth = split
+          ? box.maxWidth / (count / 2).ceil()
+          : stacked
+          ? (box.maxWidth / count).floorToDouble().clamp(42.0, 48.0)
+          : 48.0;
+      final colors = Wrap(
+        alignment: split
+            ? WrapAlignment.center
+            : stacked
+            ? WrapAlignment.spaceBetween
+            : WrapAlignment.end,
+        spacing: touch ? 0 : 10,
+        runSpacing: touch ? 0 : 8,
+        children: [
+          for (final accent in AppThemeAccent.values)
+            Semantics(
+              button: true,
+              label: '强调色，${accent.label}',
+              selected: current == accent,
+              child: Tooltip(
+                excludeFromSemantics: true,
+                message: accent.label,
+                child: InkWell(
+                  key: Key('themeAccent_${accent.name}'),
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: () => onChanged(accent),
+                  child: SizedBox(
+                    width: touch ? touchWidth : 28,
+                    height: touch ? 48 : 28,
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: touch ? 32 : 28,
+                        height: touch ? 32 : 28,
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: current == accent
+                                ? accent.primary
+                                : StudioColors.glassBorder,
+                            width: current == accent ? 2 : 1,
+                          ),
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: accent.primary,
+                          ),
+                          child: current == accent
+                              ? const Icon(
+                                  CupertinoIcons.checkmark_alt,
+                                  size: 13,
+                                  color: Colors.white,
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+      if (stacked) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              children: [title, name],
+            ),
+            const SizedBox(height: 4),
+            colors,
+          ],
+        );
+      }
+      return Row(
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, name],
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: colors),
+        ],
+      );
+    },
+  );
+
   Widget _buildThemeModeTile({
     required ThemeMode mode,
     required String label,
@@ -1129,14 +1181,17 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
                 ),
               ),
               const SizedBox(height: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected
-                      ? StudioColors.textPrimary
-                      : StudioColors.warmTextTertiary,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? StudioColors.textPrimary
+                        : StudioColors.warmTextTertiary,
+                  ),
                 ),
               ),
             ],

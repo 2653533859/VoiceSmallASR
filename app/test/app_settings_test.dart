@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
@@ -131,6 +133,27 @@ void main() {
 
     await repository.saveLibraryPath('  /tmp/my-lib.vlib  ');
     expect(await repository.loadLibraryPath(), '/tmp/my-lib.vlib');
+  });
+
+  test('Android 首次安装与旧版只读默认路径都改用应用文件目录，保留自定义库', () async {
+    final prefs = _FakePreferenceStore();
+    final directory = Directory.systemTemp.createTempSync('android-files-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final repository = AppSettingsRepository(
+      preferences: prefs,
+      androidSupportDirectory: () async => directory,
+    );
+    final expected = '${directory.path}${Platform.pathSeparator}影视库.vimpo';
+    expect(await repository.resolveDefaultLibraryPath(), expected);
+    expect(await repository.loadLibraryPath(), expected);
+    for (final path in ['/影视库.vimpo', '/Movies/影视库.vimpo']) {
+      await repository.saveLibraryPath(path);
+      expect(await repository.loadLibraryPath(), expected);
+      expect(await AppSettingsRepository(preferences: prefs).loadLibraryPath(), path);
+    }
+    const custom = '/storage/0123-4567/我的影片.vimpo';
+    await repository.saveLibraryPath(custom);
+    expect(await repository.loadLibraryPath(), custom);
   });
 
   test('普通识别设置可以保存并在下一次加载时恢复', () async {

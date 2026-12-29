@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/library/media_duration_probe.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -75,7 +76,9 @@ class _MediaRelinkDialogState extends State<MediaRelinkDialog> {
       final signature = await LibraryItem.sampleMedia(path);
       if (signature == null) {
         throw StateError(
-          retry ? '仍无法读取原文件。请连接原磁盘，或选择文件的新位置。' : '所选文件无法读取，请检查文件和访问权限。',
+          retry && !Platform.isAndroid
+              ? '仍无法读取原文件。请连接原磁盘，或选择文件的新位置。'
+              : '所选文件无法读取，请检查文件和访问权限。',
         );
       }
       if (widget.signature != null && signature != widget.signature) {
@@ -104,6 +107,9 @@ class _MediaRelinkDialogState extends State<MediaRelinkDialog> {
         throw StateError('无法读取所选媒体的时长，请检查是否为有效的音视频。');
       }
       if (p.equals(path, _original)) {
+        if (AndroidMediaDocuments.manages(path)) {
+          await AndroidMediaDocuments.accept(path);
+        }
         if (mounted) Navigator.pop(context, _original);
         return;
       }
@@ -125,6 +131,10 @@ class _MediaRelinkDialogState extends State<MediaRelinkDialog> {
         throw StateError('所选文件已被移动或更改，请重新选择。');
       }
       if (!mounted) return;
+      if (AndroidMediaDocuments.manages(file.path)) {
+        await AndroidMediaDocuments.accept(file.path);
+        if (!mounted) return;
+      }
       await widget.onConfirm(file.path, file.signature, file.duration);
       if (mounted) Navigator.pop(context, file.path);
     } on Object catch (error) {
@@ -150,7 +160,9 @@ class _MediaRelinkDialogState extends State<MediaRelinkDialog> {
           ),
           const SizedBox(height: 3),
           SelectableText(
-            path.isEmpty ? '未记录文件路径' : path,
+            path.isEmpty
+                ? '未记录文件路径'
+                : AndroidMediaDocuments.manages(path) ? p.basename(path) : path,
             style: TextStyle(
               fontSize: 12.5,
               height: 1.35,
@@ -215,6 +227,8 @@ class _MediaRelinkDialogState extends State<MediaRelinkDialog> {
               : '旧记录没有文件采样。请核对路径和时长，确认这是原片后再更新位置。'
         : widget.action == MissingMediaAction.changed
         ? '原位置的文件与原片不符。已保留原片的进度、收藏和字幕，请重新定位原片。'
+        : Platform.isAndroid
+        ? '原片可能已移动或读取授权已失效。请点“重新定位”，从系统文件选择器中再次选择原片。'
         : '原文件可能已移动、改名或磁盘已断开。连接磁盘后可重试，也可以选择文件的新位置。';
     return PopScope(
       canPop: !_busy,

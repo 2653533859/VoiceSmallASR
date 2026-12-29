@@ -70,7 +70,12 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final name = _nameController.text.trim();
+    final invalidName = Platform.isAndroid &&
+        (name.isEmpty || name == '.' || name == '..' ||
+            name.contains('/') || name.contains('\\'));
     return AlertDialog(
+      scrollable: Platform.isAndroid,
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20),
       actionsPadding: EdgeInsets.fromLTRB(20, 8, 20, 16),
@@ -95,7 +100,9 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(
-              '影视库是一个包含全部影片、封面、字幕与 library.json 的目录包。',
+              Platform.isAndroid
+                  ? '影视库保存在应用内。卸载应用时会删除资料库和拷贝入库的影片。'
+                  : '影视库是一个包含全部影片、封面、字幕与 library.json 的目录包。',
               style: TextStyle(fontSize: 11.5, color: StudioColors.warmTextQuaternary),
             ),
             const SizedBox(height: 16),
@@ -110,45 +117,48 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
               style: TextStyle(fontSize: 12.5, color: StudioColors.textPrimary),
               decoration: InputDecoration(
                 hintText: '例如 我的影视库',
+                errorText: invalidName ? '请填写名称，不要使用路径' : null,
                 filled: true,
                 fillColor: StudioColors.chromePanel,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               ),
             ),
-            const SizedBox(height: 14),
-            Text(
-              '保存位置 (上级目录)',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: TextField(
-                    controller: _locationController,
-                    onChanged: (_) => setState(() {}),
-                    style: TextStyle(fontSize: 12, color: StudioColors.textPrimary, fontFamily: 'monospace'),
-                    decoration: InputDecoration(
-                      hintText: '如 /Users/xxx/Movies',
-                      filled: true,
-                      fillColor: StudioColors.chromePanel,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            if (!Platform.isAndroid) ...[
+              const SizedBox(height: 14),
+              Text(
+                '保存位置 (上级目录)',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: StudioColors.textPrimary),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _locationController,
+                      onChanged: (_) => setState(() {}),
+                      style: TextStyle(fontSize: 12, color: StudioColors.textPrimary, fontFamily: 'monospace'),
+                      decoration: InputDecoration(
+                        hintText: '如 /Users/xxx/Movies',
+                        filled: true,
+                        fillColor: StudioColors.chromePanel,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    side: BorderSide(color: StudioColors.inputBorder),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      side: BorderSide(color: StudioColors.inputBorder),
+                    ),
+                    onPressed: _pickLocation,
+                    child: Text('选择位置…', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
                   ),
-                  onPressed: _pickLocation,
-                  child: Text('选择位置…', style: TextStyle(fontSize: 11.5, color: StudioColors.textPrimary)),
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(8),
@@ -163,7 +173,9 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '即将生成：$_resolvedPackagePath',
+                      Platform.isAndroid
+                          ? '应用内存储 · ${p.basename(_resolvedPackagePath)}'
+                          : '即将生成：$_resolvedPackagePath',
                       style: TextStyle(fontSize: 10.5, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -186,7 +198,7 @@ class _CreateLibraryDialogState extends State<CreateLibraryDialog> {
             backgroundColor: StudioColors.primary,
             foregroundColor: StudioColors.onPrimary,
           ),
-          onPressed: () {
+          onPressed: invalidName ? null : () {
             final String name = _nameController.text.trim();
             final String location = _locationController.text.trim();
             if (name.isEmpty || location.isEmpty) return;

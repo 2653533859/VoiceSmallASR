@@ -243,6 +243,11 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
   );
 
   Widget _poster(MediaItemRecord item) {
+    final showResume =
+        !widget.featured &&
+        !widget.historyView &&
+        !_missing &&
+        widget.watch.resumable;
     final showRecognition =
         _isHovered &&
         !widget.featured &&
@@ -285,16 +290,15 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
               Positioned(top: 6, left: 6, child: _recognizeButton())
             else if (item.resolution.isNotEmpty)
               Positioned(top: 8, left: 8, child: _buildBadge(item.resolution)),
-            if (item.duration > Duration.zero && !_missing)
+            if (item.duration > Duration.zero &&
+                !_missing &&
+                !(Platform.isAndroid && showResume))
               Positioned(
                 bottom: 8,
                 right: 8,
                 child: _buildBadge(item.formattedDuration),
               ),
-            if (!widget.featured &&
-                !widget.historyView &&
-                !_missing &&
-                widget.watch.resumable)
+            if (showResume)
               Positioned(
                 bottom: 8,
                 left: 8,
@@ -537,18 +541,18 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     onPressed: widget.onFavorite,
     style: IconButton.styleFrom(
       backgroundColor: widget.listView ? Colors.transparent : Colors.black54,
-      minimumSize: const Size.square(30),
+      minimumSize: Size.square(Platform.isAndroid ? 42 : 30),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
     icon: Semantics(
       label: widget.watch.favorite ? '取消收藏' : '加入收藏',
-      hint: '按回车键切换收藏',
+      hint: Platform.isAndroid ? null : '按回车键切换收藏',
       child: Icon(
         widget.watch.favorite
             ? CupertinoIcons.heart_fill
             : CupertinoIcons.heart,
-        size: 17,
+        size: Platform.isAndroid ? 19 : 17,
         color: widget.watch.favorite
             ? const Color(0xFFFF6961)
             : widget.listView

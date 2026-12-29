@@ -1,9 +1,12 @@
 /// 播放器顶部 Apple Glass 工具栏：返回、标题、模式胶囊与功能入口。
 library;
 
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
 enum VimpoPlayerMode { cinema, studio }
@@ -13,6 +16,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
     super.key,
     required this.videoTitle,
     this.titleAction,
+    this.onMenuVisibilityChanged,
     required this.mode,
     required this.onModeChanged,
     required this.sidebarOpen,
@@ -105,9 +109,13 @@ class VimpoPlayerTopBar extends StatelessWidget {
   final VoidCallback? onOpenMultiTrackEditor;
   final VoidCallback? onSettings;
   final VoidCallback? onShowInfo;
+  final ValueChanged<bool>? onMenuVisibilityChanged;
 
   bool get cinema => mode == VimpoPlayerMode.cinema;
   bool get _reading => cinema && sidebarOpen;
+  bool get _touch => Platform.isAndroid && cinema;
+  double get _studioWidth => _touch ? 540 : 245;
+  double get _favoriteWidth => _touch ? 370 : 360;
   bool _showPicture(double width) =>
       width >= 460 && (!_reading || pictureActive);
   bool _showPin(double width) =>
@@ -139,9 +147,11 @@ class VimpoPlayerTopBar extends StatelessWidget {
             final available = box.maxWidth - (mac ? 74 : 0);
             final compact = available < 540;
             return Padding(
-              padding: EdgeInsets.fromLTRB(mac ? 78 : 8, 4, 8, cinema ? 14 : 4),
+              padding: _touch
+                  ? const EdgeInsets.fromLTRB(4, 2, 4, 8)
+                  : EdgeInsets.fromLTRB(mac ? 78 : 8, 4, 8, cinema ? 14 : 4),
               child: SizedBox(
-                height: 36,
+                height: _touch ? 48 : 36,
                 child: Row(
                   children: [
                     if (onBack != null)
@@ -160,7 +170,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: ink,
-                                fontSize: 13,
+                                fontSize: _touch ? 15 : 13,
                                 fontWeight: FontWeight.w600,
                               ),
                             )
@@ -169,7 +179,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
                               child: titleAction,
                             ),
                     ),
-                    if (onFavorite != null && available >= 360)
+                    if (onFavorite != null && available >= _favoriteWidth)
                       _button(
                         favorite
                             ? CupertinoIcons.heart_fill
@@ -179,7 +189,21 @@ class VimpoPlayerTopBar extends StatelessWidget {
                         key: 'playerFavorite',
                         color: favorite ? const Color(0xFFFF6961) : ink,
                       ),
-                    if (cinema &&
+                    if (_touch &&
+                        available >= 245 &&
+                        available < 480 &&
+                        (onTranscribe != null || transcribing))
+                      _button(
+                        CupertinoIcons.waveform,
+                        transcribing ? '查看识别进度' : '识别字幕',
+                        transcribing
+                            ? onShowProgress ?? onToggleSidebar
+                            : onTranscribe!,
+                        key: 'stageGenerateSubtitles',
+                        color: transcribing ? StudioColors.primaryBright : ink,
+                      )
+                    else if (!_touch &&
+                        cinema &&
                         transcribing &&
                         available >= 220 &&
                         available < 380)
@@ -194,7 +218,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
                       )
                     else if (cinema &&
                         (onTranscribe != null || transcribing) &&
-                        available >= 380)
+                        available >= (_touch ? 480 : 380))
                       Tooltip(
                         message: transcribing
                             ? '查看识别进度'
@@ -232,14 +256,17 @@ class VimpoPlayerTopBar extends StatelessWidget {
                               : onTranscribe,
                         ),
                       ),
-                    if (_reading && available >= 245 && available < 460)
+                    if (!_touch &&
+                        _reading &&
+                        available >= 245 &&
+                        available < 460)
                       _button(
                         CupertinoIcons.scissors,
                         '工作室',
                         () => onModeChanged(VimpoPlayerMode.studio),
                         key: 'playerModeSwitch',
                       )
-                    else if (available >= 245)
+                    else if (available >= _studioWidth)
                       TextButton.icon(
                         key: const Key('playerModeSwitch'),
                         style: _textStyle,
@@ -296,11 +323,17 @@ class VimpoPlayerTopBar extends StatelessWidget {
                             ? StudioColors.primaryBright
                             : ink,
                       ),
-                    _more(available),
+                    _more(context, available),
                     if (available >= 146 && !_reading)
                       _button(
-                        CupertinoIcons.sidebar_right,
-                        sidebarOpen ? '收起侧栏' : '展开侧栏',
+                        _touch
+                            ? CupertinoIcons.text_alignleft
+                            : CupertinoIcons.sidebar_right,
+                        _touch
+                            ? '字幕文稿'
+                            : sidebarOpen
+                            ? '收起侧栏'
+                            : '展开侧栏',
                         onToggleSidebar,
                         key: 'playerSidebar',
                         color: sidebarOpen && !cinema
@@ -331,7 +364,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
     String? key,
     Color? color,
   }) => SizedBox.square(
-    dimension: 34,
+    dimension: _touch ? 46 : 34,
     child: IconButton(
       key: key == null ? null : Key(key),
       tooltip: tooltip,
@@ -340,12 +373,50 @@ class VimpoPlayerTopBar extends StatelessWidget {
         hoverColor: ink.withValues(alpha: .12),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
-      icon: Icon(icon, size: 17, color: color ?? ink, semanticLabel: tooltip),
+      icon: Icon(
+        icon,
+        size: _touch ? 21 : 17,
+        color: color ?? ink,
+        semanticLabel: tooltip,
+      ),
       onPressed: action,
     ),
   );
 
-  Widget _more(double available) {
+  void _gestureGuide(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(context.ui('播放手势')),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final line in [
+              '轻触画面显示或隐藏控件',
+              '双击中间播放或暂停',
+              '双击左侧或右侧后退或前进 10 秒',
+              '左右滑动预览时间，松手定位',
+              '上下滑动调节播放器音量',
+              '拖动进度条时向上移，可精细定位',
+            ])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(context.ui(line)),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(context.ui('关闭')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _more(BuildContext context, double available) {
     PopupMenuEntry<VoidCallback> item(
       String title,
       IconData icon,
@@ -354,14 +425,14 @@ class VimpoPlayerTopBar extends StatelessWidget {
       String? shortcut,
     }) => PopupMenuItem(
       key: key == null ? null : Key(key),
-      height: 34,
+      height: Platform.isAndroid ? 48 : 34,
       value: action,
       child: Row(
         children: [
           Icon(icon, size: 15),
           const SizedBox(width: 10),
           Expanded(child: Text(title, style: const TextStyle(fontSize: 13))),
-          if (shortcut != null)
+          if (!Platform.isAndroid && shortcut != null)
             Text(
               shortcut,
               style: TextStyle(fontSize: 12, color: StudioColors.textMuted),
@@ -375,16 +446,28 @@ class VimpoPlayerTopBar extends StatelessWidget {
       constraints: const BoxConstraints.tightFor(width: 214),
       padding: EdgeInsets.zero,
       child: SizedBox.square(
-        dimension: 34,
+        dimension: _touch ? 46 : 34,
         child: Icon(
           CupertinoIcons.ellipsis_circle,
-          size: 18,
+          size: _touch ? 22 : 18,
           color: ink,
           semanticLabel: '更多操作',
         ),
       ),
-      onSelected: (action) => action(),
+      onOpened: () => onMenuVisibilityChanged?.call(true),
+      onCanceled: () => onMenuVisibilityChanged?.call(false),
+      onSelected: (action) {
+        onMenuVisibilityChanged?.call(false);
+        action();
+      },
       itemBuilder: (_) => [
+        if (_touch)
+          item(
+            context.ui('播放手势'),
+            Icons.touch_app_outlined,
+            () => _gestureGuide(context),
+            key: 'playerGestureGuide',
+          ),
         if (onOpenLocalFile != null)
           item(
             '打开文件…',
@@ -409,7 +492,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
           ),
         if (onJump != null)
           item('跳转至…', CupertinoIcons.time, onJump!, shortcut: '⌘J'),
-        if (onHideControls != null)
+        if (!_touch && onHideControls != null)
           item(
             '临时隐藏控制栏',
             CupertinoIcons.eye_slash,
@@ -438,7 +521,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
             onPinPlaying!,
             key: 'cinemaPinPlaying',
           ),
-        if (available < 245)
+        if (available < _studioWidth)
           item(
             cinema ? '工作室' : '影院',
             CupertinoIcons.film,
@@ -446,7 +529,7 @@ class VimpoPlayerTopBar extends StatelessWidget {
               cinema ? VimpoPlayerMode.studio : VimpoPlayerMode.cinema,
             ),
           ),
-        if (available < 360 && onFavorite != null)
+        if (available < _favoriteWidth && onFavorite != null)
           item(favorite ? '取消收藏' : '加入收藏', CupertinoIcons.heart, onFavorite!),
         if (available < 330 &&
             showMultiTrackEditor &&

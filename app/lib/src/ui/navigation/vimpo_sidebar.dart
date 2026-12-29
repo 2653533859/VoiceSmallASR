@@ -37,6 +37,7 @@ class VimpoSidebar extends StatelessWidget {
     this.collapsed = false,
     this.onToggleCollapsed,
     this.messageCenterAction,
+    this.mobileAxis,
   });
 
   final VimpoNavSection currentSection;
@@ -59,6 +60,7 @@ class VimpoSidebar extends StatelessWidget {
 
   /// 常驻消息通知中心入口（铃铛按钮）。
   final Widget? messageCenterAction;
+  final Axis? mobileAxis;
 
   static double get _topTrafficLightGap =>
       defaultTargetPlatform == TargetPlatform.macOS ? 36 : 8;
@@ -66,6 +68,7 @@ class VimpoSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     AppThemeScope.maybeOf(context);
+    if (mobileAxis != null) return _mobileBar(context, mobileAxis!);
     final double panelWidth = collapsed ? 64 : 184;
     return RepaintBoundary(
       child: AnimatedContainer(
@@ -94,6 +97,195 @@ class VimpoSidebar extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _mobileBar(BuildContext context, Axis axis) {
+    final rail = axis == Axis.vertical;
+    final tabs = [
+      (VimpoNavSection.allVideos, CupertinoIcons.film, '影视库'),
+      (VimpoNavSection.recent, CupertinoIcons.clock, '最近'),
+      (VimpoNavSection.favorites, CupertinoIcons.heart, '收藏'),
+      (VimpoNavSection.settings, CupertinoIcons.gear_alt, '设置'),
+      (null, CupertinoIcons.ellipsis_circle, '更多'),
+    ];
+    final selected = tabs.any((item) => item.$1 == currentSection)
+        ? currentSection
+        : null;
+    return Material(
+      color: StudioColors.surfaceSubtle,
+      child: SizedBox(
+        width: rail ? 66 : null,
+        height: rail ? null : 62,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final labels = !rail || box.maxHeight >= 284;
+            return Flex(
+              direction: axis,
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (section, icon, caption) in tabs)
+                  Flexible(
+                    fit: rail ? FlexFit.loose : FlexFit.tight,
+                    child: Semantics(
+                      selected: selected == section,
+                      button: true,
+                      label: labels ? null : context.ui(caption),
+                      child: InkWell(
+                        key: Key('mobileNav_${section?.name ?? 'more'}'),
+                        onTap: () => section == null
+                            ? _showMobileMenu(context)
+                            : onSectionChanged(section),
+                        child: SizedBox(
+                          height: rail ? 68 : null,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 48,
+                                height: 29,
+                                decoration: BoxDecoration(
+                                  color: section == selected
+                                      ? StudioColors.primary.withValues(
+                                          alpha: .16,
+                                        )
+                                      : null,
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Icon(
+                                  icon,
+                                  size: 21,
+                                  color: section == selected
+                                      ? StudioColors.primaryBright
+                                      : StudioColors.textSecondary,
+                                ),
+                              ),
+                              if (labels)
+                                Flexible(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      3,
+                                      2,
+                                      3,
+                                      0,
+                                    ),
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        context.ui(caption),
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: section == selected
+                                              ? StudioColors.primaryBright
+                                              : StudioColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMobileMenu(BuildContext context) async {
+    final action = await showModalBottomSheet<VoidCallback>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: StudioColors.chromePanel,
+      showDragHandle: true,
+      builder: (sheet) {
+        Widget item(
+          IconData icon,
+          String title,
+          VoidCallback? tap, {
+          String? detail,
+          Widget? trailing,
+        }) => ListTile(
+          leading: Icon(icon, size: 22, color: StudioColors.textSecondary),
+          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: detail == null
+              ? null
+              : Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: trailing,
+          onTap: tap == null ? null : () => Navigator.pop(sheet, tap),
+        );
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                item(
+                  CupertinoIcons.folder,
+                  libraryName,
+                  onSwitchLibrary,
+                  detail:
+                      '${context.ui('切换资料库')} · ${context.ui('库内 %1 项', [videoCount])}',
+                  trailing: messageCenterAction,
+                ),
+                Divider(height: 1, color: StudioColors.border),
+                for (final (section, icon, caption) in [
+                  (
+                    VimpoNavSection.nowPlaying,
+                    CupertinoIcons.play_circle,
+                    '当前播放',
+                  ),
+                  (
+                    VimpoNavSection.resume,
+                    CupertinoIcons.play_rectangle,
+                    '继续观看',
+                  ),
+                  (
+                    VimpoNavSection.localImport,
+                    CupertinoIcons.folder_open,
+                    '本地影片',
+                  ),
+                  (
+                    VimpoNavSection.downloads,
+                    CupertinoIcons.arrow_down_circle,
+                    '下载',
+                  ),
+                ])
+                  item(
+                    icon,
+                    context.ui(caption),
+                    () => onSectionChanged(section),
+                    detail:
+                        section == VimpoNavSection.nowPlaying && hasActiveMedia
+                        ? activeMediaTitle
+                        : null,
+                  ),
+                if (onModels != null)
+                  item(
+                    CupertinoIcons.waveform,
+                    context.ui('本地 AI 字幕'),
+                    onModels,
+                  ),
+                if (onFeedback != null)
+                  item(
+                    CupertinoIcons.chat_bubble_text,
+                    context.ui('反馈问题与建议'),
+                    onFeedback,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (context.mounted) action?.call();
   }
 
   /// 完整侧栏：分组标题 + 文字条目。

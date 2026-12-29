@@ -11,7 +11,9 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' as media_kit_video;
 
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/player/frame_stepper.dart';
+import 'package:vsasr_app/src/video/android_software_output.dart';
 import 'package:vsasr_app/src/video/media_source.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
 
@@ -135,11 +137,16 @@ class MediaKitVideoPlayerBackend
   }
 
   MediaKitVideoPlayerBackend() {
-    _videoController = media_kit_video.VideoController(_player);
+    _videoController = media_kit_video.VideoController(
+      _player,
+      configuration: AndroidSoftwareOutput.configuration,
+    );
   }
 
   final Player _player = Player();
   late final media_kit_video.VideoController _videoController;
+  Future<AndroidSoftwareOutput>? _softwareOutput;
+  bool _disposed = false;
 
   int? get textureId => _videoController.id.value;
 
@@ -167,9 +174,12 @@ class MediaKitVideoPlayerBackend
           _reviewSeek?.call(value == 'yes');
         });
       }
+      final filters = await native.getProperty('vf');
       if (await native.getProperty('hr-seek-framedrop') == 'no' &&
           await native.getProperty('deinterlace') == 'no' &&
-          (await native.getProperty('vf')).isEmpty &&
+          (filters.isEmpty ||
+              AndroidSoftwareOutput.enabled &&
+                  filters == AndroidSoftwareOutput.orientationFilter) &&
           _reviewSeek == report) {
         _changedFrameDrop = true;
         await native.setProperty('hr-seek-framedrop', 'yes');
@@ -189,19 +199,35 @@ class MediaKitVideoPlayerBackend
     Alignment alignment = Alignment.center,
     double? aspectRatio,
     bool showEmbeddedSubtitles = true,
-  }) => media_kit_video.Video(
-    controller: _videoController,
-    subtitleViewConfiguration: showEmbeddedSubtitles
-        ? const media_kit_video.SubtitleViewConfiguration()
-        : const media_kit_video.SubtitleViewConfiguration(visible: false),
-    fit: fit,
-    alignment: alignment,
-    aspectRatio: aspectRatio,
-    controls: overlayBuilder == null
-        ? media_kit_video.NoVideoControls
-        : (media_kit_video.VideoState state) =>
-              overlayBuilder(state.toggleFullscreen),
-  );
+  }) {
+    final geometry = AndroidSoftwareOutput.enabled
+        ? AndroidSoftwareOutput.geometry(
+            _player.state.videoParams,
+            aspectRatio,
+            alignment,
+          )
+        : null;
+    final video = media_kit_video.Video(
+      controller: _videoController,
+      subtitleViewConfiguration: showEmbeddedSubtitles
+          ? const media_kit_video.SubtitleViewConfiguration()
+          : const media_kit_video.SubtitleViewConfiguration(visible: false),
+      fit: fit,
+      alignment: geometry?.alignment ?? alignment,
+      aspectRatio: geometry?.ratio ?? aspectRatio,
+      controls: overlayBuilder == null
+          ? media_kit_video.NoVideoControls
+          : (media_kit_video.VideoState state) {
+              final overlay = overlayBuilder(state.toggleFullscreen);
+              return geometry == null
+                  ? overlay
+                  : RotatedBox(quarterTurns: -geometry.turns, child: overlay);
+            },
+    );
+    return geometry == null
+        ? video
+        : RotatedBox(quarterTurns: geometry.turns, child: video);
+  }
 
   @override
   Stream<Duration> get position => _player.stream.position;
@@ -261,9 +287,47 @@ class MediaKitVideoPlayerBackend
 
   /// 打开一个媒体来源：既可以是本地文件路径，也可以是 http(s) 网络地址。
   @override
-  Future<void> open(String path) async {
-    await _player.open(Media(mediaSourceToUri(path)), play: false);
-    await _player.setSubtitleTrack(SubtitleTrack.no());
+  Future<void> open(
+    String path, {
+    Duration? initialPosition,
+    String? initialSubtitleTrack,
+  }) async {
+    if (AndroidMediaDocuments.manages(path) &&
+        !await AndroidMediaDocuments.available(path, restore: true)) {
+      throw StateError('无法读取视频，请重新选择原文件并允许访问');
+    }
+    if (_disposed) return;
+    if (AndroidSoftwareOutput.enabled) {
+      final attaching = _softwareOutput ??= AndroidSoftwareOutput.attach(
+        _videoController,
+      );
+      try {
+        await attaching;
+      } catch (_) {
+        if (_softwareOutput == attaching) _softwareOutput = null;
+        rethrow;
+      }
+      if (_disposed) return;
+    }
+    // 在解复用前选中上次使用的轨道，否则冷启动直接续播会漏掉
+    // 横跨续播点的字幕包。未指定或播放器不支持时沿用原有的选轨流程。
+    final native = _player.platform;
+    final id = int.tryParse(initialSubtitleTrack ?? '');
+    var selected = false;
+    if (id != null && id > 0 && native is NativePlayer) {
+      try {
+        await native.setProperty('sid', '$id');
+        selected = true;
+      } on Object {
+        // 旧后端仍可在轨道列表就绪后选轨。
+      }
+    }
+    if (_disposed) return;
+    await _player.open(
+      Media(mediaSourceToUri(path), start: initialPosition),
+      play: false,
+    );
+    if (!selected) await _player.setSubtitleTrack(SubtitleTrack.no());
   }
 
   @override
@@ -279,6 +343,16 @@ class MediaKitVideoPlayerBackend
         .where((candidate) => candidate.id == id)
         .firstOrNull;
     if (track == null) throw StateError('内嵌字幕轨已不可用');
+    // 重复 setSubtitleTrack 会先清空当前句。已在 open 时选中则只同步界面。
+    final native = _player.platform;
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        native is NativePlayer) {
+      try {
+        if (await native.getProperty('sid') == id) return;
+      } on Object {
+        // 仍可通过标准接口切换。
+      }
+    }
     await _player.setSubtitleTrack(track);
   }
 
@@ -298,7 +372,22 @@ class MediaKitVideoPlayerBackend
   Future<void> setVolume(double volume) => _player.setVolume(volume);
 
   @override
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    try {
+      final output = await _softwareOutput;
+      if (output != null) {
+        try {
+          await _player.stop();
+        } finally {
+          await output.close();
+        }
+      }
+    } finally {
+      await _player.dispose();
+    }
+  }
 }
 
 /// 播放器的 UI 状态与控制入口。
@@ -526,6 +615,28 @@ class VideoPlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 让手机端把内嵌字幕放进与本地字幕相同的可用区域。文本仍由播放器解码。
+  Widget? embeddedSubtitleView(TextScaler scaler) {
+    final backend = _backend;
+    if (_selectedEmbeddedSubtitleTrackId == null ||
+        backend is! MediaKitVideoPlayerBackend) {
+      return null;
+    }
+    return media_kit_video.SubtitleView(
+      controller: backend._videoController,
+      configuration: media_kit_video.SubtitleViewConfiguration(
+        textScaler: scaler.clamp(minScaleFactor: 1, maxScaleFactor: 1.3),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        style: const TextStyle(
+          fontSize: 17,
+          height: 1.4,
+          color: Colors.white,
+          backgroundColor: Colors.black54,
+        ),
+      ),
+    );
+  }
+
   Widget buildVideo({
     VideoOverlayBuilder? overlayBuilder,
     BoxFit fit = BoxFit.contain,
@@ -542,7 +653,11 @@ class VideoPlaybackController extends ChangeNotifier {
         )
       : _backend.buildVideo(overlayBuilder: overlayBuilder);
 
-  Future<void> open(String path) async {
+  Future<void> open(
+    String path, {
+    Duration? initialPosition,
+    String? initialSubtitleTrack,
+  }) async {
     if (_disposed || _busy) return;
     _busy = true;
     _mediaGeneration++;
@@ -572,7 +687,15 @@ class VideoPlaybackController extends ChangeNotifier {
     _selectedEmbeddedSubtitleTrackId = null;
     notifyListeners();
     try {
-      await _backend.open(path);
+      if (_backend is MediaKitVideoPlayerBackend) {
+        await _backend.open(
+          path,
+          initialPosition: initialPosition,
+          initialSubtitleTrack: initialSubtitleTrack,
+        );
+      } else {
+        await _backend.open(path);
+      }
     } on Object catch (error) {
       if (_disposed) return;
       if (isRemote) {

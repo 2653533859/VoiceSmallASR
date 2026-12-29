@@ -12,12 +12,17 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show LogicalKeyboardKey, MethodChannel, MissingPluginException;
+    show
+        LogicalKeyboardKey,
+        MethodChannel,
+        MissingPluginException,
+        SystemUiOverlayStyle;
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/audio/audio_decoder.dart';
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/download/download_controller.dart';
 import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
@@ -367,15 +372,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     },
   );
 
-  /// 封面与时长都靠本机 ffmpeg；移动端没有可用的 ffmpeg，退化成空实现
-  /// （占位封面、时长 0）。资料库控制器与导入入库共用同一对实例。
-  static bool get _hasLocalFfmpeg => !(Platform.isAndroid || Platform.isIOS);
-  final CoverExtractor _coverExtractor = _hasLocalFfmpeg
-      ? const FfmpegCoverExtractor()
-      : const NoopCoverExtractor();
-  final MediaDurationProbe _durationProbe = _hasLocalFfmpeg
-      ? const FfmpegDurationProbe()
-      : const NoopDurationProbe();
+  // Android 使用系统解码器在后台取封面和时长，桌面端沿用 ffmpeg。
+  final CoverExtractor _coverExtractor = Platform.isAndroid
+      ? const AndroidMediaMetadata()
+      : Platform.isIOS
+      ? const NoopCoverExtractor()
+      : const FfmpegCoverExtractor();
+  final MediaDurationProbe _durationProbe = Platform.isAndroid
+      ? const AndroidMediaMetadata()
+      : Platform.isIOS
+      ? const NoopDurationProbe()
+      : const FfmpegDurationProbe();
   late final LibraryController _library =
       widget.library ??
       LibraryController(
@@ -449,6 +456,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 当前资料库目录。为空表示还没配置（没有注入 settings 的嵌入/测试场景），
   /// 此时导入只播放和识别、不落任何资料库文件；生产由 [_initLibrary] 从设置读取。
   String _currentLibraryPath = '';
+  String _defaultLibraryPath = '';
   bool _encodingHardSubtitles = false;
   double? _hardSubtitleProgress;
 
@@ -848,7 +856,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           signature: stored?.mediaSignature ?? entry?.mediaSignature,
           subtitles: result,
           probe: _durationProbe,
-          pickFile: _pickReplacement,
+          pickFile: () => _pickReplacement(deferAccess: true),
           onConfirm: (path, signature, duration) async {
             if (!mounted ||
                 _playerTranscribing.containsKey(item.watchKey) ||
@@ -931,6 +939,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
     } finally {
       _recoveringMedia = false;
+      if (Platform.isAndroid) await AndroidMediaDocuments.discard();
     }
   }
 
@@ -962,8 +971,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..[newPath] = updated;
   }
 
-  Future<String?> _pickReplacement() async {
-    final path = await _pickFile();
+  Future<String?> _pickReplacement({bool deferAccess = false}) async {
+    final path = await _pickFile(deferAccess: deferAccess);
     if (path == null) return null;
     return _workflow.normalizeRecentProjectPath(path);
   }
@@ -1034,6 +1043,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _handleOpenMediaRecord(
       item,
       queue: queue,
+      restart: restart,
       restoreSubtitles: restoreSubtitles,
     );
     if (!mounted ||
@@ -1048,6 +1058,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if ((_activeItemDirectory ?? _activeMediaPath) == item.watchKey) {
       await _resume(entry, restart: restart);
     }
+  }
+
+  Future<void> _openWatchedFile(
+    String path,
+    WatchEntry? entry, {
+    bool restart = false,
+    bool restoreSubtitles = true,
+  }) {
+    final local = Platform.isAndroid && !isNetworkMediaSource(path);
+    // Android 重建视频表面时，第一条 seek 可能早于首帧。打开时就指定续播点，
+    // 后续仍由 _resume 校准位置。选择「从头播放」只重置时间，保留字幕选择。
+    return _video.open(
+      path,
+      initialPosition: local && !restart && entry != null && entry.resumable
+          ? entry.position
+          : null,
+      initialSubtitleTrack: local && restoreSubtitles
+          ? entry?.subtitles.embeddedId
+          : null,
+    );
   }
 
   Future<void> _resume(
@@ -1087,7 +1117,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           return;
         }
       }
-      await _video.seek(entry.position);
+      if (!Platform.isAndroid ||
+          (_video.actualPosition - entry.position).abs() >
+              const Duration(milliseconds: 80)) {
+        await _video.seek(entry.position);
+      }
     }
     if (autoplay &&
         mounted &&
@@ -1230,14 +1264,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _initLibrary() async {
-    if (widget.settings != null) {
+    if (widget.settings != null || Platform.isAndroid) {
       try {
+        _defaultLibraryPath =
+            await _settingsRepository.resolveDefaultLibraryPath();
         final String path = await _settingsRepository.loadLibraryPath();
+        if (Platform.isAndroid && path == _defaultLibraryPath) {
+          await _ensureLibraryRoot(Directory(path));
+        }
         if (!mounted) return;
         setState(() {
           _currentLibraryPath = path;
         });
-      } catch (_) {}
+      } on Object catch (error) {
+        if (mounted && Platform.isAndroid) {
+          _showWorkflowError('无法打开应用内影视库：$error');
+        }
+      }
     }
     await _scanLibrary();
     if (mounted && !_libraryOffline) _syncLibraryController();
@@ -1397,7 +1440,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _requiresExistingLibrary(String path) =>
       path.isNotEmpty &&
       (path == _lastConnectedLibrary ||
-          path != AppSettingsRepository.defaultLibraryPath());
+          path != _defaultLibraryPath);
 
   Future<void> _scanLibrary() async {
     final generation = ++_scanGeneration;
@@ -1959,7 +2002,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               .where((entry) => entry.mediaPath == path)
               .firstOrNull;
           final directory = item?.itemDirectory;
-          await _video.open(path);
+          await _openWatchedFile(path, _history[directory ?? path]);
           if (!mounted || _video.filePath != path || _video.errorText != null) {
             if (mounted) _showWorkflowError(_video.errorText ?? '无法打开原媒体');
             return null;
@@ -1995,9 +2038,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _pickFile() async {
+  Future<String?> _pickFile({bool deferAccess = false}) async {
     final PickFile? injected = widget.pickFile;
     if (injected != null) return injected();
+    if (Platform.isAndroid) {
+      final files = await AndroidMediaDocuments.pick(
+        kSupportedAudioExtensions,
+        deferAccess: deferAccess,
+      );
+      return files.firstOrNull;
+    }
     final PlatformFile? picked = await FilePicker.pickFile(
       dialogTitle: '选择音频或视频',
       type: FileType.custom,
@@ -2459,6 +2509,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final String? path = await single();
       return path == null ? const <String>[] : <String>[path];
     }
+    if (Platform.isAndroid) {
+      return AndroidMediaDocuments.pick(
+        kSupportedAudioExtensions,
+        multiple: true,
+        deferAccess: !forPlaylist,
+      );
+    }
     final List<PlatformFile> picked = await FilePicker.pickFiles(
       dialogTitle: forPlaylist ? '追加到播放列表（可多选）' : '选择要导入的音频或视频（可多选）',
       type: FileType.custom,
@@ -2482,13 +2539,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       // 文件菜单、首页及播放器多选时与 Finder 使用同一条临时队列路径。
       if (source == null && widget.pickFile == null) {
+        final extensions = [
+          ...kSupportedAudioExtensions,
+          TimelineEditorController.fileExtension,
+        ];
+        if (Platform.isAndroid) {
+          final files = await AndroidMediaDocuments.pick(
+            extensions,
+            multiple: true,
+          );
+          if (mounted && files.isNotEmpty) await _dropOnPlayer(files);
+          return;
+        }
         final picked = await FilePicker.pickFiles(
           dialogTitle: '打开音视频（可多选）或单个剪辑工程',
           type: FileType.custom,
-          allowedExtensions: [
-            ...kSupportedAudioExtensions,
-            TimelineEditorController.fileExtension,
-          ],
+          allowedExtensions: extensions,
         );
         if (!mounted || picked.isEmpty) return;
         final files = picked
@@ -2565,7 +2631,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       final resumeEntry = _history[path];
       _recordingKey = null;
-      await _video.open(path);
+      await _openWatchedFile(
+        path,
+        resumeEntry,
+        restart: restart,
+        restoreSubtitles: restoreSubtitles,
+      );
       if (!mounted) return;
       if (_video.errorText != null) {
         _showWorkflowError(_video.errorText!);
@@ -2636,7 +2707,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (paths.isEmpty || !mounted) return;
-    await _importPaths(paths);
+    try {
+      await _importPaths(paths);
+    } finally {
+      if (Platform.isAndroid) await AndroidMediaDocuments.discard();
+    }
   }
 
   bool _openingTimeline = false;
@@ -2868,6 +2943,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 选好或拖入的路径统一从这里入库：先问导入方式，再逐个登记。
   Future<void> _importPaths(List<String> paths) async {
+    if (Platform.isAndroid) {
+      await _initialLibrary;
+      if (!mounted) return;
+    }
     if (_requiresExistingLibrary(_currentLibraryPath) &&
         !await Directory(_currentLibraryPath).exists()) {
       if (!mounted) return;
@@ -2966,7 +3045,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final String shortId = LibraryItem.shortId(id).toUpperCase();
     final String folderName = '$title [$shortId]';
     if (_currentLibraryPath.trim().isEmpty) {
-      _currentLibraryPath = AppSettingsRepository.defaultLibraryPath();
+      _defaultLibraryPath = Platform.isAndroid
+          ? await _settingsRepository.resolveDefaultLibraryPath()
+          : AppSettingsRepository.defaultLibraryPath();
+      _currentLibraryPath = _defaultLibraryPath;
     }
     final Directory? itemDir = _currentLibraryPath.isEmpty
         ? null
@@ -2974,14 +3056,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     String targetVideoPath = path;
     if (strategy == MediaImportStrategy.copy && itemDir != null) {
-      final String ext = p.extension(path).isEmpty ? '.mp4' : p.extension(path);
-      final String destPath = p.join(itemDir.path, '$title$ext');
+      final String fileName = p.extension(title).isEmpty ? '$title.mp4' : title;
+      final String destPath = p.join(itemDir.path, fileName);
       try {
-        await itemDir.create(recursive: true);
+        await _ensureLibraryRoot(itemDir.parent);
         // 异步拷贝：大视频用 copySync 会把 UI isolate 卡死到拷完为止。
-        await File(path).copy(destPath);
+        if (!AndroidMediaDocuments.manages(path) ||
+            !await AndroidMediaDocuments.accept(path, copyTo: destPath)) {
+          await itemDir.create(recursive: true);
+          await File(path).copy(destPath);
+        }
         targetVideoPath = destPath;
       } catch (error) {
+        // 系统选择器的“拷贝”没有授权我们长期访问原文件。
+        if (AndroidMediaDocuments.manages(path)) rethrow;
         // 复制失败不阻断导入：回退成引用原文件，但要让用户知道，
         // 否则用户按「已复制」的预期删掉源文件后条目会失效。
         targetVideoPath = path;
@@ -2994,6 +3082,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (!mounted) return false;
 
+    if (targetVideoPath == path && AndroidMediaDocuments.manages(path)) {
+      await AndroidMediaDocuments.accept(path);
+    }
     await _historyLoaded;
     if (!mounted) return false;
     final needsMatch =
@@ -3001,7 +3092,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _scannedLibraryItems.any(
           (row) => p.equals(row.mediaPath, targetVideoPath),
         );
-    final signature = needsMatch
+    final signature = needsMatch || Platform.isAndroid
         ? await LibraryItem.sampleMedia(targetVideoPath)
         : null;
     if (!mounted) return false;
@@ -3036,10 +3127,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           );
 
-    if (inherit) {
-      // 必须先建立可读的条目再迁移。落盘失败仍保留原有直开记录。
+    if (Platform.isAndroid || inherit) {
+      // 直开记录只在落盘后迁移。Android 转入后台后进程可能被回收，
+      // 普通导入也要等条目保存后再提示成功。
       await itemWrite;
       if (!mounted) return false;
+    }
+    if (inherit) {
       final linked = _linkedItem(path, signature);
       if (linked == null || linked.id != id) return false;
       await _linkHistory(linked, path);
@@ -3059,7 +3153,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _trackPlayback(flush: true);
       _recordingKey = null;
       final resume = _history[itemDir?.path ?? targetVideoPath];
-      final opening = _video.open(targetVideoPath);
+      final opening = _openWatchedFile(targetVideoPath, resume);
       if (!autoTranscribe && widget.controller.filePath != targetVideoPath) {
         widget.controller.clearResult();
       }
@@ -3131,7 +3225,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _recognizeLibraryItem(MediaItemRecord item) async {
     final directory = item.itemDirectory;
     if (directory == null || item.subtitleState != SubtitleState.none) return;
-    if (!await _mediaFileExists(item.mediaPath)) {
+    if (!await _mediaFileExists(item.mediaPath) ||
+        (AndroidMediaDocuments.manages(item.mediaPath) &&
+            !await AndroidMediaDocuments.available(item.mediaPath, restore: true))) {
       if (mounted) {
         _refreshFileStatus();
         await _recoverMedia(item);
@@ -3557,6 +3653,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .toList(growable: false);
   }
 
+  // 拷贝到库时，必须在创建首个条目目录之前落盘 library.json。
+  Future<void> _ensureLibraryRoot(Directory root) async {
+    if (!await root.exists() ||
+        (Platform.isAndroid && await root.list().isEmpty)) {
+      await const MediaLibraryStore().create(
+        root.path,
+        title: p.basenameWithoutExtension(root.path),
+      );
+    }
+  }
+
   /// 把导入的条目写进资料库：缺 library.json 时先建库；探一次时长后 item.json 走
   /// [MediaLibraryStore.saveItemAt] 原子写入，结构与 [LibraryItem.toJson] 一致，
   /// 不再手写一份字段不全的 JSON；最后抽封面、刷新影视墙。
@@ -3565,13 +3672,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required LibraryItem item,
   }) async {
     try {
-      final Directory libDir = Directory(_currentLibraryPath);
-      if (!await libDir.exists()) {
-        await const MediaLibraryStore().create(
-          _currentLibraryPath,
-          title: p.basenameWithoutExtension(_currentLibraryPath),
-        );
-      }
+      await _ensureLibraryRoot(itemDir.parent);
       // 时长写进 item.json 影视墙卡片才有得显示；探测不到（没有 ffmpeg）保持 0。
       final String videoPath = item.linkedVideo!;
       final Duration? duration = await _durationProbe.probe(videoPath);
@@ -3594,6 +3695,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await _scanLibrary();
     } on Object catch (error) {
+      if (Platform.isAndroid) rethrow;
       if (mounted) {
         _showWorkflowError('写入影视库失败：$error');
       }
@@ -3601,11 +3703,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _handleCreateLibrary() async {
+    if (Platform.isAndroid) {
+      await _initialLibrary;
+      if (!mounted) return;
+      if (_defaultLibraryPath.isEmpty) {
+        _showWorkflowError('无法打开应用存储，请稍后再试');
+        return;
+      }
+    }
     final result =
         await showDialog<({String name, String location, String targetPath})>(
           context: context,
           builder: (BuildContext ctx) => CreateLibraryDialog(
-            initialLocation: Directory(_currentLibraryPath).existsSync()
+            initialLocation: Platform.isAndroid
+                ? p.dirname(_defaultLibraryPath)
+                : Directory(_currentLibraryPath).existsSync()
                 ? Directory(_currentLibraryPath).parent.path
                 : null,
           ),
@@ -3635,11 +3747,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _handleSwitchLibrary() async {
-    final String? pickedDir = await FilePicker.getDirectoryPath(
-      dialogTitle: '选择影视库文件夹 (.vimpo / .vlib)',
+  // 影视库需要目录内的原子写入。Android 的系统选择器返回文档授权，
+  // 不能把它当作可自由写入的文件系统目录。
+  Future<String?> _pickAndroidLibrary() async {
+    await _initialLibrary;
+    if (!mounted) return null;
+    if (_defaultLibraryPath.isEmpty) {
+      _showWorkflowError('无法打开应用存储，请稍后再试');
+      return null;
+    }
+    final libraries = <String>{_defaultLibraryPath};
+    final root = Directory(p.dirname(_defaultLibraryPath));
+    try {
+      await for (final dir in root.list(followLinks: false)) {
+        if (dir is Directory &&
+            kLibraryExtensions.contains(p.extension(dir.path).toLowerCase()) &&
+            await File(p.join(dir.path, 'library.json')).exists()) {
+          libraries.add(dir.path);
+        }
+      }
+    } on FileSystemException {
+      if (mounted) _showWorkflowError('无法读取应用内影视库');
+      return null;
+    }
+    if (!mounted) return null;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('切换影视库'),
+        children: [
+          for (final path in libraries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, path),
+              child: Row(
+                children: [
+                  Expanded(child: Text(p.basenameWithoutExtension(path))),
+                  if (path == _currentLibraryPath) const Icon(Icons.check),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
+  }
+
+  Future<void> _handleSwitchLibrary() async {
+    final String? pickedDir = Platform.isAndroid
+        ? await _pickAndroidLibrary()
+        : await FilePicker.getDirectoryPath(
+            dialogTitle: '选择影视库文件夹 (.vimpo / .vlib)',
+          );
     if (pickedDir == null || !mounted) return;
+    if (Platform.isAndroid && pickedDir == _currentLibraryPath) return;
 
     final File manifest = File(p.join(pickedDir, 'library.json'));
     if (!await manifest.exists()) {
@@ -4101,6 +4260,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _handleOpenMediaRecord(
     MediaItemRecord item, {
     List<MediaItemRecord> queue = const [],
+    bool restart = true,
     bool restoreSubtitles = true,
   }) async {
     // 1. 资料库条目：目录里有 item.json（字幕、片段都在里面）。
@@ -4122,7 +4282,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             result: project.result,
           ),
         );
-        await _video.open(videoPath);
+        await _openWatchedFile(
+          videoPath,
+          _history[item.watchKey],
+          restart: restart,
+          restoreSubtitles: restoreSubtitles,
+        );
         if (!mounted) return;
         if (_video.errorText != null) {
           _showWorkflowError('打开影片失败：${_video.errorText}');
@@ -4169,7 +4334,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final File mediaFile = File(item.mediaPath);
     if (await mediaFile.exists()) {
       try {
-        await _video.open(item.mediaPath);
+        await _openWatchedFile(
+          item.mediaPath,
+          _history[item.watchKey],
+          restart: restart,
+          restoreSubtitles: restoreSubtitles,
+        );
         if (!mounted) return;
         setState(() {
           _independentProject = null;
@@ -4335,7 +4505,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final String? normalized = _workflow.normalizeRecentProjectPath(path);
     if (normalized == null) return false;
     return widget.mediaFileExists?.call(normalized) ??
-        File(normalized).exists();
+        AndroidMediaDocuments.available(normalized);
   }
 
   Future<void> _checkProjectMedia() async {
@@ -6813,7 +6983,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               );
 
-        return Scaffold(
+        final hideNavigation =
+            Platform.isAndroid && MediaQuery.viewInsetsOf(context).bottom > 0;
+        final page = Scaffold(
           backgroundColor: StudioColors.background,
           body: ColoredBox(
             color: StudioColors.background,
@@ -6828,40 +7000,57 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     : _navSection != VimpoNavSection.nowPlaying;
 
                 if (showSidebar) {
-                  return Row(
+                  final mobile = Platform.isAndroid && !isTestingLegacyTabs;
+                  final window = MediaQuery.sizeOf(context);
+                  final rail =
+                      !mobile ||
+                      window.width >= 600 ||
+                      window.width > window.height;
+                  // 旋转只更新 Flex 方向，保留搜索焦点、滚动位置和设置页签。
+                  return Flex(
+                    direction: rail ? Axis.horizontal : Axis.vertical,
+                    verticalDirection: rail
+                        ? VerticalDirection.down
+                        : VerticalDirection.up,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      VimpoSidebar(
-                        libraryName: _currentLibraryPath.isEmpty
-                            ? '影视库'
-                            : p.basenameWithoutExtension(_currentLibraryPath),
-                        currentSection: _navSection,
-                        onSectionChanged: _selectSection,
-                        videoCount:
-                            _libraryOffline || _scannedLibraryItems.isNotEmpty
-                            ? _scannedLibraryItems.length
-                            : _workflow.recentProjects.length,
-                        hasActiveMedia: hasActiveMedia,
-                        activeMediaTitle: _resolveActiveMovieTitle(c),
-                        isPlaying: _video.playing,
-                        isTranscribing: c.busy,
-                        onSwitchLibrary: _handleSwitchLibrary,
-                        onModels: isTestingLegacyTabs
-                            ? null
-                            : _openModelSettings,
-                        onFeedback: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('感谢支持 VoiceSmallASR！'),
-                            ),
-                          );
-                        },
-                        collapsed: !isTestingLegacyTabs && !_showSidebar,
-                        onToggleCollapsed: _toggleSidebar,
-                        messageCenterAction: MessageCenterButton(
-                          center: _messageCenter,
+                      if (!mobile || !hideNavigation)
+                        VimpoSidebar(
+                          mobileAxis: !mobile
+                              ? null
+                              : rail
+                              ? Axis.vertical
+                              : Axis.horizontal,
+                          libraryName: _currentLibraryPath.isEmpty
+                              ? '影视库'
+                              : p.basenameWithoutExtension(_currentLibraryPath),
+                          currentSection: _navSection,
+                          onSectionChanged: _selectSection,
+                          videoCount:
+                              _libraryOffline || _scannedLibraryItems.isNotEmpty
+                              ? _scannedLibraryItems.length
+                              : _workflow.recentProjects.length,
+                          hasActiveMedia: hasActiveMedia,
+                          activeMediaTitle: _resolveActiveMovieTitle(c),
+                          isPlaying: _video.playing,
+                          isTranscribing: c.busy,
+                          onSwitchLibrary: _handleSwitchLibrary,
+                          onModels: isTestingLegacyTabs
+                              ? null
+                              : _openModelSettings,
+                          onFeedback: () {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('感谢支持 VoiceSmallASR！'),
+                              ),
+                            );
+                          },
+                          collapsed: !isTestingLegacyTabs && !_showSidebar,
+                          onToggleCollapsed: _toggleSidebar,
+                          messageCenterAction: MessageCenterButton(
+                            center: _messageCenter,
+                          ),
                         ),
-                      ),
                       Expanded(child: mainArea),
                     ],
                   );
@@ -6869,6 +7058,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   return mainArea;
                 }
               },
+            ),
+          ),
+        );
+        if (!Platform.isAndroid) return page;
+        final playingPage = _navSection == VimpoNavSection.nowPlaying;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: playingPage || Theme.of(context).brightness == Brightness.dark
+              ? SystemUiOverlayStyle.light
+              : SystemUiOverlayStyle.dark,
+          child: ColoredBox(
+            color: playingPage ? Colors.black : StudioColors.background,
+            child: SafeArea(
+              child: PopScope(
+                canPop:
+                    isTestingLegacyTabs ||
+                    playingPage ||
+                    _navSection == VimpoNavSection.allVideos,
+                onPopInvokedWithResult: (popped, _) {
+                  if (popped || !mounted || playingPage || isTestingLegacyTabs) {
+                    return;
+                  }
+                  _selectSection(
+                    _navSection == VimpoNavSection.settings ||
+                            _navSection == VimpoNavSection.downloads
+                        ? _returnSection
+                        : VimpoNavSection.allVideos,
+                  );
+                },
+                child: page,
+              ),
             ),
           ),
         );

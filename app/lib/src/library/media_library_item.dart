@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
 
 const String kLibraryManifestSchema = 'voicesmallasr.library';
@@ -235,6 +236,10 @@ class LibraryItem {
   /// 入库、直接打开和找回文件时抽样，普通浏览无需逐个读取媒体。
   static Future<String?> sampleMedia(String path) async {
     try {
+      if (AndroidMediaDocuments.manages(path) &&
+          !await AndroidMediaDocuments.available(path, restore: true)) {
+        return null;
+      }
       final file = await File(path).open();
       try {
         final size = await file.length();

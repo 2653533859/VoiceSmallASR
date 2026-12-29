@@ -1,6 +1,8 @@
 /// 媒体资料库网格主视图（对齐 Vimpo WallView 规范）。
 library;
 
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -209,6 +211,8 @@ class _WallViewState extends State<WallView> {
 
   /// 是否有文件正拖在影视墙上方：为真时铺一层「松开导入」的提示。
   final _scroll = ScrollController();
+  // 横屏搜索栏会在标题行和独立行之间移动，保留输入连接和光标。
+  final _mobileFilters = GlobalKey();
   bool _dragging = false;
 
   /// 粘贴快捷键的平台写法：macOS 是 ⌘V，Windows/Linux 是 Ctrl+V，手机没有快捷键。
@@ -417,6 +421,93 @@ class _WallViewState extends State<WallView> {
     ),
   );
 
+  Widget _mobileToolbar({
+    required bool welcome,
+    required bool showTitle,
+    required bool showImport,
+    Widget? filters,
+  }) {
+    final title = widget.section == WallSection.library
+        ? widget.showStart
+              ? '影视库'
+              : widget.libraryTitle
+        : widget.section.label;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
+      child: Row(
+        children: [
+          if (showTitle)
+            Expanded(
+              flex: filters == null ? 1 : 2,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    context.ui(title),
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: StudioColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (filters != null) ...[
+            Expanded(flex: 6, child: filters),
+            const SizedBox(width: 6),
+          ],
+          if (!welcome && widget.onPlayLocal != null)
+            TextButton.icon(
+              key: const Key('libraryPlayLocal'),
+              onPressed: widget.onPlayLocal,
+              focusNode: widget.openFileFocus,
+              style: TextButton.styleFrom(
+                foregroundColor: StudioColors.primaryBright,
+                minimumSize: const Size(48, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              icon: const Icon(CupertinoIcons.folder_open, size: 19),
+              label: Text(context.ui('打开')),
+            ),
+          if (showImport)
+            IconButton.filledTonal(
+              key: const Key('pickAudioFile'),
+              tooltip: context.ui('加入影视库'),
+              onPressed: widget.onImportMedia,
+              icon: const Icon(CupertinoIcons.plus, size: 22),
+            ),
+          PopupMenuButton<VoidCallback>(
+            key: const Key('wallMobileMenu'),
+            tooltip: context.ui('更多'),
+            onSelected: (action) => action(),
+            icon: const Icon(CupertinoIcons.ellipsis_circle, size: 22),
+            itemBuilder: (context) => [
+              if (!welcome && widget.onPlayStream != null)
+                PopupMenuItem(
+                  key: const Key('libraryPlayStream'),
+                  value: widget.onPlayStream,
+                  child: Text(context.ui('打开网址')),
+                ),
+              if (widget.onOpenDrafts != null)
+                PopupMenuItem(
+                  key: const Key('wallOpenDrafts'),
+                  value: widget.onOpenDrafts,
+                  child: const Text('字幕草稿'),
+                ),
+              CheckedPopupMenuItem(
+                checked: _showTools,
+                value: () => setState(() => _showTools = !_showTools),
+                child: const Text('链接与工具'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _toolbar({
     required bool welcome,
     required bool showImport,
@@ -616,7 +707,9 @@ class _WallViewState extends State<WallView> {
         home &&
         widget.onPlayLocal != null &&
         !filtering;
-    final tools = _showTools || widget.items.isEmpty && library && !welcome;
+    final tools =
+        _showTools ||
+        !Platform.isAndroid && widget.items.isEmpty && library && !welcome;
     // 用户主动排序、搜索或切到列表后，严格按筛选结果排列。
     final browsing =
         home &&
@@ -644,24 +737,39 @@ class _WallViewState extends State<WallView> {
         : visible;
     return LayoutBuilder(
       builder: (context, box) {
-        final compact = box.maxWidth < 640;
+        final mobile = Platform.isAndroid;
+        final compact = mobile || box.maxWidth < 640;
+        final compactHeight = mobile && box.maxHeight < 182;
         final margin = box.maxWidth < 515 ? 12.0 : kWallGridPadding;
         // 三张封面能排成完整一行时，不把最后一项单独挤到屏幕下方。
-        final columns = wallColumnCount(box.maxWidth);
+        final columns = mobile
+            ? ((box.maxWidth - margin * 2 + 12) / 150).floor().clamp(1, 6)
+            : wallColumnCount(box.maxWidth);
+        final spacing = mobile ? 12.0 : kWallGridSpacing;
         final count = rest.length == 3 && columns == 2 && box.maxWidth >= 600
             ? 3
             : columns;
         final width =
-            (box.maxWidth - 2 * margin - (count - 1) * kWallGridSpacing) /
-            count;
+            (box.maxWidth - 2 * margin - (count - 1) * spacing) / count;
         final history = widget.section != WallSection.library;
         final rows = widget.listView;
+        // 手机卡片需容纳一行片名和两行观看记录。系统大字可能非线性缩放。
+        final scaler = MediaQuery.textScalerOf(context);
+        final extraHeight = mobile
+            ? (scaler.scale(14) - 14).clamp(0.0, 30.0) * 1.6 +
+                  (scaler.scale(11.5) - 11.5).clamp(0.0, 30.0) * 2.5 +
+                  4
+            : 0.0;
         final empty = visible.isEmpty && featured == null;
         final inline =
             !welcome &&
             widget.onPlayLocal != null &&
-            collection.length <= 6 &&
-            box.maxWidth >= (widget.onOpenDrafts == null ? 590 : 660);
+            !compactHeight &&
+            (mobile
+                ? box.maxWidth >= 448
+                : collection.length <= 6 &&
+                      box.maxWidth >=
+                          (widget.onOpenDrafts == null ? 590 : 660));
         final filters = collection.isNotEmpty || !library || filtering
             ? _filters(
                 compact || inline && box.maxWidth < 960,
@@ -731,16 +839,24 @@ class _WallViewState extends State<WallView> {
           );
         }
 
+        final showImport =
+            !welcome && !(empty && library && !filtering && widget.showActions);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _toolbar(
-              welcome: welcome,
-              showImport:
-                  !welcome &&
-                  !(empty && library && !filtering && widget.showActions),
-              filters: inline ? filters : null,
-            ),
+            if (mobile && !compactHeight)
+              _mobileToolbar(
+                welcome: welcome,
+                showTitle: !inline || filters == null || box.maxWidth >= 552,
+                showImport: showImport,
+                filters: inline ? filters : null,
+              )
+            else if (!mobile)
+              _toolbar(
+                welcome: welcome,
+                showImport: showImport,
+                filters: inline ? filters : null,
+              ),
             ?widget.recoveryNotice,
             if (!inline && filters != null) filters,
             if (tools) _importTools(),
@@ -800,10 +916,10 @@ class _WallViewState extends State<WallView> {
                               gridDelegate:
                                   SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: rows ? 1 : count,
-                                    mainAxisExtent: rows
-                                        ? 76
-                                        : width * 9 / 16 + 64,
-                                    crossAxisSpacing: kWallGridSpacing,
+                                    mainAxisExtent:
+                                        (rows ? 76 : width * 9 / 16 + 64) +
+                                        extraHeight,
+                                    crossAxisSpacing: spacing,
                                     mainAxisSpacing: rows ? 0 : 12,
                                   ),
                               itemCount: rest.length,
@@ -814,7 +930,7 @@ class _WallViewState extends State<WallView> {
                       ],
                     ),
             ),
-            if (!welcome && box.maxHeight >= 340)
+            if (!welcome && !mobile && box.maxHeight >= 340)
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: margin, vertical: 8),
                 child: Text(
@@ -1025,6 +1141,7 @@ class _WallViewState extends State<WallView> {
   }
 
   String get _layoutLabel {
+    if (Platform.isAndroid) return widget.listView ? '封面视图' : '列表视图';
     final modifier = defaultTargetPlatform == TargetPlatform.macOS
         ? '⌘'
         : 'Ctrl+';
@@ -1033,6 +1150,7 @@ class _WallViewState extends State<WallView> {
 
   Widget _filters(bool compact, double margin, double width, int missing) =>
       Padding(
+        key: Platform.isAndroid ? _mobileFilters : null,
         padding: margin == 0
             ? EdgeInsets.zero
             : EdgeInsets.fromLTRB(margin, 0, margin - 4, 10),
@@ -1062,7 +1180,7 @@ class _WallViewState extends State<WallView> {
                       size: 16,
                     ),
                     suffixIcon: _searchController.text.isEmpty
-                        ? width > 490 && (margin > 0 || width >= 780)
+                        ? !Platform.isAndroid && width > 490 && (margin > 0 || width >= 780)
                               ? Center(
                                   widthFactor: 1,
                                   child: Text(
@@ -1089,7 +1207,7 @@ class _WallViewState extends State<WallView> {
                     filled: true,
                     fillColor: StudioColors.surfaceSubtle,
                     isDense: true,
-                    constraints: const BoxConstraints(maxHeight: 36),
+                    constraints: BoxConstraints(maxHeight: Platform.isAndroid ? 44 : 36),
                     contentPadding: const EdgeInsets.symmetric(vertical: 9),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(8),
@@ -1100,7 +1218,7 @@ class _WallViewState extends State<WallView> {
               ),
             ),
             const SizedBox(width: 8),
-            if (width >= 475 &&
+            if (width >= (Platform.isAndroid ? 900 : 475) &&
                 (missing > 0 || _filter == _WallSubtitleFilter.missing))
               Tooltip(
                 message: _filter == _WallSubtitleFilter.missing
@@ -1188,12 +1306,13 @@ class _WallViewState extends State<WallView> {
                   size: 19,
                 ),
               ),
-            if (width <= 310) _toolsButton(_showTools),
+            if (!Platform.isAndroid && width <= 310) _toolsButton(_showTools),
           ],
         ),
       );
 
   Widget _importTools() => Padding(
+    key: const Key('wallImportTools'),
     padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
     child: Row(
       children: [
@@ -1205,7 +1324,9 @@ class _WallViewState extends State<WallView> {
             onSubmitted: _handleLinkSubmit,
             style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
             decoration: InputDecoration(
-              hintText: '$_pasteShortcut粘贴视频链接下载，或把本地视频拖进来',
+              hintText: Platform.isAndroid
+                  ? '粘贴视频链接'
+                  : '$_pasteShortcut粘贴视频链接下载，或把本地视频拖进来',
               hintStyle: TextStyle(
                 fontSize: 12,
                 color: StudioColors.warmTextPlaceholder,
@@ -1238,11 +1359,17 @@ class _WallViewState extends State<WallView> {
         label: '$action，$label',
         excludeSemantics: true,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+          padding: Platform.isAndroid
+              ? const EdgeInsets.all(12)
+              : const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 16, color: StudioColors.textSecondary),
+              Icon(
+                icon,
+                size: Platform.isAndroid ? 19 : 16,
+                color: StudioColors.textSecondary,
+              ),
               if (!compact) ...[
                 const SizedBox(width: 5),
                 Text(
@@ -1313,7 +1440,7 @@ class _WallViewState extends State<WallView> {
           ),
           const SizedBox(height: 16),
           Text(
-            '把本地视频拖到这里导入，或在上方输入框粘贴链接下载',
+            Platform.isAndroid ? '从设备中选择影片' : '把本地视频拖到这里导入，或在上方输入框粘贴链接下载',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,

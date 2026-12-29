@@ -1,10 +1,49 @@
 /// 播放器弹窗：来源网页补录与网络流地址输入。
 library;
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/video/media_source.dart';
+
+bool _useInlineInput(BuildContext context) =>
+    Platform.isAndroid &&
+    MediaQuery.orientationOf(context) == Orientation.landscape;
+
+/// 横屏软键盘可能只留一行高度。让输入、取消和确认同排，错误提示可滚动。
+Widget _playerInputDialog(
+  BuildContext context, {
+  required Widget title,
+  required Widget content,
+  required List<Widget> actions,
+}) {
+  if (_useInlineInput(context)) {
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: SizedBox(
+        width: 580,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Row(
+            children: [
+              Expanded(child: content),
+              const SizedBox(width: 8),
+              ...actions,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+  return AlertDialog(
+    title: title,
+    content: content,
+    actions: actions,
+    scrollable: Platform.isAndroid,
+  );
+}
 
 /// 填「来源网页」的对话框：早年入库的条目没有记录来源，补上才能联网补画面。
 class RemoteSourceDialog extends StatefulWidget {
@@ -41,7 +80,8 @@ class _RemoteSourceDialogState extends State<RemoteSourceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return _playerInputDialog(
+      context,
       title: Text(context.ui('来源网页')),
       content: TextField(
         key: const Key('videoRemoteSourceUrl'),
@@ -52,7 +92,10 @@ class _RemoteSourceDialogState extends State<RemoteSourceDialog> {
         keyboardType: TextInputType.url,
         decoration: InputDecoration(
           labelText: context.ui('原始视频页面'),
-          helperText: context.ui('联网补画面时用它重新解析直链，直链本身会过期'),
+          isDense: _useInlineInput(context),
+          helperText: _useInlineInput(context)
+              ? null
+              : context.ui('联网补画面时用它重新解析直链，直链本身会过期'),
           helperMaxLines: 2,
           errorText: _errorText,
           border: const OutlineInputBorder(),
@@ -154,7 +197,8 @@ class _NetworkStreamDialogState extends State<NetworkStreamDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
+    return _playerInputDialog(
+      context,
       title: Text(context.ui('打开网址')),
       content: SizedBox(
         width: 404,
@@ -173,7 +217,10 @@ class _NetworkStreamDialogState extends State<NetworkStreamDialog> {
           decoration: InputDecoration(
             labelText: context.ui('视频地址'),
             hintText: 'https://example.com/video.mp4',
-            helperText: context.ui('支持 MP4、HLS 等直链。在线播放，不加入影视库。'),
+            isDense: _useInlineInput(context),
+            helperText: _useInlineInput(context)
+                ? null
+                : context.ui('支持 MP4、HLS 等直链。在线播放，不加入影视库。'),
             helperMaxLines: 3,
             errorText: _errorText,
             errorMaxLines: 3,
@@ -266,7 +313,8 @@ class _JumpToTimeDialogState extends State<JumpToTimeDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => _playerInputDialog(
+    context,
     title: const Text(
       '跳转至',
       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
@@ -282,9 +330,15 @@ class _JumpToTimeDialogState extends State<JumpToTimeDialog> {
           if (error != null) setState(() => error = null);
         },
         decoration: InputDecoration(
+          isDense: _useInlineInput(context),
+          labelText: _useInlineInput(context)
+              ? '跳转至 · 时长 ${widget.duration.toString().split('.').first}'
+              : null,
           hintText: widget.position.toString().split('.').first,
-          helperText:
-              '时长 ${widget.duration.toString().split('.').first}，也可直接输入秒数',
+          helperMaxLines: Platform.isAndroid ? 2 : null,
+          helperText: _useInlineInput(context)
+              ? null
+              : '时长 ${widget.duration.toString().split('.').first}，也可直接输入秒数',
           errorText: error,
         ),
       ),

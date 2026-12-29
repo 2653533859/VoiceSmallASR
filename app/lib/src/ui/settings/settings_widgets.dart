@@ -1,6 +1,8 @@
 /// 设置中心共享的基础视觉组件与居中限宽容器。
 library;
 
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -25,7 +27,9 @@ class SettingsCenteredBody extends StatelessWidget {
     return Align(
       alignment: Alignment.topCenter,
       child: SingleChildScrollView(
-        padding: padding,
+        padding: Platform.isAndroid && MediaQuery.sizeOf(context).width < 600
+            ? const EdgeInsets.fromLTRB(12, 14, 12, 28)
+            : padding,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: kSettingsMaxWidth),
           child: Column(

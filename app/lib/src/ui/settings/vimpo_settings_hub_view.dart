@@ -103,9 +103,11 @@ class VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                       selectedColor: StudioColors.textPrimary.withValues(
                         alpha: .10,
                       ),
-                      padding: const EdgeInsets.symmetric(
+                      padding: EdgeInsets.symmetric(
                         vertical: 6,
-                        horizontal: 14,
+                        horizontal: MediaQuery.sizeOf(context).width < 360
+                            ? 9
+                            : 14,
                       ),
                       onTap: () => setState(() => _tab = tab),
                       child: Column(

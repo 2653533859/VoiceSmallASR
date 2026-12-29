@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -53,7 +55,7 @@ class PlayerOpenView extends StatelessWidget {
       bool autofocus = false,
     }) => Semantics(
       button: true,
-      hint: detail.isEmpty ? null : detail,
+      hint: Platform.isAndroid || detail.isEmpty ? null : detail,
       child: InkWell(
         key: Key(id),
         focusNode: focus,
@@ -62,7 +64,10 @@ class PlayerOpenView extends StatelessWidget {
         onTap: tap,
         hoverColor: accent.withValues(alpha: .09),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+          padding: EdgeInsets.symmetric(
+            horizontal: 15,
+            vertical: Platform.isAndroid ? 17 : 13,
+          ),
           child: Row(
             children: [
               Icon(icon, color: accent, size: 19),
@@ -80,12 +85,15 @@ class PlayerOpenView extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              ExcludeSemantics(
-                child: Text(
-                  detail,
-                  style: TextStyle(fontSize: 12, color: muted),
+              if (Platform.isAndroid)
+                Icon(CupertinoIcons.chevron_right, color: muted, size: 15)
+              else
+                ExcludeSemantics(
+                  child: Text(
+                    detail,
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

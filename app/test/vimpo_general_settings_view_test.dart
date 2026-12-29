@@ -114,8 +114,40 @@ void main() {
     expect(redetectClicked, isTrue);
   });
 
-  testWidgets('点击外观模式卡片与强调色圆点回调 AppThemeScope.setTheme',
-      (WidgetTester tester) async {
+  testWidgets('窄屏所有强调色完整可点，末项不会挤出卡片', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    // 桌面测试宿主左右各留 28，卡片内可用宽度小于七个色块的总宽。
+    tester.view.physicalSize = const Size(380, 800);
+    addTearDown(tester.view.reset);
+    final picked = <AppThemeAccent>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppThemeScope(
+            themeMode: ThemeMode.dark,
+            themeAccent: AppThemeAccent.graphite,
+            setTheme: (_, accent) => picked.add(accent),
+            child: const VimpoGeneralSettingsView(currentLibraryPath: ''),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final left = tester.getTopLeft(find.text('主题强调色')).dx;
+    for (final accent in AppThemeAccent.values) {
+      final swatch = find.byKey(Key('themeAccent_${accent.name}'));
+      final target = tester.getRect(swatch);
+      expect(target.left, greaterThanOrEqualTo(left - 0.1));
+      expect(target.right, lessThanOrEqualTo(380 - left + 0.1));
+      expect(target.height, greaterThanOrEqualTo(44));
+      await tester.tap(swatch);
+    }
+    expect(picked, AppThemeAccent.values);
+  });
+
+  testWidgets('点击外观模式卡片与强调色圆点回调 AppThemeScope.setTheme', (
+    WidgetTester tester,
+  ) async {
     ThemeMode mode = ThemeMode.dark;
     AppThemeAccent accent = AppThemeAccent.amber;
 

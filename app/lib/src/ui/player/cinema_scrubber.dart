@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/player/frame_extractor.dart';
 import 'package:vsasr_app/src/ui/player/highlight_scrubber.dart';
@@ -48,6 +49,7 @@ class _CinemaScrubberState extends State<CinemaScrubber> {
   Process? process;
   int? second;
   Uint8List? thumbnail;
+  bool _loadingPreview = false;
 
   @override
   void dispose() {
@@ -106,6 +108,29 @@ class _CinemaScrubberState extends State<CinemaScrubber> {
         }
       }
       if (!mounted || second != target) return;
+      if (Platform.isAndroid) {
+        // 高码率视频取帧可能慢于拖动速度，只追赶最近一个目标。
+        if (_loadingPreview) return;
+        _loadingPreview = true;
+        try {
+          final data = await const AndroidMediaMetadata().thumbnail(
+            widget.localVideo!,
+            Duration(seconds: target),
+            preview: true,
+          );
+          if (mounted && second == target) setState(() => thumbnail = data);
+        } finally {
+          _loadingPreview = false;
+          final latest = second;
+          if (mounted &&
+              latest != null &&
+              latest != target &&
+              debounce?.isActive != true) {
+            unawaited(load(latest));
+          }
+        }
+        return;
+      }
       // 直接播放不建库、不写临时图片。只保留最近一个抽帧任务。
       process?.kill();
       final executable = resolveFfmpegExecutable(
@@ -266,7 +291,11 @@ class _CinemaScrubberState extends State<CinemaScrubber> {
                 )
               else if (fraction != null)
                 Positioned(
-                  bottom: widget.previewBelow ? null : 87,
+                  bottom: widget.previewBelow
+                      ? null
+                      : Platform.isAndroid
+                      ? 102
+                      : 87,
                   top: widget.previewBelow ? 42 : null,
                   left: width < 144
                       ? (width - 144) / 2

@@ -305,6 +305,9 @@ class VideoSurface extends StatelessWidget {
             ),
           );
 
+    final embedded = Platform.isAndroid && showEmbeddedSubtitles
+        ? controller.embeddedSubtitleView(MediaQuery.textScalerOf(context))
+        : null;
     final Widget stage = controller.filePath == null
         ? Center(
             child: Text(
@@ -316,7 +319,7 @@ class VideoSurface extends StatelessWidget {
             key: const Key('videoRotation'),
             quarterTurns: quarterTurns,
             child: controller.buildVideo(
-              showEmbeddedSubtitles: showEmbeddedSubtitles,
+              showEmbeddedSubtitles: showEmbeddedSubtitles && embedded == null,
               fit: fit,
               alignment: videoAlignment,
               aspectRatio: aspectRatio,
@@ -330,7 +333,26 @@ class VideoSurface extends StatelessWidget {
                     children: <Widget>[
                       // 波形先铺，字幕与控制条压在上面。
                       if (backdrop != null) Positioned.fill(child: backdrop!),
-                      ?subtitle,
+                      if (embedded != null)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: Padding(
+                              padding: subtitleInsets,
+                              child: LayoutBuilder(
+                                builder: (context, box) => FittedBox(
+                                  alignment: Alignment.bottomCenter,
+                                  fit: BoxFit.scaleDown,
+                                  child: SizedBox(
+                                    width: box.maxWidth,
+                                    child: embedded,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        ?subtitle,
                       if (controls != null)
                         Positioned(
                           left: 0,

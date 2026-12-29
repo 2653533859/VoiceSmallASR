@@ -10,6 +10,7 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/diagnostics/telemetry.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/ui/app.dart';
+import 'package:vsasr_app/src/video/android_software_output.dart';
 
 const MethodChannel _filePickerChannel = MethodChannel(
   'miguelruivo.flutter.plugins.filepicker',
@@ -36,6 +37,7 @@ Future<void> main() async {
     });
   }
   MediaKit.ensureInitialized();
+  if (Platform.isAndroid) await AndroidSoftwareOutput.prepare();
   await _prepareFilePickerForPersonalMacOS();
   final AppSettingsRepository settings = AppSettingsRepository();
   AsrConfig config = AsrConfig();

@@ -1171,6 +1171,20 @@ const Map<String, String> kEnglishUiStrings = <String, String>{
       'Language hint: asked for %1 but detected %2 — check the source text',
   // 侧栏导航（Vimpo 风格）：分组标题、条目、状态徽标与反馈卡片。
   '影片': 'Videos',
+  '影视库': 'Library',
+  '最近': 'Recent',
+  '收藏': 'Favorites',
+  '切换资料库': 'Switch library',
+  '打开': 'Open',
+  '播放手势': 'Playback gestures',
+  '轻触画面显示或隐藏控件': 'Tap to show or hide controls.',
+  '双击中间播放或暂停': 'Double-tap the center to play or pause.',
+  '双击左侧或右侧后退或前进 10 秒':
+      'Double-tap the left or right to skip back or forward 10 seconds.',
+  '左右滑动预览时间，松手定位':
+      'Swipe left or right to preview a time, then release to seek.',
+  '上下滑动调节播放器音量': 'Swipe up or down to adjust player volume.',
+  '拖动进度条时向上移，可精细定位': 'Move up while dragging the timeline for finer control.',
   '打开文件': 'Open File',
   '打开文件播放': 'Open Media',
   '加入影视库': 'Add to Library',

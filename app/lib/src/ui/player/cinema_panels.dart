@@ -13,7 +13,9 @@ extension _CinemaPanels on _VimpoPlayerViewState {
   ) {
     final ink = StudioColors.textPrimary;
     final dockLabel = _narrowReader
-        ? '收起全文 (Esc)'
+        ? Platform.isAndroid
+              ? '收起全文'
+              : '收起全文 (Esc)'
         : _dockReader
         ? '文稿浮在画面上'
         : '画面与文稿并排';
@@ -60,7 +62,8 @@ extension _CinemaPanels on _VimpoPlayerViewState {
             ),
           ),
           if (_mode == VimpoPlayerMode.cinema) ...[
-            if (_panel == _CinemaPanel.transcript) ...[
+            if (_panel == _CinemaPanel.transcript &&
+                (_narrowReader || !Platform.isAndroid)) ...[
               const SizedBox(width: 4),
               SizedBox.square(
                 dimension: 26,
@@ -93,16 +96,16 @@ extension _CinemaPanels on _VimpoPlayerViewState {
   }
 
   Widget _closePanelButton() => SizedBox.square(
-    dimension: 26,
+    dimension: Platform.isAndroid ? 40 : 26,
     child: IconButton(
       key: const Key('cinemaClosePanel'),
-      tooltip: '关闭面板 (Esc)',
+      tooltip: Platform.isAndroid ? '关闭面板' : '关闭面板 (Esc)',
       padding: EdgeInsets.zero,
       onPressed: _closePanel,
       icon: Icon(
         CupertinoIcons.xmark_circle_fill,
         size: 19,
-        semanticLabel: '关闭面板 (Esc)',
+        semanticLabel: Platform.isAndroid ? '关闭面板' : '关闭面板 (Esc)',
         color: StudioColors.textSecondary,
       ),
     ),
@@ -409,47 +412,85 @@ extension _CinemaPanels on _VimpoPlayerViewState {
     Map<T, String> choices,
     T? selected,
     ValueChanged<T> choose,
-  ) => Container(
-    height: 29,
-    padding: const EdgeInsets.all(2),
-    decoration: BoxDecoration(
-      color: StudioColors.textPrimary.withValues(alpha: .09),
-      borderRadius: BorderRadius.circular(7),
-    ),
-    child: Row(
-      children: [
-        for (final entry in choices.entries)
-          Expanded(
-            child: Semantics(
-              button: true,
-              selected: entry.key == selected,
-              child: InkWell(
-                onTap: () => choose(entry.key),
-                borderRadius: BorderRadius.circular(5),
-                child: Ink(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(5),
-                    color: entry.key == selected ? StudioColors.primary : null,
-                  ),
-                  child: Center(
-                    child: Text(
-                      entry.value,
-                      style: TextStyle(
-                        color: entry.key == selected
-                            ? StudioColors.onPrimary
-                            : StudioColors.textPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+  ) {
+    final mobile = Platform.isAndroid;
+    Widget button(MapEntry<T, String> entry) {
+      final active = entry.key == selected;
+      final label = Text(
+        entry.value,
+        style: TextStyle(
+          color: active ? StudioColors.onPrimary : StudioColors.textPrimary,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
+      );
+      return Semantics(
+        button: true,
+        selected: active,
+        child: InkWell(
+          onTap: () => choose(entry.key),
+          borderRadius: BorderRadius.circular(5),
+          child: Ink(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              color: active ? StudioColors.primary : null,
+            ),
+            child: Center(
+              child: mobile
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: FittedBox(fit: BoxFit.scaleDown, child: label),
+                    )
+                  : label,
             ),
           ),
-      ],
-    ),
-  );
+        ),
+      );
+    }
+
+    return Container(
+      height: mobile ? null : 29,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: StudioColors.textPrimary.withValues(alpha: .09),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: mobile
+          ? LayoutBuilder(
+              builder: (context, box) {
+                // 空间不足时分两行，避免倍速与画面比例挤在过窄的触摸区内。
+                final count = choices.length;
+                final minimum = MediaQuery.textScalerOf(context).scale(12) > 16
+                    ? 68.0
+                    : 48.0;
+                final columns = box.maxWidth < minimum * count
+                    ? (count / 2).ceil()
+                    : count;
+                // 让选中底色随列表一起滚动，不能画到固定页签后面。
+                return Material(
+                  type: MaterialType.transparency,
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final entry in choices.entries)
+                        SizedBox(
+                          width: box.maxWidth / columns,
+                          height: 48,
+                          child: button(entry),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            )
+          : Row(
+              children: [
+                for (final entry in choices.entries)
+                  Expanded(child: button(entry)),
+              ],
+            ),
+    );
+  }
 
   Widget _panelAction(
     String label,
@@ -537,7 +578,12 @@ extension _CinemaPanels on _VimpoPlayerViewState {
       ),
       const SizedBox(height: 8),
       if (video.duration > Duration.zero)
-        _panelAction('跳转至…', CupertinoIcons.time, _jumpToTime, detail: '⌘J'),
+        _panelAction(
+          '跳转至…',
+          CupertinoIcons.time,
+          _jumpToTime,
+          detail: Platform.isAndroid ? null : '⌘J',
+        ),
       if (!noPicture)
         Row(
           children: [
@@ -546,7 +592,7 @@ extension _CinemaPanels on _VimpoPlayerViewState {
                 '上一帧',
                 CupertinoIcons.backward_end_fill,
                 () => video.stepFrames(-1),
-                detail: '[',
+                detail: Platform.isAndroid ? null : '[',
               ),
             ),
             const SizedBox(width: 24),
@@ -555,7 +601,7 @@ extension _CinemaPanels on _VimpoPlayerViewState {
                 '下一帧',
                 CupertinoIcons.forward_end_fill,
                 () => video.stepFrames(1),
-                detail: ']',
+                detail: Platform.isAndroid ? null : ']',
               ),
             ),
           ],
@@ -566,13 +612,17 @@ extension _CinemaPanels on _VimpoPlayerViewState {
           '设为起点 A',
           CupertinoIcons.arrow_right_to_line,
           _setClipInPoint,
-          detail: '${marker(_clipMarker.markIn)}   I',
+          detail: Platform.isAndroid
+              ? marker(_clipMarker.markIn)
+              : '${marker(_clipMarker.markIn)}   I',
         ),
         _panelAction(
           '设为终点 B',
           CupertinoIcons.arrow_left_to_line,
           _setClipOutPoint,
-          detail: '${marker(_clipMarker.markOut)}   O',
+          detail: Platform.isAndroid
+              ? marker(_clipMarker.markOut)
+              : '${marker(_clipMarker.markOut)}   O',
         ),
         _panelAction(
           _selectionPlayback == _SelectionPlayback.loop ? '停止循环' : '循环选区',
@@ -580,7 +630,7 @@ extension _CinemaPanels on _VimpoPlayerViewState {
           _clipMarker.hasFullRange
               ? () => _playSelection(_SelectionPlayback.loop)
               : null,
-          detail: 'B',
+          detail: Platform.isAndroid ? null : 'B',
         ),
         if (_clipMarker.markIn != null || _clipMarker.markOut != null)
           _panelAction('清除标记', CupertinoIcons.xmark, _clipMarker.clear),
@@ -593,7 +643,8 @@ extension _CinemaPanels on _VimpoPlayerViewState {
     Row(
       children: [
         IconButton(
-          tooltip: _controller.muted ? '取消静音 (M)' : '静音 (M)',
+          tooltip:
+              '${_controller.muted ? '取消静音' : '静音'}${Platform.isAndroid ? '' : ' (M)'}',
           onPressed: _toggleMute,
           icon: Icon(
             _controller.muted
@@ -1176,26 +1227,26 @@ extension _CinemaPanels on _VimpoPlayerViewState {
                   const Spacer(),
                 if (!_mini)
                   IconButton(
-                    tooltip: '上一项 (⌘←)',
+                    tooltip: Platform.isAndroid ? '上一项' : '上一项 (⌘←)',
                     onPressed: selected > 0
                         ? () => _openPlaylistIndex(selected - 1)
                         : null,
-                    icon: const Icon(
+                    icon: Icon(
                       CupertinoIcons.backward_end_fill,
                       size: 16,
-                      semanticLabel: '上一项 (⌘←)',
+                      semanticLabel: Platform.isAndroid ? '上一项' : '上一项 (⌘←)',
                     ),
                   ),
                 if (!_mini)
                   IconButton(
-                    tooltip: '下一项 (⌘→)',
+                    tooltip: Platform.isAndroid ? '下一项' : '下一项 (⌘→)',
                     onPressed: next
                         ? () => _openPlaylistIndex(selected + 1)
                         : null,
-                    icon: const Icon(
+                    icon: Icon(
                       CupertinoIcons.forward_end_fill,
                       size: 16,
-                      semanticLabel: '下一项 (⌘→)',
+                      semanticLabel: Platform.isAndroid ? '下一项' : '下一项 (⌘→)',
                     ),
                   ),
               ],

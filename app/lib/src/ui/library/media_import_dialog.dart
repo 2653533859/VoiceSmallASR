@@ -119,6 +119,12 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
 
   /// 概要行：单文件显示「名称 · 大小」，多文件显示「已选 N 个文件 · 共 X」。
   String _getFileInfo() {
+    if (Platform.isAndroid) {
+      // 此时系统只返回所选文档的标识，真正读取在确认导入之后。
+      return _isBatch
+          ? '已选 ${widget.videoPaths.length} 个文件'
+          : p.basename(widget.videoPaths.first);
+    }
     if (_isBatch) {
       int total = 0;
       for (final String path in widget.videoPaths) {
@@ -208,7 +214,9 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
               strategy: MediaImportStrategy.link,
               icon: CupertinoIcons.link,
               title: '在原位置关联 · 推荐',
-              subtitle: '不复制文件，移动原视频后需重新定位。',
+              subtitle: Platform.isAndroid
+                  ? '保留原片的只读授权，播放时使用可清理的本地缓存。'
+                  : '不复制文件，移动原视频后需重新定位。',
             ),
             const SizedBox(height: 8),
 
@@ -216,8 +224,10 @@ class _MediaImportDialogState extends State<MediaImportDialog> {
             _buildStrategyCard(
               strategy: MediaImportStrategy.copy,
               icon: CupertinoIcons.doc_on_doc,
-              title: '拷贝迁移至影视库',
-              subtitle: '保存独立副本，移动影视库时可一起带走。',
+              title: Platform.isAndroid ? '拷贝到影视库' : '拷贝迁移至影视库',
+              subtitle: Platform.isAndroid
+                  ? '在应用内保存独立副本。卸载应用会删除副本。'
+                  : '保存独立副本，移动影视库时可一起带走。',
             ),
             const SizedBox(height: 12),
 

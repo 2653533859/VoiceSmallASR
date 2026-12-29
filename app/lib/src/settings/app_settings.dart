@@ -7,6 +7,7 @@ import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/video/media_source.dart';
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 
@@ -264,10 +265,14 @@ class AppSettingsRepository {
   AppSettingsRepository({
     PreferenceStore? preferences,
     TranslationSecrets? secrets,
+    Future<Directory> Function()? androidSupportDirectory,
   }) : _preferences = preferences ?? SharedPreferencesStore(),
+       _androidSupportDirectory = androidSupportDirectory ??
+           (Platform.isAndroid ? getApplicationSupportDirectory : null),
        translationSecrets = secrets ?? TranslationSecrets();
 
   final PreferenceStore _preferences;
+  final Future<Directory> Function()? _androidSupportDirectory;
   final TranslationSecrets translationSecrets;
 
   /// 读取持久化配置。损坏或越界的值回退到当前默认配置，不阻塞应用启动。
@@ -633,15 +638,25 @@ class AppSettingsRepository {
   }
   Future<String> loadLibraryPath() async {
     try {
-      final String? raw = await _preferences.readString(_libraryPathKey);
-      if (raw != null && raw.trim().isNotEmpty) {
-        return raw.trim();
+      final path = (await _preferences.readString(_libraryPathKey))?.trim();
+      if (path != null && path.isNotEmpty) {
+        // 早期 Android 安装把当前工作目录 / 当作用户目录。
+        if (_androidSupportDirectory == null ||
+            !const {'/影视库.vimpo', '/Movies/影视库.vimpo'}.contains(path)) {
+          return path;
+        }
       }
     } catch (_) {}
-    return defaultLibraryPath();
+    return resolveDefaultLibraryPath();
   }
 
-  /// 未设置过资料库时的默认位置：用户影片目录下的「影视库.vimpo」。
+  Future<String> resolveDefaultLibraryPath() async {
+    final directory = _androidSupportDirectory;
+    if (directory == null) return defaultLibraryPath();
+    return p.join((await directory()).path, '影视库.vimpo');
+  }
+
+  /// 桌面端未设置过资料库时，使用用户影片目录下的「影视库.vimpo」。
   ///
   /// 不能写死开发机的外置盘路径——别的机器上既不存在也不可写。
   /// Windows 没有 `HOME`，退回 `USERPROFILE`；两者都没有时用当前工作目录。

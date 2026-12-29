@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(player_output)
+add_library(player_output SHARED player_output.cpp)
+target_compile_features(player_output PRIVATE cxx_std_17)
+target_link_libraries(player_output android dl log)

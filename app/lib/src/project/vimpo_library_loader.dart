@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/project/vimpo_bundle.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -90,7 +91,7 @@ Future<List<MediaItemRecord>> scanVimpoLibrary(
         final available =
             linkedVideo.trim().isNotEmpty &&
             (isNetworkMediaSource(linkedVideo) ||
-                await File(linkedVideo).exists() &&
+                await AndroidMediaDocuments.available(linkedVideo) &&
                     (!previouslyMissing.contains(linkedVideo) ||
                         signature is! String ||
                         await LibraryItem.sampleMedia(linkedVideo) ==

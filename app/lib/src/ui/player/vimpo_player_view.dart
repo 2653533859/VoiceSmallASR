@@ -30,6 +30,7 @@ import 'package:vsasr_app/src/player/clip_marker.dart';
 import 'package:vsasr_app/src/player/frame_stepper.dart';
 import 'package:vsasr_app/src/player/frame_extractor.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
+import 'package:vsasr_app/src/ui/player/android_playback_gestures.dart';
 import 'package:vsasr_app/src/ui/player/cinema_controls.dart';
 import 'package:vsasr_app/src/ui/player/cinema_scrubber.dart';
 import 'package:vsasr_app/src/settings/ui_strings.dart';
@@ -463,7 +464,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   /// 样式变化的落盘防抖：拖字号滑杆时不会每一帧都写设置。
   Timer? _styleSaveDebounce;
 
-  /// macOS 直接切换 NSWindow，其他平台保留 media_kit 的全屏路由。
+  /// macOS 切换 NSWindow，Android 原地隐藏系统栏，其他平台使用全屏路由。
   bool _isFullscreen = false;
 
   /// media_kit 的全屏开关句柄；由 VideoSurface 的 overlay 构建时回传。
@@ -968,6 +969,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _peaksGeneration++;
     _windowFitTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_onPlayerKeyEvent);
+    if (Platform.isAndroid && _isFullscreen) {
+      unawaited(_window.invokeMethod<void>('setFullscreen', false));
+    }
     if (_nativeWindow) {
       _window.setMethodCallHandler(null);
       // 恢复片库尺寸时 AppKit 会等待新画面，页面直接卸载时也要安排重绘。
@@ -2654,6 +2658,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   Future<void> _toggleFullscreen() async {
+    if (Platform.isAndroid) {
+      // 不另开只含视频纹理的页面，保留字幕、控制栏和系统返回的层级。
+      setState(() => _isFullscreen = !_isFullscreen);
+      try {
+        await _window.invokeMethod<void>('setFullscreen', _isFullscreen);
+      } on PlatformException {
+        if (mounted) setState(() => _isFullscreen = !_isFullscreen);
+      }
+      return;
+    }
     if (_nativeWindow) {
       _miniTranscript = false;
       if (_mini) await _setMini(false);
@@ -2871,26 +2885,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }
     if (key == LogicalKeyboardKey.escape) {
       // 一次按下只退一层，长按的重复事件不能继续关闭窗口或退出全屏。
-      if (!isDown) return true;
-      if (!_miniTranscript &&
-          _panel == _CinemaPanel.transcript &&
-          _narrowReader &&
-          _expandedReader) {
-        _setReaderExpanded(false);
-      } else if (_panel != null) {
-        _closePanel();
-      } else if (_selectionPlayback != null || _loopSentence != null) {
-        _stopPreview(pause: _selectionPlayback != null);
-      } else if (_mini) {
-        unawaited(_setMini(false));
-      } else if (_isFullscreen) {
-        unawaited(_toggleFullscreen());
-      } else if (_browsingControls && controller.playing) {
-        _revealOsc();
-      } else {
-        return false;
-      }
-      return true;
+      return !isDown || _dismissPlayerLayer();
     }
     if (controller.filePath == null) return false;
     if (key == LogicalKeyboardKey.arrowLeft ||
@@ -3036,6 +3031,29 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         .showSnackBar(const SnackBar(content: Text('已复制完整字幕文稿到剪贴板')));
   }
 
+  // 系统返回和 Esc 共用逐层退出逻辑，不让返回手势直接结束 Activity。
+  bool _dismissPlayerLayer() {
+    if (!_miniTranscript &&
+        _panel == _CinemaPanel.transcript &&
+        _narrowReader &&
+        _expandedReader) {
+      _setReaderExpanded(false);
+    } else if (_panel != null) {
+      _closePanel();
+    } else if (_selectionPlayback != null || _loopSentence != null) {
+      _stopPreview(pause: _selectionPlayback != null);
+    } else if (_mini) {
+      unawaited(_setMini(false));
+    } else if (_isFullscreen) {
+      unawaited(_toggleFullscreen());
+    } else if (_browsingControls && _controller.playing) {
+      _revealOsc();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final append = _panel == _CinemaPanel.playlist
@@ -3043,7 +3061,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         : null;
     // 顶栏与时间轴按钮取得焦点后，空格仍只交给播放器处理；
     // 避免同时触发 Material 的 ActivateIntent，回车仍可激活按钮。
-    return Shortcuts(
+    final player = Shortcuts(
       shortcuts: <ShortcutActivator, Intent>{
         if (_controller.filePath != null)
           const SingleActivator(LogicalKeyboardKey.space):
@@ -3088,6 +3106,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               ),
             ),
     );
+    if (!Platform.isAndroid || _onBack == null) return player;
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_dismissPlayerLayer()) _onBack?.call();
+      },
+      child: player,
+    );
   }
 
   Widget _buildPlayer() {
@@ -3123,6 +3149,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final totalSec = _controller.duration.inMilliseconds / 1000;
     return VimpoPlayerTopBar(
       videoTitle: feedback ?? _videoTitle,
+      onMenuVisibilityChanged: Platform.isAndroid && cinema
+          ? (open) => _revealOsc(keepVisible: open)
+          : null,
       titleAction: showLoop && feedback == null ? _loopAction() : null,
       mode: _mode,
       onModeChanged: _switchMode,
@@ -3338,6 +3367,77 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     );
   }
 
+  void _toggleTouchControls() {
+    if (!_controller.playing) {
+      _togglePausedControls();
+    } else if (!_showOsc || MediaQuery.accessibleNavigationOf(context)) {
+      _revealOsc();
+    } else {
+      _oscHideTimer?.cancel();
+      setState(() {
+        _oscVisible = false;
+        _oscHovered = false;
+        _browsingControls = false;
+      });
+    }
+  }
+
+  Widget _stageGestures({required Size size, required Widget child}) {
+    final video = _controller;
+    if (Platform.isAndroid) {
+      return AndroidPlaybackGestures(
+        key: const Key('cinemaStage'),
+        size: size,
+        source: _panel != null || video.busy || video.networkFailed
+            ? null
+            : video.filePath,
+        position: video.position,
+        duration: video.duration,
+        volume: video.volume,
+        onTap: _panel != null ? _closePanel : _toggleTouchControls,
+        onPlayPause: () {
+          _revealOsc();
+          _playPause();
+        },
+        onSeekBy: _seekBy,
+        onSeek: (target) {
+          _stopPreview();
+          unawaited(video.seek(target));
+        },
+        onVolume: _changeVolume,
+        child: child,
+      );
+    }
+    return GestureDetector(
+      key: const Key('cinemaStage'),
+      behavior: HitTestBehavior.opaque,
+      onPanStart:
+          _nativeWindow &&
+              !_isFullscreen &&
+              _panel == null &&
+              !video.isLocalAudioOnly
+          ? (event) {
+              if (event.kind == PointerDeviceKind.mouse) {
+                unawaited(_window.invokeMethod<void>('dragWindow'));
+              }
+            }
+          : null,
+      onTap: _panel != null
+          ? _closePanel
+          : video.filePath == null
+          ? null
+          : () {
+              _revealOsc();
+              _playPause();
+            },
+      onDoubleTap: _panel != null || video.filePath == null
+          ? null
+          : _toggleFullscreen,
+      onSecondaryTap: () => _togglePanel(_CinemaPanel.settings),
+      child: child,
+    );
+  }
+
   Widget _buildCinemaSurface(
     Segment? current,
     Size size, {
@@ -3348,7 +3448,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final gap = (size.width * (reading ? .011 : .014)).clamp(8.0, 18.0);
     final innerWidth = math.max(0.0, size.width - gap * 2);
     // 留出回差，拖动窗口经过临界宽度时不反复切换文稿形态。
-    final narrow = reading
+    final mobile = Platform.isAndroid;
+    final narrow = mobile
+        ? innerWidth < 566 || size.height > size.width
+        : reading
         ? size.width < (_narrowReader ? 694 : 668) ||
               size.height > size.width * (_narrowReader ? 1.12 : 1.18)
         : innerWidth < 608 || size.height > size.width * 1.18;
@@ -3364,22 +3467,25 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final hasText = _result?.segments.isNotEmpty == true;
     final stacked = _panel != null && narrow;
     final bottomPanel = stacked && (previewReader || !short);
-    final minWidth = math.min(reading ? 260.0 : 300.0, innerWidth);
+    final minWidth = math.min(mobile || reading ? 260.0 : 300.0, innerWidth);
     final maxWidth = stacked
         ? innerWidth
         : math.min(
             540.0,
-            math.max(minWidth, innerWidth - (reading ? 380 : 308)),
+            math.max(minWidth, innerWidth - (reading && !mobile ? 380 : 308)),
           );
     final preferred = (size.width * .305).clamp(262.0, 384.0);
     final width = stacked
         ? math.min(innerWidth, 540.0)
-        : (reading ? _readerWidth ?? preferred : 350.0).clamp(
-            minWidth,
-            maxWidth,
-          );
+        : (mobile
+                  ? (size.width * .43).clamp(260.0, 364.0)
+                  : reading
+                  ? _readerWidth ?? preferred
+                  : 350.0)
+              .clamp(minWidth, maxWidth);
     final panelWidth = _panel == null || stacked ? 0.0 : width + gap * 2;
-    final docked = reading && !stacked && _dockReader;
+    final docked =
+        !stacked && _panel != null && (mobile || reading && _dockReader);
     final verticalGap = stacked ? gap : math.max(gap, (size.height - 860) / 2);
     final panelHeight = previewReader
         ? short
@@ -3390,7 +3496,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
               ? 202.0
               : 148.0
         : bottomPanel
-        ? math.min(size.height * .62, size.height - 202)
+        ? math.min(size.height * (mobile ? .5 : .62), size.height - 202)
         : size.height - verticalGap * 2;
     final reserved = bottomPanel ? panelHeight + gap : 0.0;
     final available = Size(
@@ -3404,6 +3510,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       available,
       _controlsAnchor,
       reading: reading,
+      mobile: Platform.isAndroid,
     );
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final loop =
@@ -3416,7 +3523,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         available.width >= 178 &&
         available.height >= 124;
     final audio = _audioWindow && hasRoom;
-    final titleHeight = (show || audio) && available.height >= 172 ? 44.0 : 0.0;
+    final titleHeight = (show || audio) && available.height >= 172
+        ? (Platform.isAndroid ? 52.0 : 44.0)
+        : 0.0;
 
     // 画面位置只取决于原片几何和布局。上下句、悬停和浮条显隐均不移动视频。
     final ratio = _aspectRatio ?? video.displayAspectRatio;
@@ -3425,9 +3534,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         ratio != null && _videoFit == BoxFit.contain && !video.isLocalAudioOnly
         ? (_rotation.isOdd ? 1 / ratio : ratio)
         : null;
-    // 竖片留出底部文稿的实际高度，避免把画面下沿压到当前句预览后面。
+    // 手机上让画面避开整个底部面板。桌面只在竖片与文稿重叠时收缩。
     final inset =
-        reading && bottomPanel && fittedRatio != null && fittedRatio < 1
+        bottomPanel &&
+            (mobile || reading && fittedRatio != null && fittedRatio < 1)
         ? reserved
         : 0.0;
     final letterbox = fittedRatio == null
@@ -3440,7 +3550,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         : available.height <= 560
         ? 86.0
         : 102.0;
-    final shift = (docked || (reading && bottomPanel))
+    final shift = (docked || (bottomPanel && (reading || mobile)))
         ? (reserved - inset + controls.height + captionSpace - center).clamp(
             0.0,
             letterbox * (short ? .38 : .31),
@@ -3458,7 +3568,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         ? VideoSubtitleDisplayMode.original
         : _overlayMode;
     final caption = _measureCaption(current, style, mode, available.width);
-    final height = caption?.height ?? 0.0;
+    // 内嵌字幕由播放器自行排版，拖动时也为中英两行留出空间。
+    final embedded = mobile && video.selectedEmbeddedSubtitleTrackId != null;
+    final height = caption?.height ?? (embedded ? 72.0 : 0.0);
     final spacing = reading ? 7.0 : (available.height * .026).clamp(5.0, 16.0);
     final above = controls.top - titleHeight;
     final below = available.height - controls.bottom;
@@ -3576,32 +3688,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 }
                 _revealOsc();
               },
-              child: GestureDetector(
-                key: const Key('cinemaStage'),
-                behavior: HitTestBehavior.opaque,
-                onPanStart:
-                    _nativeWindow &&
-                        !_isFullscreen &&
-                        _panel == null &&
-                        !video.isLocalAudioOnly
-                    ? (event) {
-                        if (event.kind == PointerDeviceKind.mouse) {
-                          unawaited(_window.invokeMethod<void>('dragWindow'));
-                        }
-                      }
-                    : null,
-                onTap: _panel != null
-                    ? _closePanel
-                    : video.filePath == null
-                    ? null
-                    : () {
-                        _revealOsc();
-                        _playPause();
-                      },
-                onDoubleTap: _panel != null || video.filePath == null
-                    ? null
-                    : _toggleFullscreen,
-                onSecondaryTap: () => _togglePanel(_CinemaPanel.settings),
+              child: _stageGestures(
+                size: size,
                 child: Padding(
                   padding: EdgeInsets.only(
                     right: docked ? panelWidth : 0,
@@ -3629,7 +3717,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     ),
                     displayMode: mode,
                     fit: _videoFit,
-                    aspectRatio: _aspectRatio,
+                    // Android 切回「原始」时显式传回片源比例。传 null 会保留上一次覆盖值。
+                    aspectRatio: mobile ? ratio : _aspectRatio,
                     quarterTurns: _rotation,
                     onFullscreenReady: _onFullscreenReady,
                     backdrop: audio
@@ -3816,9 +3905,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       onEnter: (_) => _setControlsHovered(true),
                       onExit: (_) => _setControlsHovered(false),
                       child: Listener(
-                        onPointerDown: (_) => _dragOffset = null,
+                        onPointerDown: (_) {
+                          _dragOffset = null;
+                          if (Platform.isAndroid) _revealOsc();
+                        },
                         onPointerUp: (_) => _dragOffset = null,
                         child: CinemaControls(
+                          mobile: Platform.isAndroid,
                           video: video,
                           onMove: (delta) => _moveControls(available, delta),
                           onReset: () => setState(() => _controlsAnchor = null),
@@ -3832,8 +3925,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           captionLabel:
                               _subtitleModes.length == 1 &&
                                   video.selectedEmbeddedSubtitleTrackId == null
-                              ? '字幕与识别 (V)'
-                              : '$_captionLabel · 切换字幕 (V)',
+                              ? (Platform.isAndroid ? '字幕与识别' : '字幕与识别 (V)')
+                              : (Platform.isAndroid
+                                    ? '$_captionLabel · 切换字幕'
+                                    : '$_captionLabel · 切换字幕 (V)'),
                           onQuickSettings: () =>
                               _togglePanel(_CinemaPanel.settings),
                           onPlaylist: _hasPlaylist
@@ -3907,7 +4002,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           _CinemaPanel.settings => _quickSettings(),
                           _CinemaPanel.playlist => _playlistPanel(),
                         },
-                        if (reading && !stacked && maxWidth > minWidth)
+                        if (!mobile &&
+                            reading &&
+                            !stacked &&
+                            maxWidth > minWidth)
                           Positioned(
                             left: 0,
                             top: 24,
