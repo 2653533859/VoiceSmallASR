@@ -9,6 +9,22 @@ import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/video/video_subtitle_cache.dart';
 
 void main() {
+  test('历史保留手动选轨和自动选中的实际轨，旧记录默认自动', () {
+    final restored = WatchEntry.decode(
+      jsonEncode({
+        'legacy': const WatchEntry(),
+        'manual': const WatchEntry(audioTrackIndex: 1, autoAudioTrack: false),
+        'auto': const WatchEntry(audioTrackIndex: 2),
+      }),
+    );
+    expect(restored['legacy']!.autoAudioTrack, isTrue);
+    expect(restored['legacy']!.audioTrackIndex, 0);
+    expect(restored['manual']!.toggleFavorite().audioTrackIndex, 1);
+    expect(restored['manual']!.copyWith(playedAt: 1).autoAudioTrack, isFalse);
+    expect(restored['auto']!.audioTrackIndex, 2);
+    expect(restored['auto']!.autoAudioTrack, isTrue);
+  });
+
   const direct = WatchEntry(
     direct: true,
     playedAt: 10,

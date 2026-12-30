@@ -36,6 +36,7 @@ class VimpoSettingsHubView extends StatefulWidget {
     this.onUiLanguageChanged,
     this.onTargetLanguageSaved,
     this.onManageSubtitleCache,
+    this.onDirectThumbnailsChanged,
     this.onSwitchLibrary,
     this.onCreateLibrary,
   });
@@ -49,6 +50,7 @@ class VimpoSettingsHubView extends StatefulWidget {
   final ValueChanged<UiLanguage>? onUiLanguageChanged;
   final ValueChanged<String>? onTargetLanguageSaved;
   final VoidCallback? onManageSubtitleCache;
+  final ValueChanged<bool>? onDirectThumbnailsChanged;
   final VoidCallback? onSwitchLibrary;
   final VoidCallback? onCreateLibrary;
 
@@ -172,6 +174,7 @@ class VimpoSettingsHubViewState extends State<VimpoSettingsHubView> {
                   onUiLanguageChanged: widget.onUiLanguageChanged,
                   onSwitchLibrary: widget.onSwitchLibrary,
                   onCreateLibrary: widget.onCreateLibrary,
+                  onDirectThumbnailsChanged: widget.onDirectThumbnailsChanged,
                 ),
                 VimpoSettingsTab.speech => VimpoSpeechSettingsView(
                   headerKey: _modelHeader,

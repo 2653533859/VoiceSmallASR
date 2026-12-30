@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -285,6 +286,20 @@ void main() {
       expect(requests, 0);
       expect(c.modelReady, isFalse);
       expect(c.offlineMode, isTrue);
+      if (Abi.current() == Abi.macosArm64) {
+        for (final option in ['高级识别选项', '提速 · 4 线程', '均衡 · 2 线程']) {
+          final choice = find.text(option);
+          await tester.ensureVisible(choice);
+          await tap(choice);
+          if (option == '提速 · 4 线程') {
+            expect(c.config.numThreads, 4);
+            await capture('asr-threads');
+          }
+        }
+        expect(c.config.numThreads, 2);
+        expect(requests, 0);
+        debugPrint('切换 4 线程后恢复 2 线程，未触发模型下载');
+      }
       await tap(byKey('sidebar-nowPlaying'));
       final first = (await media.copy('${root.path}/原声回廊.mp4')).path;
       final second = (await media.copy('${root.path}/下一部影片.mp4')).path;
@@ -319,7 +334,9 @@ void main() {
       // 模拟启动检查后磁盘上的权重损坏。仅操作此测试独占的临时目录。
       final local = await models.resolvePaths();
       await File(local.asrModel).parent.create(recursive: true);
-      for (final file in [local.asrModel, local.tokens, local.vadModel]) {
+      // 大文件也应拒绝损坏的权重，覆盖 macOS 原生校验分支。
+      await File(local.asrModel).writeAsBytes(Uint8List(1024 * 1024 + 17));
+      for (final file in [local.tokens, local.vadModel]) {
         await File(file).writeAsString('truncated');
       }
       await c.refreshModel();
@@ -454,6 +471,7 @@ void main() {
       expect(video.filePath, second);
       expect(video.playing, isFalse);
       expect(video.position, secondPosition);
+      expect(session().onDiagnostics, isNull, reason: 'B 不应展示 A 的识别报告');
       expect(requests, 3);
       debugPrint('A 完成 ${saved!.length} 句，仅 A 命中缓存，B 保留校对稿和暂停位置');
       await tester.pump(const Duration(milliseconds: 410));
@@ -502,6 +520,38 @@ void main() {
     expect(c.result?.isEmpty ?? true, isTrue);
     expect(session().recognitionError, isNull);
     expect(await cached(), isNull);
+
+    if (Platform.isMacOS) {
+      // 播放器仍持有原来的文件句柄，只给解码器一份损坏的临时文件。
+      final parked = await media.rename('${media.path}.parked');
+      try {
+        await media.writeAsString('invalid test media');
+        await tap(byKey('readerRecognize'));
+        await until(() => session().recognitionError != null, '损坏音轨给出可操作的提示');
+        final error = session().recognitionError!;
+        expect(error, contains('解码'));
+        expect(error, isNot(contains(root.path)));
+        expect(error, isNot(contains('退出码')));
+        expect(video.playing, isFalse);
+        expect(await cached(), isNull);
+        await capture('asr-decode-error');
+        await tap(find.text('识别详情…'));
+        expect(byKey('playerRecognitionDetails'), findsOneWidget);
+        expect(find.textContaining(root.path), findsNothing);
+        expect(find.text('未生成'), findsOneWidget);
+        await capture('asr-error-details');
+        await tap(
+          find.descendant(
+            of: byKey('playerRecognitionDetails'),
+            matching: find.byTooltip('关闭'),
+          ),
+        );
+        expect(byKey('playerRecognitionDetails'), findsNothing);
+        expect(video.playing, isFalse);
+      } finally {
+        await parked.rename(media.path);
+      }
+    }
 
     watch.reset();
     await tap(byKey('readerRecognize'));
@@ -585,6 +635,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tap(byKey('cinemaSettings'));
     await tap(find.text('字幕'));
+    if (Platform.isMacOS) {
+      final position = video.actualPosition;
+      await tester.ensureVisible(find.text('识别详情…'));
+      await tap(find.text('识别详情…'));
+      expect(byKey('playerRecognitionDetails'), findsOneWidget);
+      expect(find.text('首句定稿'), findsOneWidget);
+      expect(find.text('处理耗时'), findsOneWidget);
+      expect(find.text('应用内存峰值（采样）'), findsOneWidget);
+      expect(find.textContaining(root.path), findsNothing);
+      await capture('asr-details');
+      await tap(find.text('技术信息'));
+      await tester.ensureVisible(find.text('ONNX Runtime'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('模型准备'), findsOneWidget);
+      await capture('asr-metrics');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(byKey('playerRecognitionDetails'), findsNothing);
+      expect(video.playing, isFalse);
+      expect(video.actualPosition, position);
+      expect(c.result, same(complete));
+      debugPrint('查看本机识别详情、展开技术信息并按 Esc 返回，暂停位置与文稿不变');
+    }
     await tester.ensureVisible(find.text('识别选区…'));
     await tap(find.text('识别选区…'));
     await tap(find.text('识别并预览'));
@@ -655,20 +729,46 @@ void main() {
     await tester.pump(const Duration(milliseconds: 320));
     await capture('asr-options');
     if (!await c.isModelReady(asrModelById('whisper-tiny'))) {
-      Future<void> select(String id) async {
-        final tile = byKey('asrModelTile-$id');
-        await tester.ensureVisible(tile);
-        await tester.pump(const Duration(milliseconds: 250));
-        await tap(tile);
-        await until(() => settings.saved?.modelId == id, '保存模型选择 $id');
+      final original = c.config;
+      final saved = settings.saved;
+      final revision = c.projectRevision;
+      await tapSetting('asrModelTile-whisper-tiny');
+      await until(() => find.text('下载识别模型？').evaluate().isNotEmpty, '未安装模型提示');
+      expect(c.config, same(original));
+      await tester.pump(const Duration(milliseconds: 350));
+      await capture('model-download-confirm');
+      await tap(find.text('稍后'));
+      expect(c.modelReady, isTrue);
+      expect(c.config, same(original));
+      expect(settings.saved, same(saved));
+      expect(c.projectRevision, revision);
+      expect(c.result!.text, complete.text);
+      expect((await cached())?.text, complete.text);
+      await capture('model-declined');
+      await tap(find.text('完成'));
+
+      Future<void> reopen() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 350));
+        await mount(
+          controller: TranscribeController(
+            offlineMode: true,
+            config: await settings.loadConfig(fallback: original),
+          ),
+        );
       }
 
-      await select('whisper-tiny');
-      await until(() => find.text('下载识别模型？').evaluate().isNotEmpty, '未安装模型提示');
-      await tap(find.text('稍后'));
+      await reopen();
+      await until(() => c.result?.text == complete.text, '稍后再打开仍自动恢复全文');
+      expect(c.modelReady, isTrue);
+      expect(session().recognition, isNull);
+
+      // 兼容旧版已保存未安装模型的用户。首次打开须隔离，切回后原地恢复。
+      await settings.saveConfig(original.copyWith(modelId: 'whisper-tiny'));
+      await reopen();
+      await tester.pump(const Duration(milliseconds: 600));
       expect(c.modelReady, isFalse);
-      expect(await c.isModelReady(c.currentModel), isFalse);
-      expect(c.result!.text, complete.text);
+      expect(c.result?.isEmpty ?? true, isTrue);
       expect(
         await cache.read(
           media.path,
@@ -676,11 +776,44 @@ void main() {
         ),
         isNull,
       );
-      await select(kSenseVoiceModelId);
-      expect(c.modelReady, isTrue);
+      final position = video.actualPosition;
+      tester.widget<VimpoPlayerView>(player).onModelSettings!();
+      await until(() => find.text('模型管理').evaluate().isNotEmpty, '打开旧版模型配置');
+      await tester.pump(const Duration(milliseconds: 450));
+      await tapSetting('chooseAsrModel');
+      await tapSetting('asrModelTile-$kSenseVoiceModelId');
+      await until(
+        () => settings.saved?.modelId == kSenseVoiceModelId && c.modelReady,
+        '切回已安装的 SenseVoice 并保存',
+      );
+      await tap(find.text('完成'));
+      await until(() => c.result?.text == complete.text, '切回原模型后原地恢复全文');
+      expect(video.actualPosition, position);
+      expect(session().recognition, isNull);
       expect((await cached())?.text, complete.text);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await until(
+        () => byKey('transcriptRow0').evaluate().isNotEmpty,
+        '文稿可直接定位',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await capture('model-restored');
+      await reopen();
+      await until(() => c.result?.text == complete.text, '重启后仍使用已保存的模型和缓存');
+      expect(session().recognition, isNull);
+      expect(c.config.modelId, kSenseVoiceModelId);
+
+      session().onImportSubtitle!();
+      await until(() => c.result?.text == '手工校对稿', '手工挂载字幕优先');
+      await c.applyConfig(original.copyWith(modelId: 'whisper-tiny'));
+      await c.applyConfig(original);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(c.result?.text, '手工校对稿');
+      expect((await cached())?.text, complete.text);
+      debugPrint('切回缓存匹配的模型后仍保留外挂校对稿');
+    } else {
+      await tap(find.text('完成'));
     }
-    await tap(find.text('完成'));
 
     final silent = Platform.environment['VSASR_SILENT_VIDEO'];
     if (silent != null) {

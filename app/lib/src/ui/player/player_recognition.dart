@@ -7,10 +7,12 @@ class PlayerRecognition {
     required this.path,
     required this.original,
     required this.duration,
+    this.audioTrackIndex = 0,
     this.cancelForeground,
   });
 
   final String path;
+  final int audioTrackIndex;
   final TranscriptionResult? original;
   final Future<void> Function()? cancelForeground;
   Duration duration;

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
@@ -104,6 +105,38 @@ Future<void> _pumpView(
 }
 
 void main() {
+  testWidgets('窄窗显示资料库名称和操作，直开缩略图偏好在重新打开设置后仍保留', (tester) async {
+    final store = _FakePreferenceStore();
+    final repository = AppSettingsRepository(preferences: store);
+    await _pumpView(tester, repository: repository);
+    final name = find.byKey(const Key('currentLibraryName'));
+    final toggle = find.byKey(const Key('showDirectThumbnails'));
+    for (final width in [415.0, 350.0, 295.0, 256.0]) {
+      tester.view.physicalSize = Size(width, 960);
+      await tester.pump();
+      expect(tester.widget<Text>(name).data, '影视库');
+      expect(tester.getSize(name).width, greaterThan(38));
+      expect(
+        tester.getBottomLeft(name).dy,
+        lessThan(tester.getTopLeft(find.text('新建…')).dy),
+      );
+      expect(find.text('切换…').hitTestable(), findsOneWidget);
+    }
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(store.bools['library.directThumbnails'], isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpView(
+      tester,
+      repository: AppSettingsRepository(preferences: store),
+    );
+    expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(store.bools['library.directThumbnails'], isTrue);
+  }, skip: !Platform.isMacOS);
+
   testWidgets('打开设置页时从偏好读回开关、浏览器与组件路径', (WidgetTester tester) async {
     final _FakePreferenceStore store = _FakePreferenceStore();
     store.bools['settings.update.auto_check'] = false;

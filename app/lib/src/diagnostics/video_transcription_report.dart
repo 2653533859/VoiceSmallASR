@@ -1,6 +1,8 @@
 /// 视频流式转写的可诊断指标，不包含字幕正文。
 library;
 
+import 'package:vsasr_app/src/asr/asr_runtime.dart';
+
 class VideoTranscriptionStalledException implements Exception {
   const VideoTranscriptionStalledException({
     required this.path,
@@ -34,6 +36,8 @@ class VideoTranscriptionReport {
     required this.completed,
     this.modelPreparationElapsed = Duration.zero,
     this.firstFinalElapsed,
+    this.runtimeInfo,
+    this.audioTrackIndex = 0,
   });
 
   final String path;
@@ -50,6 +54,8 @@ class VideoTranscriptionReport {
   final bool completed;
   final Duration modelPreparationElapsed;
   final Duration? firstFinalElapsed;
+  final AsrRuntime? runtimeInfo;
+  final int audioTrackIndex;
 
   double get decodedDurationSeconds => decodedSamples / 16000;
 
@@ -69,6 +75,8 @@ class VideoTranscriptionReport {
     'last_progress_at': lastProgressAt.toUtc().toIso8601String(),
     'completed': completed,
     'model_preparation_ms': modelPreparationElapsed.inMilliseconds,
+    'audio_track_index': audioTrackIndex,
+    if (runtimeInfo != null) 'runtime': runtimeInfo!.toJson(),
     if (firstFinalElapsed != null)
       'first_final_ms': firstFinalElapsed!.inMilliseconds,
   };

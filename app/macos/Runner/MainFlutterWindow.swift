@@ -1,6 +1,7 @@
 import AVFoundation
 import Cocoa
 import Carbon.HIToolbox
+import CryptoKit
 import FlutterMacOS
 import MediaPlayer
 import UniformTypeIdentifiers
@@ -23,6 +24,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     registerPlayerWindow(messenger: flutterViewController.engine.binaryMessenger)
     RegisterGeneratedPlugins(registry: PlayerPluginRegistry(flutterViewController, frames: videoFrames))
     AudioDecoderChannel.register(messenger: flutterViewController.engine.binaryMessenger)
+    ModelIntegrityChannel.register(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
     delegate = self
@@ -69,6 +71,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private weak var pinMenu: NSMenuItem?
   private weak var playingPinMenu: NSMenuItem?
   private weak var pictureMenu: NSMenuItem?
+  private weak var fitMenu: NSMenuItem?
+  private weak var controlsMenu: NSMenuItem?
+  private weak var resetControlsMenu: NSMenuItem?
+  private weak var fullscreenMenu: NSMenuItem?
+  private var buttonsHiddenByPlayer = false
   private var libraryFrame: NSRect?
   private var playerActive = false
   private var transcriptSearchActive = false
@@ -153,6 +160,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(nil); return }
       switch call.method {
+      case "directThumbnail":
+        guard let args = call.arguments as? [String: Any],
+              let path = args["path"] as? String, path.hasPrefix("/"),
+              let ms = args["ms"] as? Int, ms >= 0 else {
+          result(nil)
+          return
+        }
+        Self.directThumbnail(path, milliseconds: ms, result: result)
       case "playerActive":
         let active = call.arguments as? Bool == true
         self.playerActive = active
@@ -162,6 +177,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           self.minSize = NSSize(
             width: max(320, self.minSize.width), height: max(180, self.minSize.height))
         } else if !active {
+          self.setPlayerButtonsHidden(false)
           self.picture?.stop()
           self.setMini(false)
           self.playback = [:]
@@ -175,6 +191,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           self.endWindowFit()
           self.systemPlayback.stop()
         }
+        result(nil)
+      case "playerControls":
+        let state = call.arguments as? [String: Bool]
+        let active = self.playerActive && state?["active"] == true
+        self.controlsMenu?.isHidden = !active
+        self.controlsMenu?.title = state?["hidden"] == true ? "显示播放控件" : "隐藏播放控件"
+        self.resetControlsMenu?.isHidden = !active || state?["moved"] != true
+        self.setPlayerButtonsHidden(active && state?["hideButtons"] == true)
         result(nil)
       case "transcriptSearchActive":
         self.transcriptSearchActive = call.arguments as? Bool == true
@@ -224,9 +248,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(self.pinMode)
       case "windowState":
         result(["pinned": self.level == .floating, "pinMode": self.pinMode,
+                "buttonsHidden": self.standardWindowButton(.closeButton)?.isHidden == true,
                 "audioWindow": self.frameBeforeAudio != nil,
                 "frame": [self.frame.minX, self.frame.minY, self.frame.width, self.frame.height],
-                "mini": self.miniRestore != nil, "picture": self.picture?.isActive ?? false])
+                "mini": self.miniRestore != nil, "picture": self.picture?.isActive ?? false,
+                "floatingPicture": self.picture?.isFloating ?? false])
       case "setMiniPlaylist":
         self.setMiniPlaylist(rows: call.arguments as? Int ?? 0)
         result(self.foldedMiniFrame != nil)
@@ -248,18 +274,51 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     }
   }
 
+  // 直接播放历史只向 Flutter 返回缩小的当前帧，不生成永久封面，也不占用播放器。
+  private static func directThumbnail(_ path: String, milliseconds: Int, result: @escaping FlutterResult) {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 480, height: 480)
+    let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
+    generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) {
+      _, frame, _, _, _ in
+      let jpeg = frame.flatMap {
+        NSBitmapImageRep(cgImage: $0).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+      }
+      DispatchQueue.main.async { result(jpeg.map { FlutterStandardTypedData(bytes: $0) }) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { generator.cancelAllCGImageGeneration() }
+  }
+
+  // 全屏空间由 AppKit 管理。仅恢复影院主动隐藏过的窗口按钮。
+  private func setPlayerButtonsHidden(_ requested: Bool) {
+    let hidden = requested && miniRestore == nil && !changingFullscreen &&
+      !styleMask.contains(.fullScreen) && attachedSheet == nil
+    guard hidden != buttonsHiddenByPlayer else { return }
+    buttonsHiddenByPlayer = hidden
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      standardWindowButton(kind)?.isHidden = hidden
+    }
+  }
+
   private func applyWindowLevel() {
     let small = miniRestore != nil
+    let fullscreen = changingFullscreen || styleMask.contains(.fullScreen)
     let pinned = small ? miniPinned :
       (pinMode == "always" || (pinMode == "playing" && playback["playing"] as? Bool == true))
-    let floating = pinned && picture == nil && !changingFullscreen && !styleMask.contains(.fullScreen)
+    let floating = pinned && picture == nil && !fullscreen
     let target: NSWindow.Level = floating ? .floating : .normal
     if level != target { level = target }
+    fitMenu?.isHidden = small || fullscreen || picture != nil
+    pinMenu?.isHidden = fullscreen
     pinMenu?.state = (small ? miniPinned : pinMode == "always") ? .on : .off
-    playingPinMenu?.isHidden = small
+    playingPinMenu?.isHidden = small || fullscreen
     playingPinMenu?.state = pinMode == "playing" ? .on : .off
     if small {
       pictureMenu?.title = "还原播放器"
+    } else if picture?.isFloating == true {
+      pictureMenu?.title = "退出视频小窗"
     } else if playback["audio"] as? Bool == true {
       pictureMenu?.title = "音频迷你播放器"
     } else {
@@ -275,7 +334,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     picture = pip
     pip.onState = { [weak self, weak pip] state in
       guard let self, self.picture === pip else { return }
-      if state != "active" { self.picture = nil }
+      if state != "active" && state != "floating" { self.picture = nil }
       self.applyWindowLevel()
       self.playerWindow?.invokeMethod("pictureChanged", arguments: state)
     }
@@ -520,6 +579,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     if forwardingEscape && Int(event.keyCode) == kVK_Escape { return false }
     if handleTranscriptShortcut(event) { return true }
     let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+    // 辅助键盘的修饰键可能晚于 F 到达 Flutter。先识别系统全屏键，避免误开文稿。
+    if playerActive, flags == [.control, .command], attachedSheet == nil,
+       event.characters(byApplyingModifiers: .command)?.lowercased() == "f" {
+      if !event.isARepeat && !changingFullscreen {
+        playerWindow?.invokeMethod("command", arguments: "fullscreen")
+      }
+      return true
+    }
     guard flags == .command || flags == [.command, .shift] else {
       return super.performKeyEquivalent(with: event)
     }
@@ -658,11 +725,16 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     command(playback, "存为片段", "saveClip", key: "b")
     command(playback, "画面与音频设置", "options")
     command(playback, "影院 / 工作室", "mode")
-    command(playback, "窗口适配画面", "fitVideo", key: "0")
+    fitMenu = command(playback, "窗口适配画面", "fitVideo", key: "0")
+    controlsMenu = command(playback, "隐藏播放控件", "toggleControls")
+    resetControlsMenu = command(playback, "还原控制栏位置", "resetControls")
+    controlsMenu?.isHidden = true
+    resetControlsMenu?.isHidden = true
     pictureMenu = command(playback, "进入画中画", "picture", key: "p", shift: true)
     pinMenu = command(playback, "窗口置顶", "pin", key: "t", shift: true)
     playingPinMenu = command(playback, "仅播放时置顶", "pinPlaying")
-    command(playback, "全屏 / 退出全屏", "fullscreen")
+    fullscreenMenu = command(playback,
+      styleMask.contains(.fullScreen) ? "退出全屏" : "进入全屏", "fullscreen")
 
     let captions = menu("字幕", 4)
     command(captions, "文稿", "transcript")
@@ -691,11 +763,13 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   @objc private func fullscreenChanging() {
     miniBeforeTranscript = nil
     changingFullscreen = true
+    setPlayerButtonsHidden(false)
     applyWindowLevel()
   }
 
   @objc private func fullscreenChanged() {
     changingFullscreen = false
+    fullscreenMenu?.title = styleMask.contains(.fullScreen) ? "退出全屏" : "进入全屏"
     applyWindowLevel()
     playerWindow?.invokeMethod("fullscreenChanged", arguments: styleMask.contains(.fullScreen))
   }
@@ -786,6 +860,41 @@ private final class SystemPlayback {
   }
 }
 
+/// 大模型在后台分块计算摘要。预期值和损坏判定仍由 ModelManager 统一管理。
+private enum ModelIntegrityChannel {
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "vsasr/model_integrity", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "sha256", let path = call.arguments as? String else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let digest = try? sha256(path)
+        DispatchQueue.main.async { result(digest) }
+      }
+    }
+  }
+
+  private static func sha256(_ path: String) throws -> String {
+    let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+    defer { try? file.close() }
+    var hash = SHA256()
+    while true {
+      // 不让 FileHandle 返回的临时 NSData 在队列的自动释放池内积满整个模型。
+      let done = try autoreleasepool {
+        guard let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty else {
+          return true
+        }
+        hash.update(data: chunk)
+        return false
+      }
+      if done { break }
+    }
+    return hash.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+}
+
 /// 原生音频解码：任意 AVFoundation 能读的容器 → 16 kHz / 单声道 / float32。
 ///
 /// 对应 Dart 侧 `lib/src/audio/audio_decoder.dart` 的 `vsasr/audio_decoder` 通道。
@@ -829,6 +938,9 @@ enum AudioDecoderChannel {
         return
       }
       // 解一段几十分钟的音轨会占满主线程，必须挪到后台队列。
+      let track = AudioSelection(
+        index: (arguments["audioTrackIndex"] as? NSNumber)?.intValue ?? 0,
+        sourceId: (arguments["audioTrackSourceId"] as? NSNumber)?.int32Value)
       DispatchQueue.global(qos: .userInitiated).async {
         do {
           if call.method == "openPcm16kStream" {
@@ -839,7 +951,7 @@ enum AudioDecoderChannel {
             guard startMs >= 0 else { throw DecodeError.invalidRange }
             let sessionId = UUID().uuidString
             storeSession(
-              try StreamingDecoder(path: path, startSeconds: startMs / 1000.0),
+              try StreamingDecoder(path: path, track: track, startSeconds: startMs / 1000.0),
               id: sessionId)
             DispatchQueue.main.async { result(sessionId) }
           } else if call.method == "readPcm16kStream" {
@@ -871,6 +983,7 @@ enum AudioDecoderChannel {
             }
             let decoded = try decodeChunk(
               path: path,
+              track: track,
               startSeconds: startMs.doubleValue / 1000.0,
               durationSeconds: durationMs.doubleValue / 1000.0)
             DispatchQueue.main.async {
@@ -883,14 +996,15 @@ enum AudioDecoderChannel {
             guard let path = arguments["path"] as? String else {
               throw DecodeError.invalidArguments
             }
-            let pcm = try decode(path: path)
+            let pcm = try decode(path: path, track: track, timeRange: nil, allowEmpty: false)
             DispatchQueue.main.async { result(FlutterStandardTypedData(bytes: pcm)) }
           }
         } catch {
           DispatchQueue.main.async {
             result(
               FlutterError(
-                code: "DECODE_FAILED",
+                code: (error as? DecodeError) == .trackUnavailable
+                  ? "AUDIO_TRACK_UNAVAILABLE" : "DECODE_FAILED",
                 message: error.localizedDescription,
                 details: arguments["path"] ?? arguments["sessionId"]))
           }
@@ -917,15 +1031,29 @@ enum AudioDecoderChannel {
     return sessions.removeValue(forKey: id)
   }
 
+  private struct AudioSelection {
+    let index: Int
+    let sourceId: Int32?
+
+    func resolve(in asset: AVAsset) throws -> AVAssetTrack {
+      let tracks = asset.tracks(withMediaType: .audio)
+      guard !tracks.isEmpty else { throw DecodeError.noAudioTrack }
+      // AVFoundation 可能省略不支持的流。顺序不一致时交给 FFmpeg 按原始流序号读。
+      guard tracks.indices.contains(index),
+            sourceId == nil || tracks[index].trackID == sourceId
+      else { throw DecodeError.trackUnavailable }
+      return tracks[index]
+    }
+  }
+
   private final class StreamingDecoder {
     private let reader: AVAssetReader
     private let output: AVAssetReaderAudioMixOutput
     private var reachedEnd = false
 
-    init(path: String, startSeconds: Double = 0) throws {
+    init(path: String, track: AudioSelection, startSeconds: Double = 0) throws {
       let asset = AVURLAsset(url: URL(fileURLWithPath: path))
-      let tracks = asset.tracks(withMediaType: .audio)
-      guard !tracks.isEmpty else { throw DecodeError.noAudioTrack }
+      let audio = try track.resolve(in: asset)
       let assetSeconds = CMTimeGetSeconds(asset.duration)
       reader = try AVAssetReader(asset: asset)
       let settings: [String: Any] = [
@@ -937,7 +1065,7 @@ enum AudioDecoderChannel {
         AVLinearPCMIsBigEndianKey: false,
         AVLinearPCMIsNonInterleaved: false,
       ]
-      output = AVAssetReaderAudioMixOutput(audioTracks: [tracks[0]], audioSettings: settings)
+      output = AVAssetReaderAudioMixOutput(audioTracks: [audio], audioSettings: settings)
       guard reader.canAdd(output) else { throw DecodeError.unsupportedFormat }
       reader.add(output)
       if assetSeconds.isFinite && startSeconds >= assetSeconds {
@@ -989,14 +1117,9 @@ enum AudioDecoderChannel {
     }
   }
 
-  /// 返回 float32 小端字节流；Dart 侧按 `Uint8List` 收下再转成 `Float32List`
-  /// （按字节回传比直接回 `Float32List` 更不依赖 Flutter SDK 版本）。
-  private static func decode(path: String) throws -> Data {
-    return try decode(path: path, timeRange: nil, allowEmpty: false)
-  }
-
   private static func decodeChunk(
     path: String,
+    track: AudioSelection,
     startSeconds: Double,
     durationSeconds: Double
   ) throws -> (pcm: Data, eof: Bool) {
@@ -1008,19 +1131,19 @@ enum AudioDecoderChannel {
     let range = CMTimeRange(
       start: CMTime(seconds: startSeconds, preferredTimescale: 1_000_000),
       duration: CMTime(seconds: durationSeconds, preferredTimescale: 1_000_000))
-    let pcm = try decode(path: path, timeRange: range, allowEmpty: true)
+    let pcm = try decode(path: path, track: track, timeRange: range, allowEmpty: true)
     let eof = assetSeconds.isFinite && startSeconds + durationSeconds >= assetSeconds
     return (pcm, eof)
   }
 
   private static func decode(
     path: String,
+    track: AudioSelection,
     timeRange: CMTimeRange?,
     allowEmpty: Bool
   ) throws -> Data {
     let asset = AVURLAsset(url: URL(fileURLWithPath: path))
-    let tracks = asset.tracks(withMediaType: .audio)
-    guard !tracks.isEmpty else { throw DecodeError.noAudioTrack }
+    let audio = try track.resolve(in: asset)
 
     let reader = try AVAssetReader(asset: asset)
     let settings: [String: Any] = [
@@ -1034,10 +1157,8 @@ enum AudioDecoderChannel {
     ]
     // 用 AudioMix 而不是单轨输出：多声道由 AVFoundation 按标准矩阵混成单声道，
     // 重采样也一并交给它，不自己写插值 —— 这是选原生解码而非纯 Dart 的主要理由。
-    // 但只喂**第一条**音轨：双语 mp4/mkv 有多条音轨，全喂进去会被混成一条，
-    // 拿混音去识别就成了鸡尾酒会。Android 取第一条、Windows 用
-    // FIRST_AUDIO_STREAM、Python 端 ffmpeg 默认选流，三处都是单轨。
-    let output = AVAssetReaderAudioMixOutput(audioTracks: [tracks[0]], audioSettings: settings)
+    // 只混合选中音轨的声道，避免混入另一种语言。
+    let output = AVAssetReaderAudioMixOutput(audioTracks: [audio], audioSettings: settings)
     guard reader.canAdd(output) else { throw DecodeError.unsupportedFormat }
     reader.add(output)
     if let timeRange { reader.timeRange = timeRange }
@@ -1068,6 +1189,7 @@ enum AudioDecoderChannel {
 
   enum DecodeError: LocalizedError {
     case noAudioTrack
+    case trackUnavailable
     case unsupportedFormat
     case copyFailed
     case emptyTrack
@@ -1078,6 +1200,7 @@ enum AudioDecoderChannel {
     var errorDescription: String? {
       switch self {
       case .noAudioTrack: return "文件里没有音轨"
+      case .trackUnavailable: return "系统无法定位所选音轨"
       case .unsupportedFormat: return "系统无法解码该格式（mkv / webm 需先转码）"
       case .copyFailed: return "读取解码结果失败"
       case .emptyTrack: return "音轨为空"

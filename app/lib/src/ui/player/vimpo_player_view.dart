@@ -401,12 +401,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   CinemaCaptionLayout? _measureCaption(
     Segment? current,
+    String? embeddedText,
     SubtitleStyle style,
     VideoSubtitleDisplayMode mode,
     double width,
   ) {
     final key = (
-      current,
+      embeddedText ?? current,
       style,
       mode,
       width,
@@ -422,6 +423,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       _captionLayout = CinemaCaptionLayout.measure(
         context,
         current: current,
+        embeddedText: embeddedText,
         mode: mode,
         style: style,
         width: width,
@@ -442,6 +444,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   bool _needsWindowFit = false;
   Timer? _windowFitTimer;
   Record? _systemPlayback;
+  Record? _nativeControls;
   final _systemClock = Stopwatch();
   Duration _systemPosition = Duration.zero;
   String _pinMode = 'off';
@@ -817,9 +820,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   final RefillGuard _refillGuard = RefillGuard();
   StreamSubscription<String>? _playbackErrorSubscription;
   bool _oscVisible = true;
-  bool _hiddenWhilePaused = false;
+  bool _controlsHidden = false;
+  bool _controlsFading = false;
+  Offset _hiddenPointerTravel = Offset.zero;
   bool _oscHovered = false;
   bool _browsingControls = false;
+  final _rateMenu = MenuController();
   bool _previewingProgress = false;
   Axis? _panAxis;
   Duration? _panTarget;
@@ -1186,7 +1192,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   void _onPlaybackUpdate() {
     if (!mounted) return;
     final bool isPlaying = _controller.playing;
-    if (isPlaying && !_wasPlaying) {
+    if (isPlaying != _wasPlaying && (isPlaying || _controlsHidden)) {
       _revealOsc();
     }
     _wasPlaying = isPlaying;
@@ -1366,7 +1372,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _transcriptSearch.clear();
     _refreshMatches();
     _showSubtitleTiming = false;
-    _hiddenWhilePaused = false;
+    _controlsHidden = false;
+    _controlsFading = false;
     _searchExpanded = false;
     _expandedReader = false;
     _originalWhileReading = false;
@@ -1378,6 +1385,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _studioTimeline = GlobalKey();
     _hideMonitorSubtitles = false;
     _systemPlayback = null;
+    _nativeControls = null;
     if (_nativeWindow) {
       if (_mini && !_audioWindow) unawaited(_setMini(false));
       if (_picture != 'off' && (_audioWindow || path == null)) {
@@ -1728,25 +1736,40 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     return '$minutes:${rem.toString().padLeft(2, '0')}';
   }
 
-  void _togglePausedControls() {
-    if (_controller.playing || _mini || _controller.filePath == null) return;
-    if (_hiddenWhilePaused) {
+  void _toggleControls() {
+    if ((_controller.playing && !_slimControls) ||
+        _mini ||
+        _controller.filePath == null) {
+      return;
+    }
+    if (!_showOsc) {
       _revealOsc();
     } else {
-      _oscHideTimer?.cancel();
-      setState(() {
-        _hiddenWhilePaused = true;
-        _oscHovered = false;
-      });
+      if (_rateMenu.isOpen) _rateMenu.close();
+      _hideControls(manual: true);
     }
+  }
+
+  void _hideControls({bool manual = false}) {
+    _oscHideTimer?.cancel();
+    setState(() {
+      _controlsFading =
+          _slimControls && !MediaQuery.disableAnimationsOf(context);
+      _controlsHidden = manual;
+      _hiddenPointerTravel = Offset.zero;
+      _oscVisible = false;
+      _oscHovered = false;
+      _browsingControls = false;
+    });
   }
 
   void _revealOsc({bool keepVisible = false}) {
     if (!mounted) return;
-    if (!_oscVisible || _hiddenWhilePaused) {
+    if (!_oscVisible || _controlsHidden || _controlsFading) {
       setState(() {
         _oscVisible = true;
-        _hiddenWhilePaused = false;
+        _controlsHidden = false;
+        _controlsFading = false;
       });
     }
     _oscHideTimer?.cancel();
@@ -1754,8 +1777,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (!_browsingControls && _controller.playing && !_oscHovered) {
       _oscHideTimer = Timer(const Duration(milliseconds: 2500), () {
         if (!mounted) return;
-        if (_controller.playing && !_oscHovered && _oscVisible) {
-          setState(() => _oscVisible = false);
+        if (_controller.playing &&
+            !_oscHovered &&
+            _oscVisible &&
+            !_previewingProgress) {
+          _hideControls();
         }
       });
     }
@@ -1836,9 +1862,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _showOsd(CupertinoIcons.time, formatVideoDuration(target));
   }
 
+  String? get _recognitionTrackName => _controller.recognitionTrackName;
+
   Future<void> _startTranscription() async {
     if (_onTranscribe == null || _isTranscribing) return;
     final path = _controller.filePath;
+    final audioIndex = _controller.audioStream?.index;
+    if (_controller.switchingAudio || _controller.noAudio) return;
     final current = _result;
     if (current != null &&
         current.segments.isNotEmpty &&
@@ -1848,7 +1878,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       final replace = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('重新识别整部影片？'),
+          title: Text(
+            _recognitionTrackName == null
+                ? '重新识别整部影片？'
+                : '重新识别$_recognitionTrackName？',
+          ),
           scrollable: true,
           content: Text(
             '当前文稿 · $_currentLanguages · ${current.subtitleCount}\n\n'
@@ -1872,6 +1906,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       if (replace != true ||
           !mounted ||
           path != _controller.filePath ||
+          audioIndex != _controller.audioStream?.index ||
           !identical(_result, current)) {
         return;
       }
@@ -1894,6 +1929,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       widget.onModelSettings!();
       return;
     }
+    if (_controller.switchingAudio ||
+        audioIndex != _controller.audioStream?.index) {
+      return;
+    }
     if (widget.session == null &&
         _controller.selectedEmbeddedSubtitleTrackId != null) {
       unawaited(_controller.selectEmbeddedSubtitleTrack(null));
@@ -1909,6 +1948,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   void _useEmbeddedCaption(String id) {
+    _restoringEmbedded = id;
     _savePlaybackSubtitles(embeddedId: id);
     unawaited(_controller.selectEmbeddedSubtitleTrack(id));
   }
@@ -1993,11 +2033,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   void _adjustSpeed(int direction) {
     final current = _controller.rate;
-    final nearest = cinemaRates.reduce(
-      (a, b) => (a - current).abs() <= (b - current).abs() ? a : b,
-    );
-    final next = cinemaRates.indexOf(nearest) + direction;
-    if (next >= 0 && next < cinemaRates.length) _setSpeed(cinemaRates[next]);
+    final next = direction > 0
+        ? cinemaRates.where((rate) => rate > current).firstOrNull
+        : cinemaRates.reversed.where((rate) => rate < current).firstOrNull;
+    if (next != null) _setSpeed(next);
   }
 
   void _setVideoFit(BoxFit fit) => setState(() => _videoFit = fit);
@@ -2293,8 +2332,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       return;
     }
     final cinema = _mode == VimpoPlayerMode.cinema;
+    if (action == 'toggleControls') {
+      if (cinema) _toggleControls();
+      return;
+    }
     _revealOsc();
     switch (action) {
+      case 'resetControls':
+        if (cinema) _resetControls();
       case 'picture':
         unawaited(_togglePicture());
       case 'pin':
@@ -2373,6 +2418,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         _picture != 'off' ||
         _mini ||
         !_needsWindowFit ||
+        _rateMenu.isOpen ||
         _windowFitTimer != null ||
         _controller.busy ||
         (!_audioWindow && _controller.displayAspectRatio == null)) {
@@ -2382,7 +2428,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     // 合并这一小段内的通知，只按最新的画面尺寸调整一次。
     _windowFitTimer = Timer(const Duration(milliseconds: 150), () {
       _windowFitTimer = null;
-      if (mounted && _needsWindowFit) _fitVideo();
+      // 刚从片库打开就点倍速时，窗口尺寸变化会关闭 MenuAnchor。
+      // 保留这一次适配请求，菜单收起后再按最新视频尺寸执行。
+      if (mounted && _needsWindowFit && !_rateMenu.isOpen) _fitVideo();
     });
   }
 
@@ -2562,16 +2610,18 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     setState(() => _pinMode = mode);
     _showOsd(CupertinoIcons.pin, switch (mode) {
       'playing' => '仅播放时置顶',
-      'always' => _picture == 'off' ? '窗口已置顶' : '退出画中画后置顶',
+      'always' => _picture == 'off' ? '窗口已置顶' : '退出$_pictureName后置顶',
       _ => '已取消置顶',
     });
   }
+
+  String get _pictureName => _picture == 'floating' ? '视频小窗' : '画中画';
 
   String get _pictureLabel => _audioWindow
       ? '音频迷你播放器'
       : switch (_picture) {
           'starting' => '取消进入画中画',
-          'active' => '退出画中画',
+          'active' || 'floating' => '退出$_pictureName',
           _ => '进入画中画',
         };
 
@@ -2614,13 +2664,15 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     _controller.position - _subtitleOffset,
   );
 
-  String _captionForPicture(Segment? current) => current == null
-      ? ''
-      : subtitleTextForSegment(
-          current,
-          _overlayMode,
-          order: _subtitleStyle.bilingualOrder,
-        );
+  String _captionForPicture(Segment? current) =>
+      _controller.embeddedSubtitleText ??
+      (current == null
+          ? ''
+          : subtitleTextForSegment(
+              current,
+              _overlayMode,
+              order: _subtitleStyle.bilingualOrder,
+            ));
 
   void _syncPictureCaption(Segment? current) {
     final text = _captionForPicture(current);
@@ -2630,9 +2682,17 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   void _onPictureChanged(Object? state) {
-    setState(() => _picture = state == 'active' ? 'active' : 'off');
+    setState(() {
+      _picture = switch (state) {
+        'active' => 'active',
+        'floating' => 'floating',
+        _ => 'off',
+      };
+    });
     if (_picture == 'off') _scheduleWindowFit();
-    if (state == 'unavailable') {
+    if (state == 'floating') {
+      _showOsd(CupertinoIcons.rectangle_on_rectangle, '系统画中画未响应，已打开视频小窗');
+    } else if (state == 'unavailable') {
       _showOsd(CupertinoIcons.rectangle_on_rectangle, '当前画面无法使用画中画，可选择窗口置顶');
     }
     _revealOsc();
@@ -2772,6 +2832,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         HardwareKeyboard.instance.isMetaPressed ||
         HardwareKeyboard.instance.isControlPressed;
     if (ModalRoute.of(context)?.isCurrent == true) {
+      // 组合键也可能由 Flutter 直接收到，避免把系统全屏键当成文稿查找。
+      if (_nativeWindow &&
+          key == LogicalKeyboardKey.keyF &&
+          HardwareKeyboard.instance.isMetaPressed &&
+          HardwareKeyboard.instance.isControlPressed &&
+          !shift &&
+          !HardwareKeyboard.instance.isAltPressed) {
+        if (isDown) unawaited(_toggleFullscreen());
+        return true;
+      }
       if (command &&
           !shift &&
           key == LogicalKeyboardKey.keyF &&
@@ -2934,6 +3004,18 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     if (_mode == VimpoPlayerMode.studio &&
         _studioTimeline.currentState != null) {
       final timeline = _studioTimeline.currentState!;
+      // macOS 辅助键盘可能只传来大写字符，没有独立的 Shift 按下事件。
+      // 大写锁定下的普通 I 仍只标记入点。
+      final uppercaseI =
+          Platform.isMacOS &&
+          event.character == 'I' &&
+          !HardwareKeyboard.instance.lockModesEnabled.contains(
+            KeyboardLockMode.capsLock,
+          );
+      if (key == LogicalKeyboardKey.keyI && (shift || uppercaseI)) {
+        timeline.selectFrame();
+        return true;
+      }
       if (key == LogicalKeyboardKey.equal ||
           key == LogicalKeyboardKey.add ||
           key == LogicalKeyboardKey.numpadAdd) {
@@ -2975,8 +3057,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       return true;
     }
     if (_mode == VimpoPlayerMode.cinema) {
-      if (key == LogicalKeyboardKey.keyH && !_mini && !controller.playing) {
-        _togglePausedControls();
+      if (key == LogicalKeyboardKey.keyH &&
+          !_mini &&
+          (_slimControls || !controller.playing)) {
+        _toggleControls();
         return true;
       }
       if (key == LogicalKeyboardKey.keyS) {
@@ -3033,17 +3117,28 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   // 系统返回和 Esc 共用逐层退出逻辑，不让返回手势直接结束 Activity。
   bool _dismissPlayerLayer() {
-    if (!_miniTranscript &&
+    if (_rateMenu.isOpen) {
+      _rateMenu.close();
+    } else if (_mode == VimpoPlayerMode.studio &&
+        (_studioTimeline.currentState?.cancelEdit() ?? false)) {
+      return true;
+    } else if (!_miniTranscript &&
         _panel == _CinemaPanel.transcript &&
         _narrowReader &&
         _expandedReader) {
       _setReaderExpanded(false);
     } else if (_panel != null) {
       _closePanel();
+    } else if (_mode == VimpoPlayerMode.studio &&
+        !_lastSidebarWide &&
+        _sidebarOpen) {
+      setState(() => _sidebarOpen = false);
     } else if (_selectionPlayback != null || _loopSentence != null) {
       _stopPreview(pause: _selectionPlayback != null);
     } else if (_mini) {
       unawaited(_setMini(false));
+    } else if (_controlsHidden && _slimControls) {
+      _revealOsc();
     } else if (_isFullscreen) {
       unawaited(_toggleFullscreen());
     } else if (_browsingControls && _controller.playing) {
@@ -3116,7 +3211,34 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     );
   }
 
+  // 只在影院控件状态改变时同步 AppKit，不跟随每次播放进度通知。
+  void _syncNativeControls() {
+    if (!_nativeWindow || _controller.filePath == null) return;
+    final active =
+        _mode == VimpoPlayerMode.cinema &&
+        _slimControls &&
+        !_mini &&
+        _picture == 'off' &&
+        !_controller.networkFailed &&
+        ModalRoute.isCurrentOf(context) == true;
+    final hidden = active && !_showOsc;
+    final hideButtons = hidden && _panel == null && !_isFullscreen;
+    final moved = active && _controlsAnchor != null;
+    final next = (active, hidden, hideButtons, moved);
+    if (_nativeControls == next) return;
+    _nativeControls = next;
+    unawaited(
+      _window.invokeMethod<void>('playerControls', {
+        'active': active,
+        'hidden': hidden,
+        'hideButtons': hideButtons,
+        'moved': moved,
+      }),
+    );
+  }
+
   Widget _buildPlayer() {
+    _syncNativeControls();
     if (_mini) return _buildMiniPlayer();
     final current = _currentSubtitle;
     if (_picture != 'off') _syncPictureCaption(current);
@@ -3129,7 +3251,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           if (cinema) {
             return _buildCinemaSurface(current, box.biggest, empty: empty);
           }
-          _syncSidebarForWidth(box.maxWidth);
+          _syncSidebar(box.biggest);
           return Column(
             children: [
               _buildTopBar(),
@@ -3205,8 +3327,10 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
           : null,
       onJump: _controller.duration > Duration.zero ? _jumpToTime : null,
       onHideControls:
-          cinema && !_controller.playing && _controller.filePath != null
-          ? _togglePausedControls
+          cinema &&
+              (_slimControls || !_controller.playing) &&
+              _controller.filePath != null
+          ? _toggleControls
           : null,
       onTranscribe: (_result?.length ?? 0) == 0 &&
               !_isTranscribing &&
@@ -3282,8 +3406,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     }),
   );
 
-  void _syncSidebarForWidth(double width) {
-    final bool isWide = width >= 700;
+  void _syncSidebar(Size size) {
+    final isWide =
+        size.width >= 700 && (!Platform.isMacOS || size.height >= 350);
     if (_sidebarSynced && isWide == _lastSidebarWide) return;
     _sidebarSynced = true;
     _lastSidebarWide = isWide;
@@ -3306,11 +3431,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
   }
 
   bool get _showOsc =>
-      !_hiddenWhilePaused &&
+      !_controlsHidden &&
       (!_controller.playing ||
           MediaQuery.accessibleNavigationOf(context) ||
           _oscVisible ||
           _oscHovered ||
+          _rateMenu.isOpen ||
           _previewingProgress);
 
   void _updatePan(PointerPanZoomUpdateEvent event) {
@@ -3345,14 +3471,41 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   void _setControlsHovered(bool hovered) {
     _oscHovered = hovered;
-    if (!hovered && _hiddenWhilePaused) return;
+    if (!hovered && _controlsHidden) return;
     _revealOsc();
   }
 
+  void _onStageHover(PointerHoverEvent event) {
+    // 手动净屏后忽略指针微抖，移动鼠标、Tab 或再按 H 都能立即唤回。
+    if (_controlsHidden && _slimControls) {
+      _hiddenPointerTravel += event.delta;
+      if (_hiddenPointerTravel.distance < 6 && event.localPosition.dy > 44) {
+        return;
+      }
+    }
+    _revealOsc();
+  }
+
+  void _resetControls() {
+    _dragOffset = null;
+    setState(() => _controlsAnchor = null);
+  }
+
+  bool get _slimControls => Platform.isMacOS && !_audioWindow;
+
   void _moveControls(Size size, Offset delta) {
     final reading = _panel == _CinemaPanel.transcript;
-    final rect = CinemaControls.bounds(size, _controlsAnchor, reading: reading);
-    final travel = CinemaControls.movement(size, reading: reading);
+    final rect = CinemaControls.bounds(
+      size,
+      _controlsAnchor,
+      reading: reading,
+      slim: _slimControls,
+    );
+    final travel = CinemaControls.movement(
+      size,
+      reading: reading,
+      slim: _slimControls,
+    );
     final raw = (_dragOffset ?? rect.topLeft - const Offset(12, 48)) + delta;
     final point = Offset(
       raw.dx.clamp(0.0, travel.dx),
@@ -3369,16 +3522,11 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   void _toggleTouchControls() {
     if (!_controller.playing) {
-      _togglePausedControls();
+      _toggleControls();
     } else if (!_showOsc || MediaQuery.accessibleNavigationOf(context)) {
       _revealOsc();
     } else {
-      _oscHideTimer?.cancel();
-      setState(() {
-        _oscVisible = false;
-        _oscHovered = false;
-        _browsingControls = false;
-      });
+      _hideControls();
     }
   }
 
@@ -3511,6 +3659,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       _controlsAnchor,
       reading: reading,
       mobile: Platform.isAndroid,
+      slim: _slimControls,
     );
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final loop =
@@ -3567,8 +3716,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     final mode = _readingOriginal && current?.text.trim().isNotEmpty == true
         ? VideoSubtitleDisplayMode.original
         : _overlayMode;
-    final caption = _measureCaption(current, style, mode, available.width);
-    // 内嵌字幕由播放器自行排版，拖动时也为中英两行留出空间。
+    final embeddedText = video.embeddedSubtitleText;
+    final localCue = embeddedText == null ? current : null;
+    final caption = _measureCaption(
+      localCue,
+      embeddedText,
+      style,
+      mode,
+      available.width,
+    );
+    // 手机端仍由播放器自行排版，拖动时也为中英两行留出空间。
     final embedded = mobile && video.selectedEmbeddedSubtitleTrackId != null;
     final height = caption?.height ?? (embedded ? 72.0 : 0.0);
     final spacing = reading ? 7.0 : (available.height * .026).clamp(5.0, 16.0);
@@ -3583,14 +3740,17 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       SubtitlePosition.top => above < needed && below > above,
     };
     // 音频播放时保持标题和波形位置稳定，控制栏淡出不挪动当前台词。
-    final avoidBar = hasControls && (show || audio);
-    // 缩略图优先放在字幕另一侧。没有足够空间就退为时间提示。
+    final avoidBar = hasControls && (show || audio || _controlsFading);
+    // Mac 视频先固定字幕，其他布局仍在同侧预留预览高度。
     final freeAbove = above - (drawBelow ? 0 : needed);
     final freeBelow = below - (drawBelow ? needed : 0);
     final previewBelow = freeBelow > freeAbove;
     final previewRoom = math.max(0.0, math.max(freeAbove, freeBelow) - 6);
     final previewSpace =
-        _previewingProgress && previewBelow == drawBelow && previewRoom >= 52
+        !_slimControls &&
+            _previewingProgress &&
+            previewBelow == drawBelow &&
+            previewRoom >= 52
         ? video.isLocalAudioOnly || video.isRemote || previewRoom < 84
               ? 52.0
               : math.min(previewRoom, 136.0)
@@ -3617,7 +3777,27 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     } else if (style.position == SubtitlePosition.top) {
       top += math.min(12.0, math.max(0.0, subtitleHeight - height));
     }
+    final captionArea = Rect.fromLTRB(
+      0,
+      top,
+      available.width,
+      size.height - bottom,
+    );
+    final preview = _slimControls
+        ? CinemaScrubber.placePreview(
+            controls: controls,
+            top: titleHeight,
+            bottom: available.height,
+            caption: caption == null || captionArea.isEmpty
+                ? null
+                : style.position.alignment.inscribe(
+                    Size(available.width, math.min(height, captionArea.height)),
+                    captionArea,
+                  ),
+          )
+        : null;
     bool scrollableCaption(Offset point) =>
+        embeddedText == null &&
         height > size.height - top - bottom &&
         point.dy >= top &&
         point.dy <= size.height - bottom &&
@@ -3642,7 +3822,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
       cursor: show || _panel != null
           ? MouseCursor.defer
           : SystemMouseCursors.none,
-      onHover: (_) => _revealOsc(),
+      onHover: _onStageHover,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -3700,13 +3880,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                     onRetryNetwork: _retryNetworkPlayback,
                     backgroundColor: Colors.black,
                     controller: video,
-                    current: current,
-                    onSubtitleTap: current == null
+                    showEmbeddedSubtitles: embeddedText == null,
+                    current: localCue,
+                    onSubtitleTap: localCue == null
                         ? null
-                        : () => _jumpToSentence(current),
-                    onSubtitleDoubleTap: current == null
+                        : () => _jumpToSentence(localCue),
+                    onSubtitleDoubleTap: localCue == null
                         ? null
-                        : () => _jumpToSentence(current, loop: true),
+                        : () => _jumpToSentence(localCue, loop: true),
                     style: style,
                     cinemaCaption: caption,
                     videoAlignment: alignment,
@@ -3741,7 +3922,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 ),
               ),
             ),
-          if (_picture == 'active' && hasRoom)
+          if ((_picture == 'active' || _picture == 'floating') && hasRoom)
             Positioned.fill(
               right: panelWidth,
               child: Stack(
@@ -3763,7 +3944,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          video.playing ? '正在使用画中画播放' : '画中画已暂停',
+                          video.playing
+                              ? '正在使用$_pictureName播放'
+                              : '$_pictureName已暂停',
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 13,
@@ -3772,7 +3955,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         const SizedBox(height: 14),
                       ],
                       Tooltip(
-                        message: '退出画中画 (⇧⌘P)',
+                        message: '$_pictureLabel (⇧⌘P)',
                         child: TextButton(
                           key: const Key('pictureReturn'),
                           onPressed: _togglePicture,
@@ -3891,6 +4074,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                   // 淡出时保留语义节点，避免系统丢失正在访问的播放控件。
                   alwaysIncludeSemantics: true,
                   opacity: show ? 1 : 0,
+                  onEnd: () {
+                    // 淡出完全结束后字幕才可回到底部，避免短暂压在半透明按钮下。
+                    if (!show && _controlsFading) {
+                      setState(() => _controlsFading = false);
+                    }
+                  },
                   duration: reducedMotion
                       ? Duration.zero
                       : Duration(milliseconds: show ? 125 : 220),
@@ -3914,12 +4103,14 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           mobile: Platform.isAndroid,
                           video: video,
                           onMove: (delta) => _moveControls(available, delta),
-                          onReset: () => setState(() => _controlsAnchor = null),
+                          onReset: _resetControls,
                           onSeekBy: _seekBy,
                           onPlayPause: _playPause,
                           onMute: _toggleMute,
                           onVolume: _changeVolume,
                           onRate: _setSpeed,
+                          rateMenu: _rateMenu,
+                          onRateMenuClosed: _scheduleWindowFit,
                           onJump: _jumpToTime,
                           onCaptions: _toggleSubtitleMode,
                           captionLabel:
@@ -3938,8 +4129,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           fullscreen: _isFullscreen,
                           scrubber: CinemaScrubber(
                             key: ValueKey(video.filePath),
-                            previewBelow: previewBelow,
-                            previewRoom: previewRoom,
+                            previewBelow: preview?.below ?? previewBelow,
+                            previewRoom: preview?.room ?? previewRoom,
+                            previewOffset: preview?.offset,
                             localVideo: video.isRemote || video.isLocalAudioOnly
                                 ? null
                                 : video.filePath,
@@ -3947,7 +4139,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             directory: _framesDirectory,
                             onPreview: (active) {
                               setState(() => _previewingProgress = active);
-                              _revealOsc();
+                              if (!_controlsHidden) _revealOsc();
                             },
                             duration: video.duration,
                             position: video.position,
@@ -4103,10 +4295,35 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
         final side = overlay
             ? math.min(334.0, box.maxWidth)
             : _studioSidebarWidth.clamp(292.0, maxSide);
-        final maxHeight = math.min(440.0, math.max(160.0, box.maxHeight - 192));
-        final height =
-            (_studioTimelineHeight ?? (box.maxHeight * .45).clamp(226.0, 298.0))
-                .clamp(160.0, maxHeight);
+        // 低矮窗口优先让两排剪辑按钮留在首屏。缩小窗口只限制显示高度，
+        // 不覆盖用户在大窗口中拖出的时间轴高度。
+        final short = Platform.isMacOS && !empty && box.maxHeight < 420;
+        final available = box.maxHeight - 8; // 除去可拖动的分隔线
+        final minHeight = short ? (available * .45).clamp(73.0, 160.0) : 160.0;
+        final maxHeight = short
+            ? math.max(
+                minHeight,
+                _sidebarOpen && !overlay
+                    ? math.min(available * .60, available - 160)
+                    : available * .60,
+              )
+            : (box.maxHeight - 192).clamp(160.0, 440.0);
+        final preferred = short
+            ? available * .56
+            : (box.maxHeight * .45).clamp(226.0, 298.0);
+        final height = (_studioTimelineHeight ?? preferred).clamp(
+          minHeight,
+          maxHeight,
+        );
+        final monitorHeight = empty ? box.maxHeight : available - height;
+        final extendPanel = short && _sidebarOpen && monitorHeight < 158;
+        final inspector = _sidebarOpen
+            ? Material(
+                key: const Key('studioInspector'),
+                color: StudioColors.chromePanel,
+                child: _transcriptPanel(current),
+              )
+            : null;
         final surface = Column(
           children: [
             Expanded(
@@ -4119,7 +4336,9 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                       key: const Key('studioMonitor'),
                       child: ColoredBox(
                         color: Colors.black,
-                        child: empty ? _emptyPlayer() : _studioMonitor(current),
+                        child: empty
+                            ? _emptyPlayer()
+                            : _studioMonitor(current, monitorHeight),
                       ),
                     ),
                   ),
@@ -4140,17 +4359,13 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                             setState(() => _studioSidebarWidth = 334),
                       ),
                     ),
-                  if (_sidebarOpen)
+                  if (inspector != null && !extendPanel)
                     Positioned(
-                      key: const Key('studioInspector'),
                       top: 0,
                       bottom: 0,
                       right: 0,
                       width: side,
-                      child: Material(
-                        color: StudioColors.chromePanel,
-                        child: _transcriptPanel(current),
-                      ),
+                      child: inspector,
                     ),
                 ],
               ),
@@ -4160,7 +4375,7 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                 vertical: false,
                 onDrag: (delta) => setState(
                   () => _studioTimelineHeight = (height - delta).clamp(
-                    160.0,
+                    minHeight,
                     maxHeight,
                   ),
                 ),
@@ -4170,7 +4385,23 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             ],
           ],
         );
-        if (box.maxHeight >= 352 || empty) return surface;
+        if (extendPanel && inspector != null) {
+          // 极矮的监看区放不下文稿搜索和列表，展开时借用轨道区域。
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              surface,
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: box.maxHeight >= 210 ? 40 : 0,
+                width: side,
+                child: inspector,
+              ),
+            ],
+          );
+        }
+        if (short || box.maxHeight >= 352 || empty) return surface;
         // 极矮窗口也保留可以操作的轨道和文稿区域。
         return SingleChildScrollView(
           child: SizedBox(height: 352, child: surface),
@@ -4179,8 +4410,16 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
     );
   }
 
-  Widget _studioMonitor(Segment? segment) {
+  Widget _studioMonitor(Segment? segment, double height) {
     final current = _hideMonitorSubtitles ? null : segment;
+    final compact = Platform.isMacOS && height < 200;
+    // 影院的底距可能比整个监看区还高。只限制此处的显示副本，
+    // 窗口极矮时给双语保留两行文字的空间。
+    final style = _effectiveSubtitleStyle;
+    final margin = compact ? math.min(8.0, height * .05) : height * .45;
+    final inset = compact
+        ? math.min(height * .56, math.max(height * .28, height - 48))
+        : 0.0;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -4195,7 +4434,17 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
             onSubtitleDoubleTap: current == null
                 ? null
                 : () => _jumpToSentence(current, loop: true),
-            style: _effectiveSubtitleStyle,
+            style: Platform.isMacOS && style.bottomMargin > margin
+                ? style.copyWith(bottomMargin: margin)
+                : style,
+            compactSubtitles: compact,
+            subtitleInsets: switch (style.position) {
+              SubtitlePosition.bottom => EdgeInsets.only(top: inset),
+              SubtitlePosition.top => EdgeInsets.only(bottom: inset),
+              SubtitlePosition.center => EdgeInsets.symmetric(
+                vertical: inset / 2,
+              ),
+            },
             showEmbeddedSubtitles: !_hideMonitorSubtitles,
             displayMode: _hideMonitorSubtitles
                 ? VideoSubtitleDisplayMode.off
@@ -4554,16 +4803,25 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
 
   Widget _buildTranscriptTabContent(Segment? current, {required bool compact}) {
     final segments = _result?.segments ?? const <Segment>[];
+    final embedded = _controller.selectedEmbeddedSubtitleTrackId != null;
     final recognizing = widget.session?.recognition != null;
     final failure = widget.session?.recognitionError;
     final language = widget.recognitionLanguage;
-    final recognitionHint = widget.modelProgressLabel ?? failure ??
+    final track = _recognitionTrackName;
+    final localOnly =
+        _itemDirectory == null ||
+        track != null && _controller.audioStream?.index != 0;
+    final recognitionHint = _controller.noAudio
+        ? '影片没有音轨，可以导入字幕文件'
+        : _controller.audioStream == null
+        ? '暂时无法确定音轨，请在音频设置中选择音轨'
+        : widget.modelProgressLabel ?? failure ??
         (!widget.modelReady
             ? '首次使用需准备模型，也可以直接导入字幕'
             : language == null
             ? null
             : '本机处理  ·  $language\n'
-              '${_itemDirectory == null ? '完成后缓存到本机' : '完成后写入影视库'}，可另行导出');
+              '${localOnly ? '完成后缓存到本机' : '完成后写入影视库'}，可另行导出');
     return Column(
       children: [
         if (segments.isNotEmpty) _readerToolbar(compact: compact),
@@ -4646,6 +4904,8 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                           ? '打开影片后查看文稿'
                           : failure != null
                           ? '本地识别未完成'
+                          : embedded
+                          ? '已启用内嵌字幕'
                           : '当前影片暂无字幕',
                       style: TextStyle(
                         fontSize: 14,
@@ -4653,12 +4913,29 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                         color: StudioColors.textPrimary,
                       ),
                     ),
+                    if (embedded && failure == null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _controller.isRemote
+                            ? '内嵌字幕随画面显示，暂不提供逐句文稿。'
+                            : _onTranscribe == null
+                            ? '导入字幕后可查找台词、逐句跳转。'
+                            : '识别或导入字幕后可查找台词、逐句跳转。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: StudioColors.textSecondary,
+                        ),
+                      ),
+                    ],
                     if (_controller.filePath != null &&
                         !_controller.isRemote) ...[
                       if (recognitionHint != null) ...[
                         const SizedBox(height: 6),
                         Text(
-                          recognitionHint,
+                          track == null
+                              ? recognitionHint
+                              : '$track\n$recognitionHint',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 12,
@@ -4679,6 +4956,12 @@ class _VimpoPlayerViewState extends State<VimpoPlayerView> {
                                 ? '开始识别字幕'
                                 : '重试识别',
                           ),
+                        ),
+                      if (failure != null &&
+                          widget.session?.onDiagnostics != null)
+                        TextButton(
+                          onPressed: widget.session!.onDiagnostics,
+                          child: const Text('识别详情…'),
                         ),
                       if (failure != null &&
                           widget.modelReady &&

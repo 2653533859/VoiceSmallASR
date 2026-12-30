@@ -136,10 +136,33 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(video.playing, isFalse);
     expect(back, findsNothing);
+    if (testWindow &&
+        await window.invokeMethod<bool>('isFullscreen') == false) {
+      expect(
+        (await window.invokeMapMethod('windowState'))!['buttonsHidden'],
+        isTrue,
+      );
+    }
     await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
     await until(() => back.evaluate().isNotEmpty, '暂停时恢复控制栏');
+    if (testWindow &&
+        await window.invokeMethod<bool>('isFullscreen') == false) {
+      expect(
+        (await window.invokeMapMethod('windowState'))!['buttonsHidden'],
+        isFalse,
+      );
+      debugPrint('原生窗口按钮跟随暂停净屏隐藏及恢复');
+    }
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await until(() => video.playing, '继续播放');
+    if (Platform.isMacOS) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(back, findsNothing);
+      expect(video.playing, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await until(() => back.evaluate().isNotEmpty, '播放中 H 净屏、Esc 唤回');
+    }
     await until(() => back.evaluate().isEmpty, '隐藏顶栏');
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: const Offset(100, 150));
@@ -204,7 +227,9 @@ void main() {
     final hud = find.byKey(const Key('cinemaControls'));
     final original = tester.getRect(hud);
     final grab = original.topCenter + const Offset(0, 6);
-    await tester.dragFrom(grab, const Offset(74, -128));
+    await mouse.down(grab);
+    await mouse.moveBy(const Offset(74, -128));
+    await mouse.up();
     await tester.pump();
     final moved = tester.getRect(hud);
     expect(moved.top, lessThan(original.top - 70));
@@ -247,17 +272,130 @@ void main() {
       await until(() => video.audioTrackId == null, '自动选择音轨');
       await tap(find.text('字幕'));
       final sub = video.embeddedSubtitleTracks.first;
-      await tap(find.textContaining(sub.title ?? '字幕轨 ${sub.id}').first);
+      final panel = find.byKey(const Key('cinemaPanelPosition'));
+      Future<void> tapSubtitleOption(Finder target) async {
+        final option = find.descendant(of: panel, matching: target);
+        // 矮窗口的字幕轨可能在列表可见区域之外，尚未创建。
+        if (option.hitTestable().evaluate().isEmpty) {
+          final list = find.descendant(
+            of: panel,
+            matching: find.byType(ListView),
+          );
+          await tester.scrollUntilVisible(
+            option,
+            120,
+            scrollable: find
+                .descendant(of: list, matching: find.byType(Scrollable))
+                .first,
+            maxScrolls: 8,
+          );
+          await tester.pump(const Duration(milliseconds: 150));
+        }
+        await tap(option.hitTestable().first);
+      }
+
+      // 仅在给定文字轨台词位置时检查排版，兼容无文字的图形字幕测试片。
+      final cueMs = int.tryParse(
+        Platform.environment['VSASR_TEST_CUE_MS'] ?? '',
+      );
+      if (Platform.isMacOS && cueMs != null) {
+        await video.seek(Duration(milliseconds: cueMs));
+        await until(() => !video.seeking, '暂停定位到内嵌台词区间');
+      }
+      final beforeTrack = video.actualPosition;
+      await tapSubtitleOption(
+        find.textContaining(sub.title ?? '字幕轨 ${sub.id}'),
+      );
       await until(
         () => video.selectedEmbeddedSubtitleTrackId == sub.id,
         '启用内嵌字幕',
       );
       expect(find.text('双语'), findsNothing);
-      await tap(find.text('关闭内嵌字幕'));
+      if (Platform.isMacOS && cueMs != null) {
+        final plate = find.byKey(const Key('playerSubtitlePlate'));
+        await until(
+          () =>
+              !video.seeking &&
+              video.embeddedSubtitleText?.isNotEmpty == true &&
+              plate.evaluate().isNotEmpty,
+          '暂停选轨后直接显示内嵌台词',
+        );
+        expect(video.playing, isFalse);
+        expect(video.actualPosition, beforeTrack);
+        expect(tester.getRect(plate).overlaps(tester.getRect(panel)), isFalse);
+        await tap(find.byKey(const Key('cinemaClosePanel')));
+        final fixed = tester.getRect(plate);
+        final position = video.actualPosition;
+        expect(fixed.overlaps(tester.getRect(hud)), isFalse);
+        await mouse.moveTo(tester.getCenter(find.byType(CinemaScrubber)));
+        final frame = find.byKey(const Key('cinemaThumbnail'));
+        await until(() => frame.evaluate().isNotEmpty, '内嵌字幕悬停预览');
+        final time = find.byKey(const Key('cinemaPreviewTime'));
+        for (final view in [frame, time]) {
+          expect(tester.getRect(view).overlaps(fixed), isFalse);
+          expect(tester.getRect(view).overlaps(tester.getRect(hud)), isFalse);
+        }
+        expect(tester.getRect(plate), fixed);
+        String band(Rect rect) =>
+            '${rect.top.toStringAsFixed(1)}–${rect.bottom.toStringAsFixed(1)}';
+        debugPrint(
+          '纵向范围 · 内嵌字幕 ${band(fixed)} · 缩略图 ${band(tester.getRect(frame))} · 控制栏 ${band(tester.getRect(hud))}',
+        );
+        await mouse.moveTo(const Offset(100, 140));
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+        await until(
+          () => tester.getRect(plate).bottom > fixed.bottom,
+          '浮栏淡出后字幕回到底部',
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+        await until(() => tester.getRect(plate) == fixed, '恢复浮栏后字幕让位');
+        expect(video.actualPosition, position);
+        expect(video.playing, isFalse);
+        await tester.binding.setSurfaceSize(const Size(320, 180));
+        try {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          final small = tester.getRect(plate);
+          final lines = find.descendant(
+            of: plate,
+            matching: find.text(video.embeddedSubtitleText!),
+          );
+          final box = tester.renderObject<RenderBox>(lines.last);
+          final painted = MatrixUtils.transformRect(
+            box.getTransformTo(null),
+            Offset.zero & box.size,
+          );
+          expect(small.inflate(1).contains(painted.topLeft), isTrue);
+          expect(small.inflate(1).contains(painted.bottomRight), isTrue);
+          expect(small.overlaps(tester.getRect(hud)), isFalse);
+          await mouse.moveTo(tester.getCenter(find.byType(CinemaScrubber)));
+          await until(() => time.evaluate().isNotEmpty, '小窗口进度时码预览');
+          expect(frame, findsNothing);
+          expect(tester.getRect(time).overlaps(small), isFalse);
+          expect(tester.getRect(plate), small);
+          await mouse.moveTo(const Offset(100, 70));
+        } finally {
+          await tester.binding.setSurfaceSize(null);
+          await tester.pump();
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+        await until(
+          () => find.text('已启用内嵌字幕').evaluate().isNotEmpty,
+          '文稿区正确区分内嵌字幕与可查找的文稿',
+        );
+        expect(find.text('当前影片暂无字幕'), findsNothing);
+        expect(tester.getRect(plate).overlaps(tester.getRect(panel)), isFalse);
+        await tap(find.byKey(const Key('cinemaClosePanel')));
+        await tap(find.byKey(const Key('cinemaSettings')));
+        await tap(find.text('字幕'));
+      }
+      await tapSubtitleOption(find.text('关闭内嵌字幕'));
       await until(
         () => video.selectedEmbeddedSubtitleTrackId == null,
         '无文稿时关闭内嵌字幕',
       );
+      expect(find.byKey(const Key('playerSubtitlePlate')), findsNothing);
       await tap(find.byKey(const Key('cinemaClosePanel')));
     }
     if (testWindow) {
@@ -577,6 +715,9 @@ void main() {
         '批量拖入后播放首项',
       );
       expect(video.displayAspectRatio, isNull);
+      expect(video.isLocalAudioOnly, isTrue);
+      // mpv 事件可能在上一帧绘制后到达。先核对媒体类型，再检查下一帧的实际画面。
+      await tester.pump();
       expect(find.byKey(const Key('audioBackdrop')), findsOneWidget);
       expect(
         controller.result?.segments ?? [],
@@ -608,7 +749,10 @@ void main() {
             controller.result?.segments.single.text == '外挂字幕示例',
         '从队列切回原片后恢复该片外挂',
       );
+      expect(video.isLocalAudioOnly, isFalse);
+      await tester.pump();
       expect(find.byKey(const Key('audioBackdrop')), findsNothing);
+      debugPrint('音频切回视频后下一帧已移除波形背景');
       await video.pause();
       await until(() => !video.playing && !video.seeking, '续播定位完成并暂停准备追加');
       // mpv 在暂停事件之后还会报告最后一帧的精确时间。先让该帧到达，

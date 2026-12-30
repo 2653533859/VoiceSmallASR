@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/translation/api_provider.dart';
@@ -328,6 +329,16 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
     final source = editor.result;
     final path = controller.filePath;
     final video = widget.videoController;
+    final followAudio = Platform.isMacOS && video.filePath == path;
+    final audio = followAudio
+        ? video.audioStream
+        : const AudioStreamSelection();
+    if (audio == null || video.switchingAudio) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(video.noAudio ? '影片没有可识别的音轨' : '请在音轨就绪后重试')),
+      );
+      return;
+    }
     final double? mediaDuration =
         video.filePath == path && video.duration > Duration.zero
         ? video.duration.inMicroseconds / 1000000
@@ -337,6 +348,8 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
       barrierDismissible: false,
       builder: (_) => RangeRetranscriptionDialog(
         controller: controller,
+        audioTrack: audio,
+        audioTrackName: followAudio ? video.recognitionTrackName : null,
         initial: source,
         mediaDuration: mediaDuration,
         position:
@@ -347,6 +360,7 @@ class _StudioWorkspaceState extends State<StudioWorkspace> {
     if (!mounted || replacement == null) return;
     if (!identical(editor, _editor) ||
         !identical(source, editor.result) ||
+        (followAudio && audio.index != video.audioStream?.index) ||
         path != controller.filePath ||
         controller.busy) {
       ScaffoldMessenger.of(context)

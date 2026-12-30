@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/diagnostics/recognition_failure.dart';
 import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
@@ -274,7 +275,7 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
         return null;
       }
       task.phase = LibraryAutoPhase.failed;
-      task.errorText = error.toString();
+      task.errorText = RecognitionFailure.from(error).message;
       task.progress = null;
       rethrow;
     } finally {
@@ -415,7 +416,7 @@ class LibraryAutoTranscribeController extends ChangeNotifier {
           task.progress = 1;
         } on Object catch (error) {
           task.phase = LibraryAutoPhase.failed;
-          task.errorText = error.toString();
+          task.errorText = RecognitionFailure.from(error).message;
           task.progress = null;
         }
         notifyListeners();

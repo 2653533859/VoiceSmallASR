@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
@@ -136,6 +137,7 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView>
             c.stage == JobStage.managingModel ||
             c.stage == JobStage.preparingModel;
         final model = c.currentModel;
+        final appleSilicon = Abi.current() == Abi.macosArm64;
         final current = model.displayName;
         final scan = c.currentInspection;
         final repair = scan?.repair ?? false;
@@ -371,7 +373,9 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView>
                                 ),
                               ),
                               Text(
-                                '通常选择 2 到 4 个线程',
+                                appleSilicon
+                                    ? '边看边识别建议 2 线程，整片提速可选 4 线程'
+                                    : '通常选择 2 到 4 个线程',
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: StudioColors.warmTextFaint,
@@ -390,6 +394,44 @@ class _VimpoSpeechSettingsViewState extends State<VimpoSpeechSettingsView>
                         ),
                       ],
                     ),
+                    if (appleSilicon) ...[
+                      const SizedBox(height: 10),
+                      IgnorePointer(
+                        ignoring: locked,
+                        child: CupertinoSlidingSegmentedControl<int>(
+                          key: const Key('macRecognitionThreads'),
+                          groupValue: _threads == 2 || _threads == 4
+                              ? _threads
+                              : null,
+                          backgroundColor: StudioColors.chromeFill,
+                          thumbColor: StudioColors.surfaceElevated,
+                          onValueChanged: (value) {
+                            if (locked || value == null || value == _threads) {
+                              return;
+                            }
+                            setState(() => _threads = value);
+                            unawaited(_saveSetting());
+                          },
+                          children: {
+                            for (final n in [2, 4])
+                              n: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 5,
+                                ),
+                                child: Text(
+                                  n == 2 ? '均衡 · 2 线程' : '提速 · 4 线程',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: locked || n != _threads
+                                        ? StudioColors.textSecondary
+                                        : StudioColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                          },
+                        ),
+                      ),
+                    ],
                     Slider(
                       value: _threads.toDouble(),
                       min: 1,

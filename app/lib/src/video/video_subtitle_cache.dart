@@ -26,6 +26,7 @@ String localSubtitleCacheScope(AsrConfig config) => sha256
 class VideoSubtitleCacheEntry {
   const VideoSubtitleCacheEntry({
     required this.mediaPath,
+    this.audioTrackIndex = 0,
     required this.jsonPath,
     required this.srtPath,
     required this.checkpointPath,
@@ -40,6 +41,7 @@ class VideoSubtitleCacheEntry {
   });
 
   final String mediaPath;
+  final int audioTrackIndex;
   final String jsonPath;
   final String srtPath;
   final String checkpointPath;
@@ -85,9 +87,19 @@ class VideoSubtitleCheckpoint {
 }
 
 class VideoSubtitleCache {
-  const VideoSubtitleCache({this.rootDirectory});
+  const VideoSubtitleCache({this.rootDirectory}) : audioTrackIndex = 0;
+  const VideoSubtitleCache._(this.rootDirectory, this.audioTrackIndex);
 
   final Directory? rootDirectory;
+  final int audioTrackIndex;
+
+  /// 序号只在音频流中计数。旧版本始终解码第一轨，沿用它的文件名和元数据。
+  VideoSubtitleCache forAudioTrack(int index) {
+    if (index < 0) throw RangeError.value(index, 'index');
+    return index == audioTrackIndex
+        ? this
+        : VideoSubtitleCache._(rootDirectory, index);
+  }
 
   Future<String> directoryPath({bool create = false}) async {
     final Directory support =
@@ -126,6 +138,7 @@ class VideoSubtitleCache {
           decoded['schema'] != kVideoSubtitleCacheSchema ||
           decoded['version'] != kVideoSubtitleCacheVersion ||
           decoded['media_path'] != p.normalize(mediaPath) ||
+          (decoded['audio_track_index'] ?? 0) != audioTrackIndex ||
           decoded['configuration_scope'] != configurationScope) {
         return null;
       }
@@ -174,6 +187,7 @@ class VideoSubtitleCache {
         data['schema'] != kVideoSubtitleCacheSchema ||
         data['version'] != kVideoSubtitleCacheVersion ||
         data['media_path'] != p.normalize(oldPath) ||
+        (data['audio_track_index'] ?? 0) != audioTrackIndex ||
         data['media_size'] is! int ||
         data['configuration_scope'] is! String) {
       throw const FormatException('原字幕缓存无法核实');
@@ -190,8 +204,36 @@ class VideoSubtitleCache {
 
   /// 保留旧副本。已有独立缓存或未完成的识别时，绝不覆盖目标文件的结果。
   Future<void> copyForRelink(String oldPath, String newPath) async {
+    final first = await _jsonFile(oldPath, createDirectory: false);
+    if (!await first.parent.exists()) return;
+    final prefix = '${p.withoutExtension(first.path)}-audio-';
+    final tracks = <VideoSubtitleCache>[this];
+    await for (final file in first.parent.list()) {
+      if (file is! File ||
+          !file.path.startsWith(prefix) ||
+          !file.path.endsWith('.json')) {
+        continue;
+      }
+      final index = _trackFromPath(file.path);
+      if (index > 0) tracks.add(forAudioTrack(index));
+    }
+    // 所有目标轨都检查完再落盘，避免某条副轨冲突时留下部分新缓存。
+    final copies = <Future<void> Function()>[];
+    for (final track in tracks) {
+      final copy = await track._prepareRelink(oldPath, newPath);
+      if (copy != null) copies.add(copy);
+    }
+    for (final copy in copies) {
+      await copy();
+    }
+  }
+
+  Future<Future<void> Function()?> _prepareRelink(
+    String oldPath,
+    String newPath,
+  ) async {
     final previous = await readForRelink(oldPath);
-    if (previous == null) return;
+    if (previous == null) return null;
     if ((await File(newPath).length()) != previous.size) {
       throw StateError('文件大小与原字幕记录不符');
     }
@@ -204,11 +246,12 @@ class VideoSubtitleCache {
       if (existing != null &&
           jsonEncode(previous.result.toJson()) ==
               jsonEncode(existing.toJson())) {
-        return;
+        return null;
       }
       throw StateError('所选文件已有其他字幕缓存，请检查文件');
     }
-    await write(newPath, previous.result, configurationScope: previous.scope);
+    return () =>
+        write(newPath, previous.result, configurationScope: previous.scope);
   }
 
   /// 读取上次异常退出时留下的未完成字幕检查点。
@@ -229,6 +272,7 @@ class VideoSubtitleCache {
           decoded['version'] != kVideoSubtitleCacheVersion ||
           decoded['complete'] != false ||
           decoded['media_path'] != p.normalize(mediaPath) ||
+          (decoded['audio_track_index'] ?? 0) != audioTrackIndex ||
           decoded['configuration_scope'] != configurationScope) {
         return null;
       }
@@ -289,6 +333,7 @@ class VideoSubtitleCache {
           'version': kVideoSubtitleCacheVersion,
           'complete': false,
           'media_path': p.normalize(mediaPath),
+          if (audioTrackIndex > 0) 'audio_track_index': audioTrackIndex,
           'configuration_scope': configurationScope,
           'media_size': stat.size,
           'media_modified_ms': stat.modified.millisecondsSinceEpoch,
@@ -315,6 +360,7 @@ class VideoSubtitleCache {
           'schema': kVideoSubtitleCacheSchema,
           'version': kVideoSubtitleCacheVersion,
           'media_path': p.normalize(mediaPath),
+          if (audioTrackIndex > 0) 'audio_track_index': audioTrackIndex,
           'configuration_scope': configurationScope,
           'media_size': stat.size,
           'media_modified_ms': stat.modified.millisecondsSinceEpoch,
@@ -448,24 +494,13 @@ class VideoSubtitleCache {
     final Directory directory = Directory(await directoryPath(create: false));
     if (!await directory.exists()) return 0;
     final DateTime cutoff = DateTime.now().subtract(maxAge);
-    final Set<String> protected = protectedMediaPaths.map(p.normalize).toSet();
+    final protected = await _protectedBases(protectedMediaPaths);
     int removed = 0;
     await for (final FileSystemEntity entity in directory.list()) {
       if (entity is! File || !entity.path.endsWith('.tmp')) continue;
       final FileStat stat = await entity.stat();
       if (stat.modified.isAfter(cutoff)) continue;
-      bool isProtected = false;
-      for (final String mediaPath in protected) {
-        final File jsonFile = await _jsonFile(
-          mediaPath,
-          createDirectory: false,
-        );
-        if (entity.path.startsWith('${jsonFile.path}.')) {
-          isProtected = true;
-          break;
-        }
-      }
-      if (!isProtected) {
+      if (!protected.contains(_mediaBase(entity.path))) {
         await entity.delete();
         removed++;
       }
@@ -513,6 +548,7 @@ class VideoSubtitleCache {
     String? configurationScope,
   }) async {
     String mediaPath = jsonFile.path;
+    final index = _trackFromPath(jsonFile.path);
     String entryConfigurationScope = '';
     DateTime updatedAt = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
     bool isValid = false;
@@ -537,6 +573,7 @@ class VideoSubtitleCache {
         isComplete = decoded['complete'] != false;
         if (decoded['schema'] == kVideoSubtitleCacheSchema &&
             decoded['version'] == kVideoSubtitleCacheVersion &&
+            (decoded['audio_track_index'] ?? 0) == index &&
             decoded['result'] != null) {
           final TranscriptionResult result = TranscriptionResult.fromJson(
             decoded['result'],
@@ -577,6 +614,7 @@ class VideoSubtitleCache {
     }
     return VideoSubtitleCacheEntry(
       mediaPath: mediaPath,
+      audioTrackIndex: index,
       jsonPath: jsonFile.path,
       srtPath: srtPath,
       checkpointPath: checkpointPath,
@@ -608,7 +646,10 @@ class VideoSubtitleCache {
     String mediaPath,
   ) {
     for (final VideoSubtitleCacheEntry entry in entries) {
-      if (p.normalize(entry.mediaPath) == mediaPath) return entry;
+      if (p.normalize(entry.mediaPath) == mediaPath &&
+          entry.audioTrackIndex == audioTrackIndex) {
+        return entry;
+      }
     }
     return null;
   }
@@ -622,7 +663,7 @@ class VideoSubtitleCache {
     }
     for (final String mediaPath in protectedMediaPaths) {
       final File jsonFile = await _jsonFile(mediaPath, createDirectory: false);
-      if (jsonFile.path == entry.jsonPath) return true;
+      if (_mediaBase(jsonFile.path) == _mediaBase(entry.jsonPath)) return true;
     }
     return false;
   }
@@ -656,22 +697,35 @@ class VideoSubtitleCache {
         entry.checkpointPath,
       ],
     };
-    for (final String mediaPath in protectedMediaPaths) {
-      final File jsonFile = await _jsonFile(mediaPath, createDirectory: false);
-      known.addAll(<String>[
-        jsonFile.path,
-        p.setExtension(jsonFile.path, '.srt'),
-        '${jsonFile.path}.checkpoint',
-      ]);
-    }
+    final protected = await _protectedBases(protectedMediaPaths);
     await for (final FileSystemEntity entity in directory.list()) {
       if (entity is! File ||
           (!entity.path.endsWith('.srt') &&
               !entity.path.endsWith('.json.checkpoint'))) {
         continue;
       }
-      if (!known.contains(entity.path)) await entity.delete();
+      if (!known.contains(entity.path) &&
+          !protected.contains(_mediaBase(entity.path))) {
+        await entity.delete();
+      }
     }
+  }
+
+  // 保护正在播放或写入的原片时，同时覆盖所有音轨和原子写入的临时文件。
+  static String _mediaBase(String path) => path.replaceFirst(
+    RegExp(r'(?:-audio-\d+)?\.(?:json|srt)(?:\.checkpoint)?(?:\.tmp)?$'),
+    '',
+  );
+
+  Future<Set<String>> _protectedBases(Set<String> paths) async => {
+    for (final path in paths)
+      _mediaBase((await _jsonFile(path, createDirectory: false)).path),
+  };
+
+  static int _trackFromPath(String path) {
+    final match = RegExp(r'-audio-([0-9]+)\.json$').firstMatch(path);
+    final number = int.tryParse(match?.group(1) ?? '');
+    return number != null && number > 1 ? number - 1 : 0;
   }
 
   Future<File> _jsonFile(
@@ -688,8 +742,9 @@ class VideoSubtitleCache {
     final String safeName = rawName
         .replaceAll(RegExp(r'[^A-Za-z0-9._\-\u4e00-\u9fff]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
+    final suffix = audioTrackIndex == 0 ? '' : '-audio-${audioTrackIndex + 1}';
     final String fileName =
-        '${safeName.isEmpty ? 'video' : safeName}-$digest.json';
+        '${safeName.isEmpty ? 'video' : safeName}-$digest$suffix.json';
     return File(p.join(directory, fileName));
   }
 

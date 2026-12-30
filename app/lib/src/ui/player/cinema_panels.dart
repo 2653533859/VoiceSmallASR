@@ -167,7 +167,12 @@ extension _CinemaPanels on _VimpoPlayerViewState {
                 label: Text(busy ? '识别中…' : '本机识别'),
               ),
             ] else if (_onImportSubtitle == null)
-              Text('暂无可用字幕', style: TextStyle(color: muted)),
+              Text(
+                _controller.selectedEmbeddedSubtitleTrackId == null
+                    ? '暂无可用字幕'
+                    : '已启用内嵌字幕',
+                style: TextStyle(color: muted),
+              ),
             const Spacer(),
             _closePanelButton(),
           ],
@@ -371,30 +376,40 @@ extension _CinemaPanels on _VimpoPlayerViewState {
     ],
   );
 
-  Widget _quickSettings() => Column(
-    children: [
-      _panelTabs(
-        const {
-          _QuickTab.video: '视频',
-          _QuickTab.audio: '音频',
-          _QuickTab.subtitles: '字幕',
-        },
-        _quickTab,
-        _selectQuickTab,
-      ),
-      Expanded(
-        child: ListView(
-          key: ValueKey(_quickTab),
-          padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
-          children: switch (_quickTab) {
-            _QuickTab.video => _videoOptions(),
-            _QuickTab.audio => _audioOptions(),
-            _QuickTab.subtitles => _captionOptions(),
+  Widget _quickSettings() {
+    final options = ListView(
+      key: ValueKey(_quickTab),
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+      children: switch (_quickTab) {
+        _QuickTab.video => _videoOptions(),
+        _QuickTab.audio => _audioOptions(),
+        _QuickTab.subtitles => _captionOptions(),
+      },
+    );
+    return Column(
+      children: [
+        _panelTabs(
+          const {
+            _QuickTab.video: '视频',
+            _QuickTab.audio: '音频',
+            _QuickTab.subtitles: '字幕',
           },
+          _quickTab,
+          _selectQuickTab,
         ),
-      ),
-    ],
-  );
+        // 与设置页一致，避免倍速或音量滑块的浮层脱离当前标签的读屏树。
+        Expanded(
+          child: Platform.isMacOS
+              ? Overlay.wrap(
+                  key: ValueKey(_quickTab),
+                  clipBehavior: Clip.none,
+                  child: options,
+                )
+              : options,
+        ),
+      ],
+    );
+  }
 
   Widget _heading(String text) => Padding(
     padding: const EdgeInsets.only(top: 20, bottom: 9),
@@ -570,12 +585,8 @@ extension _CinemaPanels on _VimpoPlayerViewState {
           _setRotation,
         ),
       ],
-      _heading('播放速度'),
-      _choices(
-        {for (final rate in cinemaRates) rate: cinemaRateLabel(rate)},
-        video.rate,
-        _setSpeed,
-      ),
+      const SizedBox(height: 20),
+      CinemaRatePicker(rate: video.rate, onRate: _setSpeed),
       const SizedBox(height: 8),
       if (video.duration > Duration.zero)
         _panelAction(
@@ -681,6 +692,10 @@ extension _CinemaPanels on _VimpoPlayerViewState {
         CupertinoIcons.music_note,
         () => _controller.selectAudioTrack(null),
         selected: _controller.audioTrackId == null,
+        detail:
+            _controller.audioTrackId == null && _recognitionTrackName != null
+            ? '音轨 ${_controller.audioStream!.index + 1}'
+            : null,
       ),
       for (final track in _controller.audioTracks.entries)
         _panelAction(
@@ -689,6 +704,7 @@ extension _CinemaPanels on _VimpoPlayerViewState {
           () => _controller.selectAudioTrack(track.key),
           selected: _controller.audioTrackId == track.key,
         ),
+      if (_recognitionTrackName != null) _heading('本机识别跟随音轨，字幕分轨缓存'),
     ],
   ];
 
@@ -817,6 +833,10 @@ extension _CinemaPanels on _VimpoPlayerViewState {
   }
 
   List<Widget> _captionOptions() => [
+    if (_controller.noAudio)
+      _heading('影片没有音轨，可以导入字幕文件')
+    else if (_recognitionTrackName case final name?)
+      _heading('识别音源 · $name'),
     if (widget.session?.subtitleIssue case final issue?) ...[
       _heading(issue),
       if (_onImportSubtitle != null)
@@ -886,6 +906,11 @@ extension _CinemaPanels on _VimpoPlayerViewState {
         _isTranscribing
             ? () => _selectSidebarTab(VimpoSidebarTab.transcript)
             : _startTranscription,
+      ),
+    if (widget.session?.onDiagnostics case final details?)
+      Semantics(
+        button: true,
+        child: _panelAction('识别详情…', CupertinoIcons.chart_bar, details),
       ),
     if (widget.session?.onRecognizeRange != null && widget.modelReady)
       _panelAction(

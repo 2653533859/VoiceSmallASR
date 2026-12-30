@@ -156,6 +156,7 @@ class StudioTimelineState extends State<StudioTimeline> {
   bool _isDraggingStart = false;
   bool? _dragIn;
   double _dragOffset = 0;
+  double? _originalMarker;
   bool get _audio =>
       widget.controller.isLocalAudioOnly &&
       !widget.controller.usingPictureOverride;
@@ -201,6 +202,30 @@ class StudioTimelineState extends State<StudioTimeline> {
   void fitSelection() {
     final start = _effectiveInPoint, end = _effectiveOutPoint;
     if (start == null || end == null || start >= end) return;
+    _fitRange(start, end);
+  }
+
+  bool get _canSelectFrame =>
+      _frames != null &&
+      widget.duration > 0 &&
+      widget.onRangeChanged != null &&
+      !widget.controller.busy;
+
+  /// 根据同一帧网格分别计算起止点。片尾是开区间，不能多选下一帧。
+  void selectFrame() {
+    if (!_canSelectFrame || _pointer != null) return;
+    final grid = _frames!;
+    final total = _time(widget.duration);
+    final start = grid.step(current: _time(_current), frames: 0, total: total);
+    final next = grid.timeAtFrame(grid.frameIndex(start) + 1);
+    final end = next > total ? total : next;
+    if (end <= start) return;
+    _seek(start.inMicroseconds / 1e6);
+    widget.onRangeChanged!(start, end);
+    _fitRange(start.inMicroseconds / 1e6, end.inMicroseconds / 1e6);
+  }
+
+  void _fitRange(double start, double end) {
     setState(() {
       _spanSeconds = ((end - start) * 1.25).clamp(
         _minimumSpan,
@@ -326,6 +351,12 @@ class StudioTimelineState extends State<StudioTimeline> {
     (start ? widget.onInPointChanged : widget.onOutPointChanged)?.call(value);
   }
 
+  bool _crossesOtherMarker(bool start, Duration target) {
+    final other = start ? _effectiveOutPoint : _effectiveInPoint;
+    if (other == null) return false;
+    return start ? target >= _time(other) : target <= _time(other);
+  }
+
   void _down(PointerDownEvent event, double scale, double height) {
     if (_pointer != null || event.buttons != 1) return;
     _pointer = event.pointer;
@@ -338,7 +369,7 @@ class StudioTimelineState extends State<StudioTimeline> {
       _seek(time);
       return;
     }
-    if (pos.dy >= height - 24) {
+    if (height >= 50 && pos.dy >= height - 24) {
       final (inX, outX) = _markerCenters(
         _effectiveInPoint,
         _effectiveOutPoint,
@@ -351,6 +382,7 @@ class StudioTimelineState extends State<StudioTimeline> {
       if (math.min(left, right) <= 12) {
         _dragIn = left <= right;
         final point = _dragIn! ? _effectiveInPoint! : _effectiveOutPoint!;
+        _originalMarker = point;
         _dragOffset = (point - _origin) * scale - pos.dx;
         _seek(point);
         return;
@@ -364,7 +396,8 @@ class StudioTimelineState extends State<StudioTimeline> {
           }
         }
       }
-    } else if (pos.dy >= 26 &&
+    } else if (_subtitleHeight(height) > 8 &&
+        pos.dy >= 26 &&
         pos.dy <= 26 + _subtitleHeight(height) &&
         widget.onTimingChanged != null) {
       double nearest = 10;
@@ -400,9 +433,13 @@ class StudioTimelineState extends State<StudioTimeline> {
     if (_rangeAnchor != null) {
       setState(() => _rangeEdge = time);
     } else if (_dragIn != null) {
-      final other = _dragIn! ? _effectiveOutPoint : _effectiveInPoint;
-      if (other != null && (_dragIn! ? time >= other : time <= other)) return;
-      _mark(_dragIn!, time);
+      // 与播放器按同一精度比较，避免毫秒舍入后两端重合并清掉另一端。
+      final raw = _time(time);
+      final target = _frames?.alignReportedTime(raw, _time(_total)) ?? raw;
+      if (_crossesOtherMarker(_dragIn!, target)) return;
+      _mark(_dragIn!, target.inMicroseconds / 1e6);
+      _seek(target.inMicroseconds / 1e6);
+      return;
     } else if (index != null) {
       if (index >= widget.segments.length) return;
       final s = widget.segments[index];
@@ -430,17 +467,26 @@ class StudioTimelineState extends State<StudioTimeline> {
     _seek(time);
   }
 
-  void _finish(PointerEvent event) {
-    if (event.pointer != _pointer) return;
+  bool cancelEdit() {
+    if (_pointer == null ||
+        (_dragIn == null && _editingIndex == null && _rangeAnchor == null)) {
+      return false;
+    }
+    _finish(_pointer!, commit: false);
+    return true;
+  }
+
+  void _finish(int pointer, {required bool commit}) {
+    if (pointer != _pointer) return;
     final index = _editingIndex;
-    if (event is PointerUpEvent &&
-        _rangeAnchor != null &&
-        _rangeEdge != _rangeAnchor) {
+    if (!commit && _dragIn != null && _originalMarker != null) {
+      _mark(_dragIn!, _originalMarker);
+      _seek(_originalMarker!);
+    }
+    if (commit && _rangeAnchor != null && _rangeEdge != _rangeAnchor) {
       widget.onRangeChanged?.call(_time(_rangeAnchor!), _time(_rangeEdge!));
     }
-    if (event is PointerUpEvent &&
-        index != null &&
-        index < widget.segments.length) {
+    if (commit && index != null && index < widget.segments.length) {
       final s = widget.segments[index];
       if (_draftStart != s.start || _draftEnd != s.end) {
         widget.onTimingChanged?.call(index, _draftStart!, _draftEnd!);
@@ -450,6 +496,7 @@ class StudioTimelineState extends State<StudioTimeline> {
       _pointer = null;
       _rangeAnchor = _rangeEdge = null;
       _dragIn = null;
+      _originalMarker = null;
       _dragOffset = 0;
       _editingIndex = null;
       _draftStart = _draftEnd = null;
@@ -477,6 +524,53 @@ class StudioTimelineState extends State<StudioTimeline> {
       ),
     ),
   );
+
+  Widget _compactTools(bool ready) {
+    return SizedBox.square(
+      dimension: 30,
+      child: PopupMenuButton<VoidCallback>(
+        key: const Key('studioPrecisionMenu'),
+        tooltip: '精剪工具',
+        padding: EdgeInsets.zero,
+        iconSize: 18,
+        icon: const Icon(Icons.tune_rounded),
+        onSelected: (action) => action(),
+        itemBuilder: (_) => [
+          if (_canSelectFrame)
+            PopupMenuItem(
+              value: selectFrame,
+              child: const Text('选中当前帧并放大 (⇧I)'),
+            ),
+          PopupMenuItem(
+            value: fitSelection,
+            enabled: ready,
+            child: const Text('放大到选区 (Z)'),
+          ),
+          PopupMenuItem(
+            value: toggleSnap,
+            child: Text(_snap ? '关闭吸附 (N)' : '开启吸附 (N)'),
+          ),
+          if (widget.onToggleSubtitles != null)
+            PopupMenuItem(
+              value: widget.onToggleSubtitles,
+              child: Text(widget.subtitlesHidden ? '在监看画面显示字幕' : '仅在监看画面隐藏字幕'),
+            ),
+          if (widget.onUndo != null || widget.onRedo != null) ...[
+            PopupMenuItem(
+              value: widget.onUndo,
+              enabled: widget.onUndo != null,
+              child: const Text('撤销时间修改'),
+            ),
+            PopupMenuItem(
+              value: widget.onRedo,
+              enabled: widget.onRedo != null,
+              child: const Text('重做时间修改'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget _action(
     String id,
@@ -543,17 +637,22 @@ class StudioTimelineState extends State<StudioTimeline> {
     if (value == null) return null;
     final stepper = _audio ? const FrameStepper(frameRate: 100) : _frames;
     if (stepper == null) return null;
-    final frame = stepper.frameIndex(_time(value)) + direction;
-    final target = stepper.timeAtFrame(frame).inMicroseconds / 1e6;
-    final other = start ? _effectiveOutPoint : _effectiveInPoint;
-    if (target < 0 ||
-        target > _total ||
-        (other != null && (start ? target >= other : target <= other))) {
+    final current = _time(value);
+    final total = _time(_total);
+    final frame = stepper.frameIndex(current) + direction;
+    var target = stepper.timeAtFrame(frame);
+    // 解码器按毫秒报告的片尾可能略早于完整的帧边界。
+    if (!start && direction > 0 && current < total && target > total) {
+      target = total;
+    }
+    if (target.isNegative ||
+        target > total ||
+        _crossesOtherMarker(start, target)) {
       return null;
     }
     return () {
-      _mark(start, target);
-      _seek(target);
+      _mark(start, target.inMicroseconds / 1e6);
+      _seek(target.inMicroseconds / 1e6);
     };
   }
 
@@ -726,19 +825,29 @@ class StudioTimelineState extends State<StudioTimeline> {
           final clock = _formatTimecode(_current);
           final timeLabel = !compact
               ? '$clock / ${_formatTimecode(_total)}'
-              : frameLabel != null && width >= 460 && width < 620
+              : frameLabel != null && width >= 400 && width < 620
               ? '$clock  ·  $frameLabel'
               : clock;
-          final stripHeight =
-              widget.mediaPath != null && !audio && constraints.maxHeight >= 192
-              ? (constraints.maxHeight - 184).clamp(28.0, 54.0)
-              : 0.0;
-          final trackHeight = constraints.maxHeight - 80 - stripHeight;
+          final height = constraints.maxHeight;
+          final barHeight = height < 128
+              ? 30.0
+              : height < 192
+              ? 34.0
+              : 40.0;
+          final rows = height - 2 * barHeight;
+          // 低矮窗口保留时间尺、字幕和片段手柄。还能放下完整一行时再显示缩略图。
+          final stripHeight = widget.mediaPath == null || audio || rows < 100
+              ? 0.0
+              : height < 192
+              ? (rows - 76).clamp(24.0, 28.0)
+              : (height - 184).clamp(28.0, 54.0);
+          final trackHeight = rows - stripHeight;
           _media.show(
             _total > 0 ? widget.mediaPath : null,
             _origin,
             _span,
             video: stripHeight > 0,
+            audioTrack: widget.controller.audioStream,
           );
           void step(int frames) {
             final action = widget.onStepFrame;
@@ -763,7 +872,7 @@ class StudioTimelineState extends State<StudioTimeline> {
             child: Column(
               children: [
                 SizedBox(
-                  height: 40,
+                  height: barHeight,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Row(
@@ -849,7 +958,18 @@ class StudioTimelineState extends State<StudioTimeline> {
                               ),
                             ),
                           ),
-                        if (widget.onToggleSubtitles != null)
+                        if (width < 510)
+                          _compactTools(ready)
+                        else if (_canSelectFrame)
+                          _action(
+                            'studioSelectFrame',
+                            '单帧',
+                            '选中当前帧并放大 (⇧I)',
+                            Icons.filter_1_outlined,
+                            selectFrame,
+                            width < 600,
+                          ),
+                        if (width >= 510 && widget.onToggleSubtitles != null)
                           _icon(
                             widget.subtitlesHidden ? '在监看画面显示字幕' : '仅在监看画面隐藏字幕',
                             widget.subtitlesHidden
@@ -874,37 +994,12 @@ class StudioTimelineState extends State<StudioTimeline> {
                               ),
                             ),
                           ),
-                        if (widget.onUndo != null || widget.onRedo != null) ...[
-                          if (width < 395)
-                            SizedBox.square(
-                              dimension: 30,
-                              child: PopupMenuButton<bool>(
-                                iconSize: 18,
-                                padding: EdgeInsets.zero,
-                                icon: const Icon(Icons.history_rounded),
-                                tooltip: '时间修改记录',
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: false,
-                                    enabled: widget.onUndo != null,
-                                    child: const Text('撤销时间修改'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: true,
-                                    enabled: widget.onRedo != null,
-                                    child: const Text('重做时间修改'),
-                                  ),
-                                ],
-                                onSelected: (redo) =>
-                                    (redo ? widget.onRedo : widget.onUndo)
-                                        ?.call(),
-                              ),
-                            )
-                          else ...[
-                            _icon('撤销时间修改', Icons.undo_rounded, widget.onUndo),
-                            _icon('重做时间修改', Icons.redo_rounded, widget.onRedo),
-                            const SizedBox(width: 6),
-                          ],
+                        if (width >= 510 &&
+                            (widget.onUndo != null ||
+                                widget.onRedo != null)) ...[
+                          _icon('撤销时间修改', Icons.undo_rounded, widget.onUndo),
+                          _icon('重做时间修改', Icons.redo_rounded, widget.onRedo),
+                          const SizedBox(width: 6),
                         ],
                         if (width >= 760 && fps != null)
                           Text(
@@ -914,7 +1009,7 @@ class StudioTimelineState extends State<StudioTimeline> {
                               color: StudioColors.textMuted,
                             ),
                           ),
-                        if (width >= 460)
+                        if (width >= 510)
                           _icon(
                             _snap ? '关闭吸附 (N) · 按住 ⌥ 临时关闭' : '开启吸附 (N)',
                             Icons.align_horizontal_center_rounded,
@@ -995,8 +1090,8 @@ class StudioTimelineState extends State<StudioTimeline> {
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (e) => _down(e, scale, trackHeight),
                       onPointerMove: (e) => _move(e, scale),
-                      onPointerUp: _finish,
-                      onPointerCancel: _finish,
+                      onPointerUp: (e) => _finish(e.pointer, commit: true),
+                      onPointerCancel: (e) => _finish(e.pointer, commit: false),
                       child: ClipRect(
                         child: CustomPaint(
                           key: _media.waveform != null
@@ -1029,7 +1124,7 @@ class StudioTimelineState extends State<StudioTimeline> {
                   ),
                 ),
                 SizedBox(
-                  height: 40,
+                  height: barHeight,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Row(
@@ -1051,16 +1146,27 @@ class StudioTimelineState extends State<StudioTimeline> {
                           child: ready
                               ? LayoutBuilder(
                                   builder: (context, space) {
-                                    if (space.maxWidth < 68) {
+                                    if (space.maxWidth < 36) {
                                       return const SizedBox.shrink();
                                     }
+                                    final duration = _formatTimecode(
+                                      end - start,
+                                    );
+                                    final summary =
+                                        frameCount != null &&
+                                            space.maxWidth < 108
+                                        ? '$frameCount 帧'
+                                        : '${space.maxWidth >= 150 ? "时长  " : ""}$duration'
+                                              '${frameCount != null ? "  ·  $frameCount 帧" : ""}';
                                     return Align(
                                       alignment: Alignment.centerRight,
                                       child: FittedBox(
                                         fit: BoxFit.scaleDown,
                                         child: Text(
-                                          '${space.maxWidth >= 108 ? "时长  " : ""}${_formatTimecode(end - start)}'
-                                          '${frameCount != null && space.maxWidth >= 128 ? "  ·  $frameCount 帧" : ""}',
+                                          summary,
+                                          key: const Key(
+                                            'studioSelectionLength',
+                                          ),
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: StudioColors.primary,
@@ -1119,7 +1225,7 @@ class StudioTimelineState extends State<StudioTimeline> {
                             ready && !widget.savingClip
                                 ? widget.onSaveClip
                                 : null,
-                            width < (canInsert ? 660 : 470),
+                            width < (canInsert ? 510 : 470),
                             primary: !canInsert,
                           ),
                         if (canInsert)
@@ -1129,7 +1235,7 @@ class StudioTimelineState extends State<StudioTimeline> {
                             ready ? '将当前选区加入多轨剪辑' : '将最近保存的片段加入多轨剪辑',
                             Icons.playlist_add_rounded,
                             widget.savingClip ? null : widget.onAddToEditor,
-                            width < 550,
+                            width < 510,
                             primary: true,
                           ),
                       ],
@@ -1190,6 +1296,31 @@ class _StudioTimelinePainter extends CustomPainter {
       Rect.fromLTWH(offset, 0, size.width, size.height),
       Paint()..color = StudioColors.background,
     );
+    // 小于完整时间尺与手柄高度时，仅绘制可拖动的定位条和选区。
+    if (size.height < 50) {
+      final start = inPoint;
+      final end = outPoint;
+      if (start != null && end != null) {
+        canvas.drawRect(
+          Rect.fromLTRB(
+            start * pixelsPerSecond,
+            0,
+            end * pixelsPerSecond,
+            size.height,
+          ),
+          Paint()..color = StudioColors.primary.withValues(alpha: .45),
+        );
+      }
+      final x = currentSeconds * pixelsPerSecond;
+      canvas.drawLine(
+        Offset(x, 0),
+        Offset(x, size.height),
+        Paint()
+          ..color = StudioColors.primaryBright
+          ..strokeWidth = 2,
+      );
+      return;
+    }
     // 仅绘制视口内的刻度和字幕。
 
     final Paint rulerBg = Paint()..color = StudioColors.surfaceElevated;

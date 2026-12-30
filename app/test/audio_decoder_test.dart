@@ -319,6 +319,102 @@ void main() {
     );
   });
 
+  test('macOS 按任务绑定音轨，整片和选区使用相同的序号与源轨 ID', () async {
+    if (!Platform.isMacOS) return;
+    final file = writeFile('multi.mp4', [1, 2]);
+    _mock(
+      (call) async => switch (call.method) {
+        'decodeToPcm16k' => Float32List(1),
+        'openPcm16kStream' => 'track-test',
+        'readPcm16kStream' => {'pcm': Float32List(8), 'eof': true},
+        _ => null,
+      },
+      calls,
+    );
+    const base = PlatformAudioDecoder();
+    const choice = AudioStreamSelection(index: 1, sourceId: 7);
+    final decoder = choice.bind(base) as PlatformAudioDecoder;
+    await decoder.decodeFile(file.path);
+    await decoder
+        .decodeFileChunksFrom(
+          file.path,
+          startAt: const Duration(milliseconds: 1800),
+        )
+        .drain<void>();
+    await base.decodeFile(file.path);
+    expect((calls.first.arguments as Map)['audioTrackIndex'], 1);
+    final open = calls.firstWhere((call) => call.method == 'openPcm16kStream');
+    expect(open.arguments, {
+      'path': file.path,
+      'startMs': 1800,
+      'audioTrackIndex': 1,
+      'audioTrackSourceId': 7,
+    });
+    expect(calls.last.arguments, {'path': file.path});
+  });
+
+  test('macOS 原生轨道错位时 FFmpeg 按音频序号映射，缺轨不会静默回到第一轨', () async {
+    if (!Platform.isMacOS) return;
+    _mock(
+      (call) async => throw PlatformException(code: 'AUDIO_TRACK_UNAVAILABLE'),
+      calls,
+    );
+    final media = writeFile('multi.mkv', [1, 2]);
+    final log = File('${workspace.path}/args');
+    final script = File('${workspace.path}/ffmpeg')
+      ..writeAsStringSync('''#!/bin/sh
+echo "\$@" > "${log.path}"
+echo "Stream map '0:a:2' matches no streams" >&2
+exit 1
+''');
+    await Process.run('chmod', ['+x', script.path]);
+    final decoder = PlatformAudioDecoder(
+      ffmpegExecutable: script.path,
+      audioTrack: const AudioStreamSelection(index: 2),
+    );
+    await expectLater(
+      decoder
+          .decodeFileChunksFrom(media.path, startAt: const Duration(seconds: 4))
+          .drain<void>(),
+      throwsA(
+        isA<AudioDecodeException>().having(
+          (e) => e.message,
+          '提示',
+          contains('音轨 3'),
+        ),
+      ),
+    );
+    expect(await log.readAsString(), contains('-map 0:a:2'));
+    expect(await log.readAsString(), contains('-ss 4'));
+  });
+
+  test('副轨已经输出采样时，解码失败不回头重送已识别的内容', () async {
+    if (!Platform.isMacOS) return;
+    final media = writeFile('multi.mp4', [1, 2]);
+    var reads = 0;
+    _mock((call) async {
+      if (call.method == 'openPcm16kStream') return 'audio-2';
+      if (call.method == 'closePcm16kStream') return null;
+      if (++reads == 1) return {'pcm': Float32List(4), 'eof': false};
+      throw PlatformException(code: 'DECODE_FAILED', message: '读取中断');
+    }, calls);
+    const decoder = PlatformAudioDecoder(
+      audioTrack: AudioStreamSelection(index: 1),
+      ffmpegExecutable: '/does-not-exist/ffmpeg',
+    );
+    await expectLater(
+      decoder.decodeFileChunks(media.path).drain<void>(),
+      throwsA(
+        isA<AudioDecodeException>().having(
+          (e) => e.message,
+          '提示',
+          contains('读取中断'),
+        ),
+      ),
+    );
+    expect(calls.last.method, 'closePcm16kStream');
+  });
+
   test('macOS 原生报错没有音轨且缺少 FFmpeg 时给出可执行提示', () async {
     _mock(
       (MethodCall call) async => throw PlatformException(

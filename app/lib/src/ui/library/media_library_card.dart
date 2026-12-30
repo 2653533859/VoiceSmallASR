@@ -7,6 +7,7 @@ import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
+import 'package:vsasr_app/src/ui/library/direct_thumbnail_cache.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
@@ -26,10 +27,11 @@ String watchDate(WatchEntry watch) {
   return '${date.year}/${two(date.month)}/${two(date.day)}';
 }
 
-String watchRemaining(WatchEntry watch) {
+String watchRemaining(WatchEntry watch, {bool compact = false}) {
   final seconds = ((watch.duration - watch.position).inMilliseconds / 1000)
       .ceil();
   if (seconds <= 0) return '剩余 0 秒';
+  if (compact) return '剩余 ${formatVideoDuration(Duration(seconds: seconds))}';
   if (seconds < 60) return '剩余 $seconds 秒';
   if (seconds < 600) {
     final rest = seconds % 60;
@@ -40,12 +42,18 @@ String watchRemaining(WatchEntry watch) {
 
 String watchSource(WatchEntry watch) => watch.direct ? '直接播放' : '影视库';
 
-String watchSummary(WatchEntry watch, String path, {bool remaining = true}) {
+String watchSummary(
+  WatchEntry watch,
+  String path, {
+  bool remaining = true,
+  bool compact = false,
+}) {
   final verb = isAudioOnlyFile(path) ? '已听' : '已看';
   if (watch.progress >= .98) return '$verb完';
   if (!watch.resumable) return formatVideoDuration(watch.duration);
   final elapsed = '$verb ${formatVideoDuration(watch.position)}';
-  return remaining ? '$elapsed · ${watchRemaining(watch)}' : elapsed;
+  if (!remaining) return elapsed;
+  return '$elapsed · ${watchRemaining(watch, compact: compact)}';
 }
 
 class MediaLibraryCard extends StatefulWidget {
@@ -60,6 +68,7 @@ class MediaLibraryCard extends StatefulWidget {
     this.resumeView = false,
     this.onShowInFinder,
     this.onDelete,
+    this.selection,
     this.watch = const WatchEntry(),
     this.onFavorite,
     this.onRestart,
@@ -68,6 +77,7 @@ class MediaLibraryCard extends StatefulWidget {
     this.historyView = false,
     this.focusNode,
     this.privateTitle,
+    this.directThumbnails,
     this.onForget,
     this.onRecognize,
     this.modelReady = true,
@@ -82,6 +92,7 @@ class MediaLibraryCard extends StatefulWidget {
   final bool resumeView;
   final VoidCallback? onShowInFinder;
   final VoidCallback? onDelete;
+  final Widget? selection;
   final WatchEntry watch;
   final VoidCallback? onFavorite;
   final VoidCallback? onRestart;
@@ -90,6 +101,7 @@ class MediaLibraryCard extends StatefulWidget {
   final bool historyView;
   final FocusNode? focusNode;
   final Widget? privateTitle;
+  final DirectThumbnailCache? directThumbnails;
   final VoidCallback? onForget;
   final VoidCallback? onRecognize;
   final bool modelReady;
@@ -102,6 +114,20 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
   bool _isHovered = false;
   bool _isPressed = false;
   bool _keyboardFocus = false;
+  Future<MemoryImage?>? _directCover;
+
+  @override
+  void didUpdateWidget(MediaLibraryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.directThumbnails != widget.directThumbnails ||
+        oldWidget.item.mediaPath != widget.item.mediaPath ||
+        oldWidget.item.mediaSignature != widget.item.mediaSignature ||
+        oldWidget.item.missing != widget.item.missing ||
+        oldWidget.watch.direct != widget.watch.direct ||
+        (oldWidget.privateTitle == null) != (widget.privateTitle == null)) {
+      _directCover = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -173,15 +199,15 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                         const SizedBox(height: 8),
                         _title(item),
                         const SizedBox(height: 4),
-                        if (_missing || widget.historyView)
+                        if (_missing)
                           _caption(
-                            _missing
-                                ? widget.historyView && widget.watch.playedAt > 0
-                                      ? '文件失效 · $_historyTime'
-                                      : '文件失效 · 点按找回'
-                                : _historyDetail(showTime: true, wrap: true),
+                            widget.historyView && widget.watch.playedAt > 0
+                                ? '文件失效 · $_historyTime'
+                                : '文件失效 · 点按找回',
                             lines: 2,
                           )
+                        else if (widget.historyView)
+                          _historyCaption(showTime: true, wrap: true)
                         else
                           _metadata(item),
                       ],
@@ -221,6 +247,39 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
     if (extra.isEmpty) return info;
     return [info, extra.join(' · ')].join(wrap ? '\n' : '  ·  ');
   }
+
+  Widget _historyCaption({required bool showTime, required bool wrap}) =>
+      LayoutBuilder(
+        builder: (context, box) {
+          final full = _historyDetail(showTime: showTime, wrap: wrap);
+          final watch = widget.watch;
+          if (!Platform.isMacOS || box.maxWidth >= 210 || !watch.resumable) {
+            return _caption(full, lines: 2);
+          }
+          // 窄窗中让时码和来源各占一行，避免拆开“直接播放”或把字幕状态挤掉。
+          final item = widget.item;
+          final secondLine = [
+            watchSource(watch),
+            if (item.availability != null &&
+                item.availability!.source != SubtitleSource.none &&
+                item.availability!.source != SubtitleSource.unknown)
+              _captionSummary
+            else if (showTime && !widget.resumeView)
+              watchDate(watch),
+          ].join(' · ');
+          return Tooltip(
+            message: full,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _caption(watchSummary(watch, item.mediaPath, compact: true)),
+                _caption(secondLine),
+              ],
+            ),
+          );
+        },
+      );
 
   String get _recognizeLabel => widget.modelReady ? '识别字幕' : '设置本地字幕模型';
 
@@ -288,7 +347,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
             ],
             if (showRecognition)
               Positioned(top: 6, left: 6, child: _recognizeButton())
-            else if (item.resolution.isNotEmpty)
+            else if (widget.selection == null && item.resolution.isNotEmpty)
               Positioned(top: 8, left: 8, child: _buildBadge(item.resolution)),
             if (item.duration > Duration.zero &&
                 !_missing &&
@@ -306,6 +365,8 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
               ),
             if (_processing) _buildTaskOverlay(item),
             if (_missing) _buildMissingOverlay(),
+            if (widget.selection != null)
+              Positioned(top: 4, left: 4, child: widget.selection!),
             if (_missing && widget.onRelocate != null && !widget.featured)
               Positioned(bottom: 4, right: 4, child: _more(overlay: true)),
             if (widget.onFavorite != null &&
@@ -579,6 +640,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
         ),
         child: Row(
           children: [
+            ?widget.selection,
             if (box.maxWidth >= 265) ...[
               ClipRRect(
                 borderRadius: BorderRadius.circular(6),
@@ -631,10 +693,7 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
                           : '文件失效 · 可查看字幕',
                     )
                   else if (widget.historyView)
-                    _caption(
-                      _historyDetail(showTime: slim, wrap: box.maxWidth < 620),
-                      lines: 2,
-                    )
+                    _historyCaption(showTime: slim, wrap: box.maxWidth < 620)
                   else if (slim && widget.watch.resumable)
                     _caption(
                       item.availability == null
@@ -898,6 +957,41 @@ class _MediaLibraryCardState extends State<MediaLibraryCard> {
   }
 
   Widget _buildCover(MediaItemRecord item) {
+    // 首页收起文件名时也不能泄露画面，包括已关联到库内条目的旧直开记录。
+    if (widget.privateTitle != null) return _placeholder(item);
+    if (widget.watch.direct) {
+      final cache = widget.directThumbnails;
+      if (cache == null || _missing || isAudioOnlyFile(item.mediaPath)) {
+        return _placeholder(item);
+      }
+      _directCover ??= cache.load(
+        item.mediaPath,
+        item.duration,
+        item.mediaSignature,
+        visible: () =>
+            mounted &&
+            widget.directThumbnails == cache &&
+            widget.item.mediaPath == item.mediaPath &&
+            widget.privateTitle == null &&
+            !_missing,
+      );
+      return FutureBuilder<MemoryImage?>(
+        key: ObjectKey(_directCover),
+        future: _directCover,
+        builder: (_, snapshot) {
+          final image = snapshot.data;
+          if (image == null) return _placeholder(item);
+          return Image(
+            key: ValueKey('direct-thumbnail-${item.watchKey}'),
+            image: image,
+            excludeFromSemantics: true,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, _, _) => _placeholder(item),
+          );
+        },
+      );
+    }
     if (item.coverPath != null && File(item.coverPath!).existsSync()) {
       return Image.file(
         File(item.coverPath!),

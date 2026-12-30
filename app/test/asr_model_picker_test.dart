@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
@@ -12,6 +13,8 @@ import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 class FakeController extends TranscribeController {
   FakeController({super.config, super.models});
 
+  bool failDownload = false;
+  int changes = 0;
   final Set<String> ready = <String>{};
   final List<String> calls = <String>[];
 
@@ -23,7 +26,7 @@ class FakeController extends TranscribeController {
   Future<void> downloadModel({AsrModelOption? option}) async {
     final AsrModelOption target = option ?? currentModel;
     calls.add('download:${target.id}');
-    ready.add(target.id);
+    if (!failDownload) ready.add(target.id);
   }
 
   @override
@@ -55,7 +58,10 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
-            child: AsrModelPicker(controller: controller),
+            child: AsrModelPicker(
+              controller: controller,
+              onChanged: () => controller.changes++,
+            ),
           ),
         ),
       ),
@@ -108,17 +114,55 @@ void main() {
     expect(stateOf(tester, 'whisper-small'), '未安装');
   });
 
-  testWidgets('选未下载的模型会先询问，选「稍后」只切换不下载', (tester) async {
-    final FakeController controller = await mountPicker(tester);
-
+  testWidgets('点击稍后或关闭确认框保留当前模型，不触发保存', (tester) async {
+    final controller = await mountPicker(tester, ready: {kSenseVoiceModelId});
+    final config = controller.config;
     await tapTile(tester, 'whisper-tiny');
     expect(find.text('下载识别模型？'), findsOneWidget);
+    expect(controller.config, same(config));
     await tester.tap(find.widgetWithText(TextButton, '稍后'));
     await tester.pumpAndSettle();
+    await tapTile(tester, 'whisper-tiny');
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    await tapTile(tester, 'whisper-tiny');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('下载识别模型？'), findsNothing);
 
-    expect(controller.config.modelId, 'whisper-tiny');
+    expect(controller.config, same(config));
     expect(controller.calls, isEmpty);
+    expect(controller.changes, 0);
+    expect(stateOf(tester, kSenseVoiceModelId), '已就绪 · 已选中');
     expect(stateOf(tester, 'whisper-tiny'), '未安装');
+  });
+
+  testWidgets('文件已移走或下载未完成时不切换，单独下载后仍需点选', (tester) async {
+    final controller = await mountPicker(
+      tester,
+      ready: {kSenseVoiceModelId, 'whisper-tiny'},
+    );
+    controller.ready.remove('whisper-tiny');
+    controller.failDownload = true;
+    await tapTile(tester, 'whisper-tiny');
+    await tester.tap(find.widgetWithText(FilledButton, '下载'));
+    await tester.pumpAndSettle();
+    expect(controller.config.modelId, kSenseVoiceModelId);
+    expect(controller.changes, 0);
+    expect(stateOf(tester, 'whisper-tiny'), '未安装');
+
+    controller.failDownload = false;
+    await tester.tap(find.byKey(const Key('asrModelDownload-whisper-tiny')));
+    await tester.pumpAndSettle();
+    expect(stateOf(tester, 'whisper-tiny'), '已就绪');
+    expect(controller.config.modelId, kSenseVoiceModelId);
+    await tapTile(tester, 'whisper-tiny');
+    expect(controller.config.modelId, 'whisper-tiny');
+    expect(find.text('下载识别模型？'), findsNothing);
+    expect(controller.calls, [
+      'download:whisper-tiny',
+      'download:whisper-tiny',
+    ]);
   });
 
   testWidgets('确认下载后调用下载并刷新状态', (tester) async {
@@ -130,6 +174,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.calls, <String>['download:whisper-tiny']);
+    expect(controller.config.modelId, 'whisper-tiny');
+    expect(controller.changes, 1);
     expect(stateOf(tester, 'whisper-tiny'), '已就绪 · 已选中');
   });
 

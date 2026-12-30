@@ -91,6 +91,7 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
   private let layer = AVSampleBufferDisplayLayer()
   private var previousPanels = Set<ObjectIdentifier>()
   private weak var picturePanel: NSPanel?
+  private var floatingPanel: NSPanel?
   private let context = CIContext(options: [.cacheIntermediates: false])
   private var controller: AVPictureInPictureController!
   private var possible: NSKeyValueObservation?
@@ -107,7 +108,8 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
   private var stopping = false
   private var ended = false
   private(set) var textureID: Int64
-  var isActive: Bool { controller.isPictureInPictureActive }
+  var isActive: Bool { !isFloating && controller.isPictureInPictureActive }
+  var isFloating: Bool { floatingPanel != nil }
   var onState: ((String) -> Void)?
 
   init?(window: NSWindow, channel: FlutterMethodChannel, frames: PlayerVideoFrames,
@@ -149,7 +151,7 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
       [weak self] _, _ in
       DispatchQueue.main.async { self?.startIfReady() }
     }
-    let timer = DispatchWorkItem { [weak self] in self?.finish("unavailable") }
+    let timer = DispatchWorkItem { [weak self] in self?.startTimedOut() }
     timeout = timer
     DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timer)
     displayFrame(force: true)
@@ -157,17 +159,66 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
   }
 
   private func startIfReady() {
-    guard !ended, !requested, controller.isPictureInPicturePossible else { return }
+    guard !ended, !stopping, !requested, controller.isPictureInPicturePossible else { return }
     requested = true
     possible = nil
     previousPanels = Set(NSApp.windows.filter { $0 is NSPanel && $0.isVisible }.map(ObjectIdentifier.init))
     controller.startPictureInPicture()
   }
 
+  // 系统画中画服务重启时，AVKit 可能既不报错也不回调。只在已有画面且
+  // 启动请求仍有效时接管显示层，沿用同一解码器、时钟和字幕。
+  private func startTimedOut() {
+    guard !ended, !stopping, !isActive, !isFloating else { return }
+    guard requested, outputSize.width > 0, outputSize.height > 0,
+          let screen = window?.screen else { finish("unavailable"); return }
+    let area = screen.visibleFrame.insetBy(dx: 14, dy: 14)
+    let scale = min(420 / outputSize.width, 350 / outputSize.height)
+    let size = NSSize(width: max(220, (outputSize.width * scale).rounded()),
+                      height: max(135, (outputSize.height * scale).rounded()))
+    let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                        styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+    guard let view = panel.contentView else { finish("unavailable"); return }
+    panel.title = "视频小窗"
+    panel.isReleasedWhenClosed = false
+    panel.level = .floating
+    panel.hidesOnDeactivate = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    panel.contentMinSize = NSSize(width: 220, height: 135)
+    panel.backgroundColor = .black
+    panel.setFrameTopLeftPoint(NSPoint(x: area.maxX - size.width, y: area.maxY))
+    floatingPanel = panel
+    controller.delegate = nil
+    controller.contentSource = nil
+    host.removeFromSuperlayer()
+    layer.removeFromSuperlayer()
+    layer.frame = view.bounds
+    view.layer = layer
+    view.wantsLayer = true
+    view.toolTip = "单击播放或暂停"
+    view.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(togglePlayback)))
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(floatingPanelClosed), name: NSWindow.willCloseNotification, object: panel)
+    panel.orderFront(nil)
+    displayFrame(force: true)
+    onState?("floating")
+  }
+
+  @objc private func togglePlayback() {
+    channel?.invokeMethod("remoteCommand", arguments: ["action": "toggle"])
+  }
+
+  @objc private func floatingPanelClosed() {
+    floatingPanel = nil
+    restoreMainWindow()
+    finish("off")
+  }
+
   func stop() {
     stopping = true
     reorienting = false
-    if controller.isPictureInPictureActive {
+    if isActive {
       controller.stopPictureInPicture()
     } else {
       finish("off")
@@ -178,6 +229,8 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
     guard !ended else { return }
     ended = true
     NotificationCenter.default.removeObserver(self)
+    floatingPanel?.close()
+    floatingPanel = nil
     timeout?.cancel()
     possible = nil
     if frames.output === self { frames.output = nil }
@@ -203,7 +256,7 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
         anchorTime: CMTime(seconds: seconds, preferredTimescale: 1000),
         immediateSourceTime: CMClockGetTime(CMClockGetHostTimeClock()))
     }
-    controller.invalidatePlaybackState()
+    if !isFloating { controller.invalidatePlaybackState() }
   }
 
   func setCaption(_ text: String) {
@@ -303,6 +356,7 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
   }
 
   func pictureInPictureControllerDidStartPictureInPicture(_ pip: AVPictureInPictureController) {
+    guard !ended, !stopping, !isFloating else { pip.stopPictureInPicture(); return }
     timeout?.cancel()
     watchPicturePanel()
     onState?("active")
@@ -337,10 +391,12 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
 
   func pictureInPictureController(_ pip: AVPictureInPictureController,
                                   failedToStartPictureInPictureWithError error: Error) {
+    guard !isFloating else { return }
     finish("unavailable")
   }
 
   func pictureInPictureControllerDidStopPictureInPicture(_ pip: AVPictureInPictureController) {
+    guard !ended, !isFloating else { return }
     if reorienting && !stopping && !ended {
       NotificationCenter.default.removeObserver(self)
       picturePanel = nil
@@ -356,11 +412,15 @@ final class PlayerPictureInPicture: NSObject, AVPictureInPictureControllerDelega
     finish("off")
   }
 
+  private func restoreMainWindow() {
+    if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+    window?.makeKeyAndOrderFront(nil)
+  }
+
   func pictureInPictureController(_ pip: AVPictureInPictureController,
       restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion: @escaping (Bool) -> Void) {
     if reorienting { completion(true); return }
-    if window?.isMiniaturized == true { window?.deminiaturize(nil) }
-    window?.makeKeyAndOrderFront(nil)
+    restoreMainWindow()
     completion(window != nil)
   }
 

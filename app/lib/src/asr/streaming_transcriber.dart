@@ -123,7 +123,10 @@ class StreamingTranscriber {
   double get elapsed => _fed / kSampleRate;
 
   /// 送入一块音频，返回本次产生的段（定稿段在前，局部段在后）。
-  List<Segment> accept(Float32List chunk) {
+  List<Segment> accept(Float32List chunk) => decodeChunk(chunk).toList();
+
+  /// 逐句交付，避免同一音频块中的后续长句拖住已经定稿的第一句。
+  Iterable<Segment> decodeChunk(Float32List chunk) sync* {
     final Float32List input = applyInputGain(chunk, config.inputGainDb);
     // 按窗口逐块喂：整段一次性喂会让段起点判定失准（Python 端同样如此），
     // 而且只有逐窗口喂才能捕捉到「开口」的那一刻，进而维护局部缓冲。
@@ -134,20 +137,19 @@ class StreamingTranscriber {
           : input.length;
       final Float32List view = Float32List.sublistView(input, offset, end);
       segmenter.accept(view);
-      _absorb(view);
+      if (config.partialInterval > 0) _absorb(view);
       _fed += view.length;
     }
 
-    final List<Segment> produced = _takeFinals();
+    yield* _takeFinals();
     final Segment? partial = _makePartial();
-    if (partial != null) produced.add(partial);
-    return produced;
+    if (partial != null) yield partial;
   }
 
   /// 音频结束时调用，取出尾部未定稿的语音段。
   List<Segment> flush() {
     segmenter.flush();
-    return _takeFinals();
+    return _takeFinals().toList();
   }
 
   /// 清空内部状态，开始新一路音频。
@@ -186,8 +188,7 @@ class StreamingTranscriber {
     }
   }
 
-  List<Segment> _takeFinals() {
-    final List<Segment> finals = <Segment>[];
+  Iterable<Segment> _takeFinals() sync* {
     for (final ({Float32List samples, double start}) speech
         in segmenter.drain()) {
       final Segment segment = decoder.decodeSamples(
@@ -201,9 +202,8 @@ class StreamingTranscriber {
       _lastPartial = 0.0;
       if (segment.text.isEmpty) continue;
       _finalCount++;
-      finals.add(segment);
+      yield segment;
     }
-    return finals;
   }
 
   Segment? _makePartial() {

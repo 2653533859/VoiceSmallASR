@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vsasr_app/src/ui/library/direct_thumbnail_cache.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
@@ -21,7 +24,163 @@ Future<void> _sendDropMessage(
   );
 }
 
+class _PreviewRequests extends DirectThumbnailCache {
+  final paths = <String>[];
+
+  @override
+  Future<MemoryImage?> load(
+    String path,
+    Duration duration,
+    String? signature, {
+    bool Function()? visible,
+  }) async {
+    paths.add(path);
+    return null;
+  }
+}
+
 void main() {
+  testWidgets('首页私密续播、失效文件和音频不取帧，最近播放窄列表保留完整来源', (tester) async {
+    const movie = '/影片/海岸线.mp4';
+    final cache = _PreviewRequests();
+    tester.view.physicalSize = const Size(325, 660);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<void> show(WallSection section, {bool hidden = false}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: const [
+                MediaItemRecord(
+                  id: 'library',
+                  title: '库内影片',
+                  mediaPath: '/片库.mp4',
+                ),
+              ],
+              section: section,
+              listView: section == WallSection.recent,
+              directThumbnails: hidden ? null : cache,
+              history: {
+                for (final path in [movie, '/声音.m4a', '/失效.mov'])
+                  path: WatchEntry(
+                    playedAt: DateTime.now().microsecondsSinceEpoch,
+                    duration: const Duration(seconds: 96),
+                    position: const Duration(seconds: 18),
+                    direct: true,
+                  ),
+              },
+              missingFiles: const {'/失效.mov': false},
+              onFavorite: (_) {},
+              onForget: (_) {},
+              onPlayLocal: () {},
+              onOpenMedia: (_) {},
+              onImportMedia: () {},
+              onOpenProject: () {},
+              onOpenBatch: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(WallSection.library);
+    expect(find.text('上次播放的文件'), findsOneWidget);
+    expect(cache.paths, isEmpty);
+    await show(WallSection.recent, hidden: true);
+    expect(cache.paths, isEmpty);
+    await show(WallSection.recent);
+    expect(cache.paths, [movie]);
+    expect(find.text('已看 00:18 · 剩余 01:18'), findsOneWidget);
+    expect(find.textContaining('直接播放 · 今天'), findsNWidgets(2));
+    await show(WallSection.recent, hidden: true);
+    await show(WallSection.recent);
+    expect(cache.paths, [movie, movie]);
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('失效文件全选含屏外项，按搜索范围批量操作，取消不丢选择', (tester) async {
+    final items = [
+      for (var i = 0; i < 20; i++)
+        MediaItemRecord(
+          id: '$i',
+          title: '${i.isEven ? '海岸' : '山川'} $i',
+          mediaPath: '/$i.mp4',
+          itemDirectory: '/$i',
+          taskPhase: MediaTaskPhase.missing,
+        ),
+      const MediaItemRecord(id: 'ok', title: '海岸原片', mediaPath: '/ok.mp4'),
+    ];
+    final requests = <Set<String>>[];
+    Future<void> show({bool rows = false}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: items,
+              listView: rows,
+              onOpenMedia: (_) => fail('选择不应打开影片'),
+              onOpenBatch: () {},
+              onOpenProject: () {},
+              onImportMedia: () {},
+              onRemoveMissing: (selected) async {
+                requests.add(selected.map((e) => e.id).toSet());
+                return {};
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder key(String id) => find.byKey(Key(id));
+    Future<void> tap(String id) async {
+      await tester.tap(key(id));
+      await tester.pumpAndSettle();
+    }
+
+    await show();
+    expect(key('wallRemoveMissing'), findsNothing);
+    await tap('wallMissingOnly');
+    expect(
+      tester.widget<TextButton>(key('wallRemoveMissing')).onPressed,
+      isNull,
+    );
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 20 / 20'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(requests.single, {for (var i = 0; i < 20; i++) '$i'});
+    expect(find.text('已选 20 / 20'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 / 20'), findsOneWidget);
+    await tap('wallSelectAllMissing');
+    await tester.enterText(key('wallSearchField'), '海岸');
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 / 10'), findsOneWidget);
+    // 搜索框内的全选仍然只选择文字。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 0 / 10'), findsOneWidget);
+    await tap('wallSelectAllMissing');
+    await tap('wallSelect-/0');
+    expect(find.text('已选 9 / 10'), findsOneWidget);
+    await show(rows: true);
+    await tap('wallRemoveMissing');
+    expect(requests.last, {for (var i = 2; i < 20; i += 2) '$i'});
+    await tap('wallMissingOnly');
+    expect(key('wallRemoveMissing'), findsNothing);
+    await tap('wallMissingOnly');
+    expect(find.text('已选 0 / 10'), findsOneWidget);
+  });
+
   testWidgets('混合片库按历史和续播展示，失效项只提供找回入口，队列保留其余顺序', (tester) async {
     const items = [
       MediaItemRecord(
@@ -469,6 +628,58 @@ void main() {
       }
     }
   });
+
+  testWidgets('Mac 片库搜索与打开按钮同行时完整显示网址入口', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final width in [590.0, 660.0, 730.0, 800.0, 832.0, 880.0, 1120.0]) {
+      tester.view.physicalSize = Size(width, 500);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WallView(
+              items: [
+                MediaItemRecord(
+                  id: 'a',
+                  title: '海岸线',
+                  mediaPath: '/Bay.mp4',
+                  taskPhase: width == 660 || width >= 880
+                      ? MediaTaskPhase.missing
+                      : MediaTaskPhase.idle,
+                ),
+              ],
+              onPlayLocal: () {},
+              onPlayStream: () {},
+              onOpenDrafts: width >= 660 ? () {} : null,
+              onLayout: () {},
+              onOpenMedia: (_) {},
+              onImportMedia: () {},
+              onOpenProject: () {},
+              onOpenBatch: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final stream = find.byKey(const Key('libraryPlayStream'));
+      final search = find.byKey(const Key('wallSearchField'));
+      expect(tester.takeException(), isNull, reason: '宽度 $width');
+      if (width == 660) {
+        expect(
+          tester.getRect(search).top,
+          greaterThan(tester.getRect(stream).bottom),
+        );
+      } else {
+        expect(
+          tester.getRect(stream).right,
+          lessThanOrEqualTo(tester.getRect(search).left - 6),
+          reason: '宽度 $width',
+        );
+      }
+      expect(stream.hitTestable(), findsOneWidget);
+      expect(tester.getSize(search).width, greaterThanOrEqualTo(90));
+    }
+  }, variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.macOS}));
 
   testWidgets('返回原库恢复搜索、字幕筛选和排序，换库不继承条件', (tester) async {
     Future<void> open(String library) async {

@@ -137,6 +137,7 @@ class PlayerOpenView extends StatelessWidget {
                 Text(
                   context.ui('直接播放，无需导入或下载模型'),
                   style: TextStyle(color: muted, fontSize: 12),
+                  textAlign: TextAlign.center,
                 ),
                 SizedBox(height: short ? 14 : 22),
                 Material(
@@ -194,7 +195,7 @@ class PlayerOpenView extends StatelessWidget {
                     children: [
                       if (onImport != null)
                         Tooltip(
-                          message: context.ui('加入影视库，保留字幕和片段'),
+                          message: context.ui('加入影视库，集中管理影片、字幕和片段'),
                           key: const Key('pickAudioFile'),
                           child: TextButton.icon(
                             key: const Key('playerQuickImport'),
@@ -229,6 +230,14 @@ class PlayerOpenView extends StatelessWidget {
                     ),
                   ),
                 if (footer != null) ...[const SizedBox(height: 10), footer!],
+                if (Platform.isMacOS && !cinema) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    context.ui('直接打开影片也会在本机缓存识别字幕'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
               ],
             ),
           );

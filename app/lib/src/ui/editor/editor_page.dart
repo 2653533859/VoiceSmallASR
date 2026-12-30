@@ -325,7 +325,15 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _buildEditor(
+      context,
+      pinHistory:
+          defaultTargetPlatform == TargetPlatform.macOS && box.maxHeight < 450,
+    ),
+  );
+
+  Widget _buildEditor(BuildContext context, {required bool pinHistory}) {
     final ThemeData theme = Theme.of(context);
     final AppStrings strings = context.strings;
     // 控制器自己拿不到 BuildContext，语言由页面每次 build 同步过去。
@@ -340,6 +348,37 @@ class _EditorPageState extends State<EditorPage> {
     final resultFile = output != null && status?.contains(output) == true
         ? output
         : _controller.projectPath;
+    // 插入片段后会自动滚到所选轨道，低矮窗口将常用操作留在可见区域。
+    final duration = Text(
+      context.ui('总时长 %1', <Object>[formatEditTimecode(project.totalDuration)]),
+      key: const Key('editorTotalDuration'),
+      style: theme.textTheme.bodySmall,
+    );
+    final history = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          key: const Key('editorUndo'),
+          tooltip: context.ui('撤销剪辑 (⌘Z)'),
+          icon: Icon(
+            Icons.undo_rounded,
+            size: 18,
+            semanticLabel: context.ui('撤销剪辑 (⌘Z)'),
+          ),
+          onPressed: !busy && _controller.canUndo ? _controller.undo : null,
+        ),
+        IconButton(
+          key: const Key('editorRedo'),
+          tooltip: context.ui('重做剪辑 (⇧⌘Z)'),
+          icon: Icon(
+            Icons.redo_rounded,
+            size: 18,
+            semanticLabel: context.ui('重做剪辑 (⇧⌘Z)'),
+          ),
+          onPressed: !busy && _controller.canRedo ? _controller.redo : null,
+        ),
+      ],
+    );
     final editor = AbsorbPointer(
       absorbing: busy,
       child: SingleChildScrollView(
@@ -382,42 +421,7 @@ class _EditorPageState extends State<EditorPage> {
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
-                Text(
-                  context.ui('总时长 %1', <Object>[
-                    formatEditTimecode(project.totalDuration),
-                  ]),
-                  key: const Key('editorTotalDuration'),
-                  style: theme.textTheme.bodySmall,
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      key: const Key('editorUndo'),
-                      tooltip: context.ui('撤销剪辑 (⌘Z)'),
-                      icon: Icon(
-                        Icons.undo_rounded,
-                        size: 18,
-                        semanticLabel: context.ui('撤销剪辑 (⌘Z)'),
-                      ),
-                      onPressed: !busy && _controller.canUndo
-                          ? _controller.undo
-                          : null,
-                    ),
-                    IconButton(
-                      key: const Key('editorRedo'),
-                      tooltip: context.ui('重做剪辑 (⇧⌘Z)'),
-                      icon: Icon(
-                        Icons.redo_rounded,
-                        size: 18,
-                        semanticLabel: context.ui('重做剪辑 (⇧⌘Z)'),
-                      ),
-                      onPressed: !busy && _controller.canRedo
-                          ? _controller.redo
-                          : null,
-                    ),
-                  ],
-                ),
+                if (!pinHistory) ...[duration, history],
                 OutlinedButton.icon(
                   key: const Key('editorOpenProject'),
                   onPressed: widget.pickProjectFile == null
@@ -746,7 +750,28 @@ class _EditorPageState extends State<EditorPage> {
         ),
       ),
     );
-    return Focus(autofocus: true, onKeyEvent: _handleHistory, child: editor);
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _handleHistory,
+      child: pinHistory
+          ? Column(
+              children: [
+                Container(
+                  height: 36,
+                  color: StudioColors.chromePanel,
+                  padding: const EdgeInsets.only(left: 20, right: 12),
+                  child: Row(
+                    children: [
+                      Expanded(child: duration),
+                      history,
+                    ],
+                  ),
+                ),
+                Expanded(child: editor),
+              ],
+            )
+          : editor,
+    );
   }
 
   (TimelineTrack, TimelineClip)? _placedSource(TimelineClip source) {
@@ -1300,7 +1325,20 @@ class _ClipDialogState extends State<_ClipDialog> {
   );
   late final _position = TextEditingController(text: _time(_track.end));
   late final _label = TextEditingController(text: widget.clip?.label);
+  final _timeFields = GlobalKey();
+  final _validation = GlobalKey();
   String? _error;
+
+  void _reveal(GlobalKey key) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = key.currentContext;
+      if (!mounted || target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
 
   bool get _isVideo => _track.kind == TimelineTrackKind.video;
   String _time(Duration value) => (value.inMicroseconds / 1e6)
@@ -1376,7 +1414,9 @@ class _ClipDialogState extends State<_ClipDialog> {
   }
 
   Duration? _seconds(String text) {
-    final value = double.tryParse(text.trim());
+    // 中文输入法可能把小数键提交为句号。只在读秒数时转换，保留编辑中的光标。
+    final decimal = text.trim().replaceAll('。', '.').replaceAll('．', '.');
+    final value = double.tryParse(decimal);
     if (value == null || !value.isFinite || value < 0 || value > 9e12) {
       return null;
     }
@@ -1385,7 +1425,7 @@ class _ClipDialogState extends State<_ClipDialog> {
 
   void _refreshSummary(String _) => setState(() => _error = null);
 
-  Widget _summary() {
+  Widget _summary({required bool compact}) {
     final start = _from, end = _to, at = _at;
     final rate = _source.text.trim() == widget.clip?.sourcePath
         ? widget.clip?.frameRate
@@ -1411,7 +1451,7 @@ class _ClipDialogState extends State<_ClipDialog> {
       ],
     );
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: compact ? 6 : 10),
       decoration: BoxDecoration(
         color: theme.colorScheme.primary.withValues(alpha: .07),
         borderRadius: BorderRadius.circular(9),
@@ -1449,12 +1489,40 @@ class _ClipDialogState extends State<_ClipDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _buildDialog(
+      context,
+      compact:
+          defaultTargetPlatform == TargetPlatform.macOS && box.maxHeight < 500,
+      narrow: box.maxWidth < 400,
+    ),
+  );
+
+  Widget _buildDialog(
+    BuildContext context, {
+    required bool compact,
+    required bool narrow,
+  }) {
     final project = widget.controller.project;
+    final precision = TextButton.icon(
+      key: const Key('clipPrecision'),
+      onPressed: () {
+        setState(() => _precision = !_precision);
+        if (_precision && compact) _reveal(_timeFields);
+      },
+      icon: Icon(_precision ? Icons.expand_less : Icons.expand_more, size: 18),
+      label: Text(context.ui('精确秒数')),
+    );
     return AlertDialog(
       backgroundColor: Theme.of(context).colorScheme.surface,
       scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: compact ? 8 : 20,
+      ),
+      titlePadding: compact ? const EdgeInsets.fromLTRB(18, 12, 18, 0) : null,
+      contentPadding: compact ? const EdgeInsets.fromLTRB(18, 12, 18, 8) : null,
+      actionsPadding: compact ? const EdgeInsets.fromLTRB(14, 4, 14, 8) : null,
       title: Text(
         widget.tracks.length > 1
             ? context.ui('加入剪辑')
@@ -1474,6 +1542,7 @@ class _ClipDialogState extends State<_ClipDialog> {
                 isExpanded: true,
                 decoration: InputDecoration(
                   labelText: context.ui('目标轨道'),
+                  isDense: compact ? true : null,
                   border: const OutlineInputBorder(),
                 ),
                 items: [
@@ -1495,7 +1564,7 @@ class _ClipDialogState extends State<_ClipDialog> {
                   });
                 },
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: compact ? 8 : 12),
             ],
             Row(
               children: <Widget>[
@@ -1571,7 +1640,7 @@ class _ClipDialogState extends State<_ClipDialog> {
               ],
             ),
             const SizedBox(height: 8),
-            _summary(),
+            _summary(compact: compact),
             if (_track.kind == TimelineTrackKind.audio) ...[
               const SizedBox(height: 8),
               Align(
@@ -1582,21 +1651,12 @@ class _ClipDialogState extends State<_ClipDialog> {
                 ),
               ),
             ],
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const Key('clipPrecision'),
-                onPressed: () => setState(() => _precision = !_precision),
-                icon: Icon(
-                  _precision ? Icons.expand_less : Icons.expand_more,
-                  size: 18,
-                ),
-                label: Text(context.ui('精确秒数')),
-              ),
-            ),
-            const SizedBox(height: 6),
+            if (!compact || narrow)
+              Align(alignment: Alignment.centerLeft, child: precision),
+            SizedBox(height: compact ? 10 : 6),
             if (_precision) ...[
               Row(
+                key: _timeFields,
                 children: <Widget>[
                   Expanded(
                     child: TextField(
@@ -1641,33 +1701,41 @@ class _ClipDialogState extends State<_ClipDialog> {
               ],
               const SizedBox(height: 8),
             ],
+            // 光标会把秒数输入框滚回可见区，错误提示紧跟输入框，避免被备注挤出小窗。
+            if (_error != null)
+              Padding(
+                key: _validation,
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  _error!,
+                  key: const Key('clipError'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
             TextField(
               key: const Key('clipLabel'),
               controller: _label,
               decoration: InputDecoration(
                 labelText: context.ui('备注（可选）'),
+                isDense: compact ? true : null,
                 border: const OutlineInputBorder(),
               ),
             ),
-            if (_error != null) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                _error!,
-                key: const Key('clipError'),
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
           ],
         ),
       ),
       actions: <Widget>[
+        if (compact && !narrow) precision,
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: Text(context.ui('取消')),
         ),
         FilledButton(
           key: const Key('clipSubmit'),
-          onPressed: _submit,
+          onPressed: () {
+            _submit();
+            if (compact && _error != null) _reveal(_validation);
+          },
           child: Text(context.ui('加入轨道')),
         ),
       ],

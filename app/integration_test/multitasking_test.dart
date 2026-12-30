@@ -91,6 +91,30 @@ void main() {
         await tester.pump(const Duration(milliseconds: 360));
       }
 
+      // 默认严格要求原生画中画。系统服务恢复时间不固定，超时专项仅允许
+      // 经过完整等待才出现的备用窗口，并核对真实状态与用户看到的按钮。
+      Future<bool> checkPicture(String action, {bool? previousNative}) async {
+        final elapsed = Stopwatch()..start();
+        if (previousNative == null) await tap('cinemaPicture');
+        await wait(
+          () => key('pictureReturn').hitTestable().evaluate().isNotEmpty,
+          action,
+        );
+        final actual = await state();
+        final native = actual['picture'] as bool;
+        final name = native ? '画中画' : '视频小窗';
+        debugPrint('$action · $name · ${elapsed.elapsedMilliseconds} ms');
+        expect(actual['floatingPicture'], !native);
+        expect(find.byTooltip('退出$name (⇧⌘P)'), findsWidgets);
+        if (previousNative != null) {
+          expect(native, previousNative);
+        } else if (!native) {
+          expect(env['VSASR_TEST_PIP_FALLBACK'], '1', reason: '未激活原生画中画');
+          expect(elapsed.elapsedMilliseconds, greaterThanOrEqualTo(5000));
+        }
+        return native;
+      }
+
       Future<void> press(LogicalKeyboardKey key) async {
         await tester.sendKeyEvent(key);
         await tester.pump();
@@ -200,12 +224,7 @@ void main() {
       );
       expect((await state())['pinned'], isTrue);
       debugPrint('暂停、播放与全屏正确恢复置顶策略');
-      await tap('cinemaPicture');
-      await wait(
-        () => find.byTooltip('退出画中画 (⇧⌘P)').evaluate().isNotEmpty,
-        '系统画中画激活',
-      );
-      expect((await state())['picture'], isTrue);
+      await checkPicture('首次激活');
       expect((await state())['pinned'], isFalse);
       expect(key('pictureReturn'), findsOneWidget);
       await capture('picture-return');
@@ -222,6 +241,7 @@ void main() {
         '画中画返回播放器',
       );
       expect((await state())['picture'], isFalse);
+      expect((await state())['floatingPicture'], isFalse);
       expect((await state())['pinned'], isTrue);
 
       final before = video.actualPosition;
@@ -273,16 +293,13 @@ void main() {
       await wait(() => !video.seeking, '暂停拖动到片尾');
       await tester.pump(const Duration(milliseconds: 440));
       expect(video.filePath, short);
-      await tap('cinemaPicture');
-      await wait(
-        () => key('pictureReturn').evaluate().isNotEmpty,
-        '在片尾暂停时进入画中画',
-      );
+      await checkPicture('片尾暂停时再次进入');
       await press(LogicalKeyboardKey.space);
       await expectPlaying(audio);
       await pause();
       await wait(() => key('pictureReturn').evaluate().isEmpty, '连播到音频自动收回画中画');
       expect((await state())['picture'], isFalse);
+      expect((await state())['floatingPicture'], isFalse);
       expect((await state())['pinned'], isTrue);
       debugPrint('后端自然结束后按新顺序连播音频');
       // 画中画退回后，音频适配及 Flutter 的尺寸通知可能比第一帧慢。
@@ -482,13 +499,12 @@ void main() {
       await press(LogicalKeyboardKey.escape);
       view().onAppendFiles!([tall]);
       await tester.pump();
-      await tap('cinemaPicture');
-      await wait(() => key('pictureReturn').evaluate().isNotEmpty, '再次进入画中画');
+      final native = await checkPicture('从迷你播放器切回视频后进入');
       await press(LogicalKeyboardKey.keyP);
       await tap('playlistRow1');
       await expectPlaying(tall);
       await pause();
-      expect((await state())['picture'], isTrue);
+      await checkPicture('切到竖片后仍在播放窗口中', previousNative: native);
       expect(tester.view.physicalSize.aspectRatio, greaterThan(1));
       await tap('pictureReturn');
       await wait(

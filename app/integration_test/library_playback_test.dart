@@ -13,6 +13,8 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/library/cover_extractor.dart';
+import 'package:vsasr_app/src/library/library_controller.dart';
+import 'package:vsasr_app/src/library/trash.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
 import 'package:vsasr_app/src/library/playback_subtitles.dart';
@@ -42,6 +44,15 @@ class _Settings extends AppSettingsRepository {
   _Settings(this.library);
   final String library;
   String? history;
+  bool showDirectThumbnails = true;
+
+  @override
+  Future<bool> loadDirectThumbnails() async => showDirectThumbnails;
+
+  @override
+  Future<void> saveDirectThumbnails(bool show) async {
+    showDirectThumbnails = show;
+  }
 
   // 拖动文稿会保存宽度。只在本次用例内复用，避免多次运行累积到 540 点上限。
   ReaderPreferences? _reader;
@@ -139,6 +150,183 @@ void main() {
     brightness: brightness,
   );
   final path = Platform.environment['VSASR_LOCAL_VIDEO'];
+  if (path != null && Platform.isMacOS) {
+    testWidgets('失效影片批量移除、找回保护和有效原片调速', (tester) async {
+      final root = await Directory.systemTemp.createTemp('missing-actions-');
+      addTearDown(() => root.delete(recursive: true));
+      await tester.binding.setSurfaceSize(const Size(800, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final settings = _Settings('${root.path}/电影.vlib');
+      final store = MediaLibraryStore(
+        trash: TrashService(environment: {'HOME': root.path}),
+      );
+      final library = LibraryController(store: store);
+      addTearDown(library.dispose);
+      await store.create(settings.library);
+      final history = <String, WatchEntry>{};
+      final now = DateTime.now();
+      final source = await File(path).copy('${root.path}/海上灯塔.mp4');
+      final restored = File('${root.path}/归航.mp4');
+      for (final title in ['海上灯塔', '远山来信', '旧港之夜', '归航']) {
+        final directory = '${settings.library}/$title';
+        final time = now.subtract(Duration(days: history.length));
+        await store.saveItemAt(
+          directory,
+          LibraryItem(
+            id: title,
+            title: title,
+            linkedVideo: '${root.path}/$title.mp4',
+            createdAt: time,
+            duration: const Duration(seconds: 90),
+          ),
+        );
+        history[directory] = WatchEntry(
+          playedAt: time.microsecondsSinceEpoch,
+          position: const Duration(seconds: 9),
+          duration: const Duration(seconds: 90),
+          favorite: true,
+        );
+      }
+      final direct = '${root.path}/临时打开.mp4';
+      history[direct] = WatchEntry(
+        direct: true,
+        favorite: true,
+        playedAt: now.microsecondsSinceEpoch,
+        position: const Duration(seconds: 15),
+        duration: const Duration(seconds: 80),
+      );
+      await settings.saveWatchHistory(history);
+      final controller = TranscribeController(offlineMode: true);
+      final video = VideoPlaybackController();
+      addTearDown(controller.shutdown);
+      addTearDown(video.dispose);
+      final boundary = GlobalKey();
+      Finder key(String id) => find.byKey(Key(id));
+      Future<void> wait(bool Function() ready, String label) async {
+        final timer = Stopwatch()..start();
+        while (!ready()) {
+          if (timer.elapsed.inSeconds > 15) {
+            await _captureLibrary(tester, boundary, 'actions-timeout');
+            fail('等待$label 超时');
+          }
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+        debugPrint('$label · ${video.actualPosition} · ${video.rate}×');
+      }
+
+      Future<void> tap(String id) async {
+        await wait(() => key(id).hitTestable().evaluate().isNotEmpty, id);
+        await tester.tap(key(id).hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 270));
+      }
+
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: boundary,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: playerTheme,
+            home: HomePage(
+              controller: controller,
+              video: video,
+              settings: settings,
+              library: library,
+              subtitleCache: VideoSubtitleCache(rootDirectory: root),
+              autosaveStore: FileProjectAutosaveStore(rootDirectory: root),
+            ),
+          ),
+        ),
+      );
+      await tap('wallMissingOnly');
+      await tap('wallSelectAllMissing');
+      expect(find.text('已选 3 / 3'), findsOneWidget);
+      await _captureLibrary(tester, boundary, 'missing-selected');
+      await tap('wallRemoveMissing');
+      await _captureLibrary(tester, boundary, 'missing-confirm');
+      await tap('cancelDeleteMedia');
+      expect((await store.open(settings.library)).items, hasLength(4));
+      expect(find.text('已选 3 / 3'), findsOneWidget);
+      await tap('wallRemoveMissing');
+      await source.copy(restored.path);
+      await tap('confirmDeleteMedia');
+      await wait(() => find.text('没有失效文件').evaluate().isNotEmpty, '重查后跳过已找回影片');
+      expect(
+        (await store.open(settings.library)).items.map((e) => e.title),
+        unorderedEquals(['海上灯塔', '归航']),
+      );
+      expect(await Directory('${root.path}/.Trash').list().length, 2);
+      expect(await source.exists(), isTrue);
+      expect(await restored.exists(), isTrue);
+      await _captureLibrary(tester, boundary, 'missing-finished');
+      await tap('wallMissingOnly');
+
+      await _navigate(tester, '最近播放', VimpoNavSection.recent);
+      await tap('wallMissingOnly');
+      await tap('wallSelectAllMissing');
+      await tap('wallRemoveMissing');
+      await tap('confirmDeleteMedia');
+      await wait(() => find.text('没有失效文件').evaluate().isNotEmpty, '仅移除最近播放记录');
+      final forgotten = (await settings.loadWatchHistory())[direct]!;
+      expect(forgotten.playedAt, 0);
+      expect(forgotten.favorite, isTrue);
+      await _navigate(tester, '我的收藏', VimpoNavSection.favorites);
+      await tap('wallMissingOnly');
+      await tap('wallSelectAllMissing');
+      await tap('wallRemoveMissing');
+      await tap('confirmDeleteMedia');
+      await wait(() => find.text('没有失效文件').evaluate().isNotEmpty, '仅取消失效收藏');
+      expect(
+        (await settings.loadWatchHistory()).keys,
+        unorderedEquals(['${settings.library}/海上灯塔', '${settings.library}/归航']),
+      );
+      await _navigate(tester, '全部影片', VimpoNavSection.allVideos);
+      await tap('${settings.library}/海上灯塔');
+      await wait(
+        () => video.playing && video.duration > Duration.zero,
+        '原片仍可播放',
+      );
+      await video.setVolume(0);
+      await video.pause();
+      await wait(() => !video.playing && !video.seeking, '暂停调速');
+      final position = video.actualPosition;
+      await tap('cinemaRate');
+      await _captureLibrary(tester, boundary, 'rate-menu');
+      await tap('ratePreset-1.75×');
+      await wait(() => video.rate == 1.75, '预设倍速');
+      await tap('cinemaRate');
+      await tap('rateSlower');
+      await wait(() => video.rate == 1.7, '减速微调');
+      await _captureLibrary(tester, boundary, 'rate-fine');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(key('rateSlider'), findsNothing);
+      expect(video.playing, isFalse);
+      expect(
+        (video.actualPosition - position).inMilliseconds.abs(),
+        lessThan(100),
+      );
+      await video.playOrPause();
+      await wait(
+        () => video.playing && video.actualPosition > position,
+        '新倍速继续播放',
+      );
+      final start = video.actualPosition;
+      final watch = Stopwatch()..start();
+      await wait(() => watch.elapsedMilliseconds >= 1500, '采样播放时钟');
+      final ratio =
+          (video.actualPosition - start).inMicroseconds /
+          watch.elapsedMicroseconds;
+      debugPrint('1.70× 实测播放进度比 ${ratio.toStringAsFixed(2)}');
+      expect(ratio, closeTo(1.7, 0.35));
+      await tap('cinemaRate');
+      await tap('ratePreset-1×');
+      await wait(() => video.rate == 1 && video.playing, '播放中恢复原速');
+      await video.pause();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   final sampleDir = Platform.environment['VSASR_LIBRARY_SAMPLES'];
   if (sampleDir != null && Platform.isMacOS) {
     testWidgets('播放状态统一 · 直开关联、字幕筛选、同名片和复制副本', (tester) async {
@@ -363,6 +551,8 @@ void main() {
       expect(linkedCard.onRecognize, isNull, reason: '已核实的缓存不应再引导重复识别');
       expect(find.byKey(ValueKey(voice)), findsNothing);
       expect(find.byKey(ValueKey(different)), findsOneWidget);
+      expect(key('sidebar-settings').hitTestable(), findsOneWidget);
+      expect(key('libraryModels').hitTestable(), findsOneWidget);
       await shot('linked-recent');
       await filter('双语字幕');
       expect(key(ferry), findsOneWidget);
@@ -1112,11 +1302,14 @@ void main() {
       '未入库的本地文件可续播',
     );
     expect(find.text(path!.split('/').last), findsNothing);
+    final thumbnail = find.byKey(ValueKey('direct-thumbnail-$path'));
+    expect(thumbnail, findsNothing);
     expect(find.text('直接播放 · 1 条记录'), findsOneWidget);
     expect(find.textContaining('剩余'), findsWidgets);
     await _captureLibrary(tester, boundary, 'recent-start');
     await tap(find.byTooltip('显示文件名'));
     expect(find.text(path.split('/').last), findsOneWidget);
+    expect(thumbnail, findsNothing);
     await tap(find.byTooltip('隐藏文件名'));
     final saved = (await settings.loadWatchHistory())[path]!;
     expect(saved.resumable && saved.direct, isTrue);
@@ -1136,8 +1329,64 @@ void main() {
     await tap(back);
     await tap(find.byKey(const Key('showAllRecent')));
     expect(find.text(path.split('/').last), findsOneWidget);
+    if (Platform.isMacOS) {
+      bool hasFrame() {
+        final frames = find.descendant(
+          of: thumbnail,
+          matching: find.byType(RawImage),
+        );
+        return frames.evaluate().isNotEmpty &&
+            tester.widget<RawImage>(frames).image != null;
+      }
+
+      await wait(hasFrame, '最近播放列表读取本地缩略图');
+      final first = tester.widget<Image>(thumbnail).image;
+      await _captureLibrary(tester, boundary, 'direct-list');
+      await tap(find.byTooltip(RegExp('^封面视图')));
+      await wait(hasFrame, '网格复用列表画面');
+      expect(tester.widget<Image>(thumbnail).image, same(first));
+      await _captureLibrary(tester, boundary, 'direct-grid');
+      await tap(find.byTooltip(RegExp('^列表视图')));
+      await _navigate(tester, '继续观看', VimpoNavSection.resume);
+      await wait(hasFrame, '继续观看复用同一画面');
+      expect(tester.widget<Image>(thumbnail).image, same(first));
+
+      await _navigate(tester, '设置', VimpoNavSection.settings);
+      await tester.binding.setSurfaceSize(const Size(415, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pump(const Duration(milliseconds: 350));
+      final setting = find.byKey(const Key('showDirectThumbnails'));
+      final libraryName = find.byKey(const Key('currentLibraryName'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await _captureLibrary(tester, boundary, 'direct-settings');
+      expect(tester.widget<Text>(libraryName).data, '我的影视库');
+      expect(libraryName.hitTestable(), findsOneWidget);
+      expect(find.text('切换…').hitTestable(), findsOneWidget);
+      expect(setting.hitTestable(), findsOneWidget);
+      await tap(setting);
+      expect(settings.showDirectThumbnails, isFalse);
+      await _navigate(tester, '最近播放', VimpoNavSection.recent);
+      expect(thumbnail, findsNothing);
+      expect(find.text(path.split('/').last), findsOneWidget);
+      await _captureLibrary(tester, boundary, 'direct-hidden');
+      await _navigate(tester, '设置', VimpoNavSection.settings);
+      await tap(setting);
+      expect(settings.showDirectThumbnails, isTrue);
+      await tester.binding.setSurfaceSize(null);
+      await tester.pump(const Duration(milliseconds: 300));
+      await _navigate(tester, '最近播放', VimpoNavSection.recent);
+      await wait(hasFrame, '重新打开预览后重新取帧');
+      expect(tester.widget<Image>(thumbnail).image, isNot(same(first)));
+      expect((await settings.loadWatchHistory())[path]!.resumable, isTrue);
+    }
     await _captureLibrary(tester, boundary, 'recent-single');
     await tap(find.byTooltip('加入收藏'));
+    if (Platform.isMacOS) {
+      await _navigate(tester, '我的收藏', VimpoNavSection.favorites);
+      await wait(() => thumbnail.evaluate().isNotEmpty, '收藏复用直开画面');
+      await _captureLibrary(tester, boundary, 'direct-favorite');
+      await _navigate(tester, '最近播放', VimpoNavSection.recent);
+    }
     await tap(find.byTooltip('更多操作'));
     await tap(find.text('移除播放记录'));
     expect((await settings.loadWatchHistory())[path]!.favorite, isTrue);
@@ -1924,6 +2173,15 @@ void main() {
     );
     await tap(find.byKey(const Key('cinemaCurrentTime')));
     final input = find.byKey(const Key('playerJumpInput'));
+    await tester.enterText(input, '12。5');
+    await tap(find.text('跳转'));
+    await until(
+      () =>
+          !video.seeking &&
+          (video.actualPosition.inMilliseconds - 12500).abs() < 50,
+      '中文输入法小数秒跳转',
+    );
+    await tap(find.byKey(const Key('cinemaCurrentTime')));
     await tester.enterText(input, '00:15.000');
     await tap(find.text('跳转'));
     await until(
@@ -2244,6 +2502,27 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await until(() => !video.playing && back.evaluate().isNotEmpty, '暂停续播');
     await tester.pump(const Duration(milliseconds: 300));
+    await tap(find.text('工作室'));
+    await tap(find.text('精彩片段'));
+    final restore = find.byKey(const Key('clipRestore0'));
+    await until(
+      () => restore.hitTestable().evaluate().isNotEmpty,
+      '重建片库后找回已存片段',
+    );
+    await tap(restore);
+    final clip = item.clips.single;
+    await until(
+      () =>
+          !video.playing &&
+          !video.seeking &&
+          (video.actualPosition - clip.start).abs().inMilliseconds < 50,
+      '从继续观看重载选区并暂停在原入点',
+    );
+    final timeline = tester.widget<StudioTimeline>(find.byType(StudioTimeline));
+    expect(timeline.inPoint, clip.start.inMicroseconds / 1e6);
+    expect(timeline.outPoint, clip.end.inMicroseconds / 1e6);
+    await reviewPage('resume-clip');
+    await tap(find.text('影院'));
     await tap(back);
     expect(
       tester.widget<VimpoSidebar>(find.byType(VimpoSidebar)).currentSection,
@@ -2579,27 +2858,38 @@ void main() {
     expect(controller.modelReady, isFalse);
     expect(video.duration.inHours, greaterThanOrEqualTo(2));
     expect(find.text('文稿'), findsNothing);
-    expect(find.text('识别字幕'), findsOneWidget);
-    await tap(find.byKey(const Key('stageGenerateSubtitles')));
-    final setup = find.byKey(const Key('playerModelSetup'));
-    expect(setup, findsOneWidget);
-    final recognize = find.byKey(const Key('setupRecognize'));
-    await waitFor(
-      () =>
-          recognize.evaluate().isNotEmpty &&
-          tester.widget<FilledButton>(recognize).onPressed != null,
-      '本机模型检查结束，识别操作可用',
-    );
-    expect(find.text('下载并识别'), findsOneWidget);
-    await tap(find.text('返回影片'));
-    expect(video.filePath, files['长视频']);
-    expect(video.playing, isFalse);
-    await tap(find.byTooltip('展开侧栏'));
-    expect(find.text('准备识别模型…'), findsOneWidget);
-    await tap(find.byKey(const Key('readerRecognize')));
-    expect(setup, findsOneWidget);
-    expect(find.textContaining('仅使用本机模型'), findsOneWidget);
-    await tap(find.text('返回影片'));
+    if (video.noAudio) {
+      expect(find.byKey(const Key('stageGenerateSubtitles')), findsNothing);
+      await pause();
+      await tap(find.byTooltip('展开侧栏'));
+      expect(find.byKey(const Key('readerRecognize')), findsNothing);
+      expect(find.textContaining('影片没有音轨'), findsOneWidget);
+      expect(find.text('导入字幕文件'), findsOneWidget);
+      debugPrint('无音轨长视频仅提供字幕导入');
+    } else {
+      expect(find.text('识别字幕'), findsOneWidget);
+      await tap(find.byKey(const Key('stageGenerateSubtitles')));
+      final setup = find.byKey(const Key('playerModelSetup'));
+      expect(setup, findsOneWidget);
+      final recognize = find.byKey(const Key('setupRecognize'));
+      await waitFor(
+        () =>
+            recognize.evaluate().isNotEmpty &&
+            tester.widget<FilledButton>(recognize).onPressed != null,
+        '本机模型检查结束，识别操作可用',
+      );
+      expect(find.text('下载并识别'), findsOneWidget);
+      await tap(find.text('返回影片'));
+      expect(video.filePath, files['长视频']);
+      expect(video.playing, isFalse);
+      await tap(find.byTooltip('展开侧栏'));
+      expect(find.text('准备识别模型…'), findsOneWidget);
+      await tap(find.byKey(const Key('readerRecognize')));
+      expect(setup, findsOneWidget);
+      expect(find.textContaining('仅使用本机模型'), findsOneWidget);
+      await tap(find.text('返回影片'));
+      debugPrint('有音轨长视频可从顶栏和文稿准备识别模型');
+    }
     expect(controller.busy, isFalse);
     expect(video.filePath, files['长视频']);
     await tap(find.byTooltip('关闭面板 (Esc)'));

@@ -79,6 +79,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
   Future<void> _refresh() async {
     final Set<String> ready = <String>{};
     for (final AsrModelOption option in kAsrModelOptions) {
+      if (!mounted) return;
       try {
         if (await widget.controller.isModelReady(option)) {
           ready.add(option.id);
@@ -96,19 +97,55 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
     });
   }
 
-  Future<void> _select(AsrModelOption option) async {
-    if (!widget.enabled || widget.controller.busy || _pendingId != null) return;
-    if (option.id == widget.controller.currentModel.id) return;
+  Future<void> _select(
+    AsrModelOption option, {
+    bool downloadOnly = false,
+  }) async {
+    final controller = widget.controller;
+    final previous = controller.currentModel.id;
+    if (!widget.enabled || controller.busy || _pendingId != null) return;
+    if (!downloadOnly && option.id == previous) return;
+    bool current() =>
+        mounted &&
+        controller == widget.controller &&
+        controller.currentModel.id == previous &&
+        !controller.busy &&
+        controller.scheduler.active == null &&
+        controller.scheduler.queuedLabels.isEmpty;
     setState(() => _pendingId = option.id);
     try {
-      await widget.controller.selectModel(option);
+      // 列表打开后文件可能被移动。确认和下载期间保留原模型及其工作进程。
+      if (!downloadOnly) {
+        await _refresh();
+        if (!current()) return;
+        if (!_ready.contains(option.id)) {
+          setState(() => _pendingId = null);
+          if (!await _askDownload(option) || !current()) return;
+          setState(() => _pendingId = option.id);
+        }
+      }
+      if (!current()) return;
+      if (downloadOnly || !_ready.contains(option.id)) {
+        await controller.downloadModel(option: option);
+        if (!mounted) return;
+        await _refresh();
+        if (!current() ||
+            controller.errorText != null ||
+            !_ready.contains(option.id)) {
+          return;
+        }
+      }
+      if (downloadOnly) {
+        widget.onChanged?.call();
+        return;
+      }
+      // selectModel 同步应用配置，随后异步释放旧 worker。关掉设置页也要完成保存。
+      final switching = controller.selectModel(option);
+      if (controller.currentModel.id == option.id) widget.onChanged?.call();
+      await switching;
     } finally {
       if (mounted) setState(() => _pendingId = null);
     }
-    if (!mounted || widget.controller.currentModel.id != option.id) return;
-    widget.onChanged?.call();
-    // 选中的模型没下过就顺势问一句要不要下；Vimpo 也是选完即下。
-    if (!_ready.contains(option.id)) await _askDownload(option);
   }
 
   /// 下载确认。返回是否继续。
@@ -122,7 +159,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
         content: Text(repair
           ? '${option.label} · ${scan!.detail}。需下载${scan.downloadLabel}，保留完整文件。'
           : '${option.label}（${option.sizeLabel}）尚未下载。'
-          '现在下载后即可用于识别，也可以稍后手动下载。\n\n${option.note}',
+          '下载成功后自动切换。选择“稍后”将保留当前模型。\n\n${option.note}',
         ),
         actions: <Widget>[
           TextButton(
@@ -136,25 +173,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
         ],
       ),
     );
-    if (go != true) return false;
-    await _download(option);
-    return true;
-  }
-
-  Future<void> _download(AsrModelOption option) async {
-    if (!mounted ||
-        !widget.enabled ||
-        widget.controller.busy ||
-        _pendingId != null) {
-      return;
-    }
-    setState(() => _pendingId = option.id);
-    await widget.controller.downloadModel(option: option);
-    if (!mounted) return;
-    await _refresh();
-    if (!mounted) return;
-    setState(() => _pendingId = null);
-    widget.onChanged?.call();
+    return go == true;
   }
 
   Future<void> _confirmDelete(AsrModelOption option) async {
@@ -228,7 +247,7 @@ class _AsrModelPickerState extends State<AsrModelPicker> {
                     status: _status(option, currentId),
                     enabled: enabled && _pendingId == null,
                     onSelect: () => _select(option),
-                    onDownload: () => _download(option),
+                    onDownload: () => _select(option, downloadOnly: true),
                     onDelete: () => _confirmDelete(option),
                   ),
               ],

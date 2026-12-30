@@ -18,6 +18,7 @@ import 'dart:ui' show RootIsolateToken;
 import 'package:flutter/services.dart' show BackgroundIsolateBinaryMessenger;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_engine.dart';
+import 'package:vsasr_app/src/asr/asr_runtime.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/streaming_transcriber.dart';
@@ -73,7 +74,7 @@ Future<Transcriber> launchWorkerIsolate({
 /// 后台识别 worker：一个常驻 isolate，模型只加载一次，请求串行处理。
 ///
 /// 用完必须 [dispose]，否则 isolate 与它持有的原生资源都不会释放。
-class TranscriptionWorker implements Transcriber {
+class TranscriptionWorker implements Transcriber, AsrRuntimeSource {
   TranscriptionWorker._(
     this._isolate,
     this._commands,
@@ -82,8 +83,11 @@ class TranscriptionWorker implements Transcriber {
     this._pending,
     this._exited,
     this._live,
+    this.runtimeInfo,
   );
 
+  @override
+  final AsrRuntime? runtimeInfo;
   final Isolate _isolate;
   final SendPort _commands;
   final ReceivePort _events;
@@ -107,7 +111,7 @@ class TranscriptionWorker implements Transcriber {
     ModelProgress? onModelProgress,
   }) async {
     final ReceivePort events = ReceivePort();
-    final Completer<SendPort> ready = Completer<SendPort>();
+    final ready = Completer<_ReadyEvent>();
     final Completer<void> exited = Completer<void>();
     final Map<int, _Pending> pending = <int, _Pending>{};
     final _LiveHub live = _LiveHub();
@@ -141,15 +145,16 @@ class TranscriptionWorker implements Transcriber {
     }
 
     try {
-      final SendPort commands = await ready.future;
+      final info = await ready.future;
       return TranscriptionWorker._(
         isolate,
-        commands,
+        info.commands,
         events,
         subscription,
         pending,
         exited,
         live,
+        info.runtimeInfo,
       );
     } on Object {
       isolate.kill(priority: Isolate.immediate);
@@ -251,15 +256,15 @@ class TranscriptionWorker implements Transcriber {
   /// 统一处理来自 isolate 的消息：启动阶段与运行阶段共用同一个端口。
   static void _dispatch(
     Object? message,
-    Completer<SendPort> ready,
+    Completer<_ReadyEvent> ready,
     Completer<void> exited,
     Map<int, _Pending> pending,
     _LiveHub live,
     ModelProgress? onModelProgress,
   ) {
     switch (message) {
-      case _ReadyEvent(commands: final SendPort commands):
-        if (!ready.isCompleted) ready.complete(commands);
+      case _ReadyEvent():
+        if (!ready.isCompleted) ready.complete(message);
       case _ModelProgressEvent(
         stage: final String stage,
         done: final int d,
@@ -508,9 +513,10 @@ class _LiveFailureEvent {
 }
 
 class _ReadyEvent {
-  const _ReadyEvent(this.commands);
+  const _ReadyEvent(this.commands, this.runtimeInfo);
 
   final SendPort commands;
+  final AsrRuntime? runtimeInfo;
 }
 
 class _StartupFailureEvent {
@@ -573,7 +579,14 @@ Future<void> _workerMain(_Bootstrap bootstrap) async {
     commands.close();
     Isolate.exit();
   }
-  events.send(_ReadyEvent(commands.sendPort));
+  events.send(
+    _ReadyEvent(
+      commands.sendPort,
+      transcriber is AsrRuntimeSource
+          ? (transcriber as AsrRuntimeSource).runtimeInfo
+          : null,
+    ),
+  );
 
   // `await for` 天然串行：同一个识别器不能并发使用。
   LiveSession? live;

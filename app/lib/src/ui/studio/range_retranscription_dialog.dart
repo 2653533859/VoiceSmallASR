@@ -4,6 +4,8 @@ library;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
+import 'package:vsasr_app/src/audio/audio_decoder.dart';
+import 'package:vsasr_app/src/diagnostics/recognition_failure.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_editor_controller.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
@@ -22,6 +24,8 @@ class RangeRetranscriptionDialog extends StatefulWidget {
     required this.position,
     this.mediaDuration,
     this.mediaPath,
+    this.audioTrack = const AudioStreamSelection(),
+    this.audioTrackName,
     this.initialEnd,
   });
   final TranscribeController controller;
@@ -29,6 +33,8 @@ class RangeRetranscriptionDialog extends StatefulWidget {
   final double position;
   final double? mediaDuration;
   final String? mediaPath;
+  final AudioStreamSelection audioTrack;
+  final String? audioTrackName;
   final double? initialEnd;
 
   @override
@@ -96,6 +102,7 @@ class _RangeRetranscriptionDialogState
         end: range.end,
         config: _config,
         mediaPath: widget.mediaPath,
+        audioTrack: widget.audioTrack,
         mediaDuration: widget.mediaDuration,
         isCancelled: () => !mounted,
       );
@@ -110,7 +117,9 @@ class _RangeRetranscriptionDialogState
     } catch (error) {
       if (mounted) {
         setState(() {
-          _error = '$error';
+          _error = error is SubtitleEditException
+              ? error.message
+              : RecognitionFailure.from(error).message;
         });
       }
     } finally {
@@ -222,7 +231,13 @@ class _RangeRetranscriptionDialogState
       ],
     );
     return AlertDialog(
-      title: const Text('选区重新识别'),
+      title: Text(
+        widget.audioTrackName == null
+            ? '选区重新识别'
+            : '选区重新识别 · ${widget.audioTrackName}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       content: SizedBox(
         width: 548,

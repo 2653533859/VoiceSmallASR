@@ -1,9 +1,11 @@
-/// 首次启动的四步引导，对应 Vimpo 的 `OnboardingView`。
+/// 首次启动的播放入口。Mac 的字幕帮助按需打开，其余入口保留分步引导。
 ///
 /// 播放 → 本地字幕 → 翻译 → 影视库与工作室，每一步只讲"这是什么、去哪配"，
 /// 不在引导里做重活——组件和模型都有各自的下载流程，引导只负责指路。
 /// 「跳过」进入下一步，「开始使用」完成引导，下次不再出现。
 library;
+
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -88,8 +90,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
         icon: Icons.video_library_outlined,
         title: strings.ui('影视库与工作室'),
         body: strings.ui(
-          '直接打开影片也能在本机保存片段标记，重新打开同一路径即可回放。'
-          '要保留识别的字幕，可先把影片添加到影视库。',
+          '直接打开影片也会在本机缓存识别字幕和片段标记。'
+          '重新打开同一文件即可复用。加入影视库后可集中管理影片。',
         ),
       ),
     ];
@@ -108,6 +110,78 @@ class _OnboardingPageState extends State<OnboardingPage> {
   void _back() {
     if (_index == 0) return;
     setState(() => _index -= 1);
+  }
+
+  Future<void> _showCaptionGuide() async {
+    final steps = _buildSteps(context.strings);
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        key: const Key('onboardingCaptionGuide'),
+        scrollable: true,
+        backgroundColor: StudioColors.surface,
+        insetPadding: const EdgeInsets.all(16),
+        title: Text(context.ui('本地 AI 字幕')),
+        content: SizedBox(
+          width: 390,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final step in [steps[1], steps[3], steps[2]]) ...[
+                Row(
+                  children: [
+                    Icon(
+                      step.icon,
+                      color: StudioColors.primaryBright,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        step == steps[1] ? context.ui('离线识别') : step.title,
+                        style: TextStyle(
+                          color: StudioColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    25,
+                    4,
+                    0,
+                    step == steps[2] ? 0 : 16,
+                  ),
+                  child: Text(
+                    step.body,
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.5,
+                      color: StudioColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(context.ui('关闭')),
+          ),
+          FilledButton(
+            key: const Key('onboardingGuideOpen'),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(context.ui('打开文件播放')),
+          ),
+        ],
+      ),
+    );
+    if (mounted && open == true) widget.onOpenFile?.call();
   }
 
   @override
@@ -144,7 +218,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 onLibrary: widget.onFinished,
                 footer: TextButton.icon(
                   key: const Key('onboardingNext'),
-                  onPressed: _next,
+                  onPressed: Platform.isMacOS ? _showCaptionGuide : _next,
                   icon: const Icon(Icons.graphic_eq_rounded, size: 16),
                   label: Text(context.ui('了解本地 AI 字幕')),
                 ),

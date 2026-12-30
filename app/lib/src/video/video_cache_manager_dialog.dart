@@ -48,6 +48,7 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
     setState(() => _busy = true);
     try {
       final VideoSubtitleCacheCleanupReport report = await widget.cache
+          .forAudioTrack(entry.audioTrackIndex)
           .deleteMedia(
             entry.mediaPath,
             protectedMediaPaths: widget.protectedMediaPaths,
@@ -178,7 +179,7 @@ class _VideoSubtitleCacheDialogState extends State<VideoSubtitleCacheDialog> {
                             ),
                           ),
                           subtitle: Text(
-                            '$status · ${formatVideoCacheBytes(entry.bytes)}\n'
+                            '音轨 ${entry.audioTrackIndex + 1} · $status · ${formatVideoCacheBytes(entry.bytes)}\n'
                             '最后访问：${formatVideoCacheTime(entry.lastAccessedAt)}',
                           ),
                           trailing: protected

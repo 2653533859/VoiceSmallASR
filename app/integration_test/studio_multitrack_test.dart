@@ -249,6 +249,7 @@ void main() {
         final state = await window.invokeMapMethod<String, dynamic>(
           'windowState',
         );
+        debugPrint('影视库窗口 · ${state?['frame']}');
         return state?['frame'];
       }
 
@@ -281,11 +282,14 @@ void main() {
         int? seen;
         do {
           await tester.pump(const Duration(milliseconds: 45));
+          if (surface.evaluate().isEmpty) continue;
           final box = tester.renderObject<RenderBox>(surface.first);
           final rect = MatrixUtils.transformRect(
             box.getTransformTo(layer),
             Offset.zero & box.size,
           );
+          // macOS 切入成片预览时纹理可能先于首个有效尺寸注册。
+          if (!rect.isFinite || rect.isEmpty) continue;
           final image = await layer.toImage();
           try {
             final rgba = (await image.toByteData(
@@ -388,6 +392,25 @@ void main() {
         await video.seek(stamp(107863));
         await wait(() => at(107863 * 1001 / 30000), '跨小时前入点');
         await displayed(107863);
+        await tester.binding.setSurfaceSize(const Size(800, 360));
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(
+          LogicalKeyboardKey.shiftLeft,
+          physicalKey: PhysicalKeyboardKey.shiftLeft,
+        );
+        await press(LogicalKeyboardKey.keyI);
+        await tester.sendKeyUpEvent(
+          LogicalKeyboardKey.shiftLeft,
+          physicalKey: PhysicalKeyboardKey.shiftLeft,
+        );
+        await wait(() => at(107863 * 1001 / 30000), '单帧快捷键保留原画面');
+        expect(timeline().inPoint, stamp(107863).inMicroseconds / 1e6);
+        expect(timeline().outPoint, stamp(107864).inMicroseconds / 1e6);
+        await displayed(107863);
+        await shot('compact-ntsc');
+        await tap(find.byTooltip('清除选区'));
+        await tester.binding.setSurfaceSize(const Size(1080, 720));
+        await tester.pumpAndSettle();
         await press(LogicalKeyboardKey.keyI);
         await video.seek(stamp(107922));
         await wait(() => at(107922 * 1001 / 30000), '跨小时末帧');
@@ -573,6 +596,23 @@ void main() {
         findsNothing,
       );
       await shot('selection');
+      final normalMargin = monitor().style.bottomMargin;
+      await tester.binding.setSurfaceSize(const Size(640, 360));
+      await tester.pumpAndSettle();
+      final plate = key('playerSubtitlePlate');
+      expect(tester.getSize(plate).height, greaterThan(8));
+      expect(
+        tester.getBottomRight(plate).dy,
+        lessThanOrEqualTo(tester.getBottomRight(key('studioMonitor')).dy),
+      );
+      await shot('compact-captions');
+      await tap(key('studioToggleSubtitles'));
+      expect(plate, findsNothing);
+      await tap(key('studioToggleSubtitles'));
+      expect(tester.getSize(plate).height, greaterThan(8));
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpAndSettle();
+      expect(monitor().style.bottomMargin, normalMargin);
       await tap(key('studioToggleSubtitles'));
       expect(monitor().displayMode, VideoSubtitleDisplayMode.off);
       expect(monitor().current, isNull);
@@ -670,11 +710,53 @@ void main() {
         expect(timeline().inPoint, inTime);
         expect(timeline().outPoint, outTime);
       }
-      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.binding.setSurfaceSize(const Size(640, 360));
       await tester.pumpAndSettle();
+      for (final id in [
+        'timelineMarkIn',
+        'timelineMarkOut',
+        'studioSelectFrame',
+        'studioPreviewSelection',
+        'studioLoopSelection',
+        'studioSaveClip',
+        'studioAddToEditor',
+      ]) {
+        expect(key(id).hitTestable(), findsOneWidget, reason: id);
+        expect(tester.getBottomRight(key(id)).dy, lessThanOrEqualTo(360));
+      }
       await tap(key('studioPreviewSelection'));
       await wait(() => !video.playing && at(694 / 24), '单帧定格在唯一的入选帧');
       await displayed(694);
+      await tap(find.byTooltip('清除选区'));
+      await tap(key('studioSelectFrame'));
+      expect(timeline().inPoint, inTime);
+      expect(timeline().outPoint, outTime);
+      await displayed(694);
+      await shot('compact-640');
+      final smallRuler = tester.getRect(key('studioRuler'));
+      final drag = await tester.startGesture(
+        smallRuler.bottomCenter - Offset(smallRuler.width / 24, 10),
+      );
+      await drag.moveBy(Offset(-smallRuler.width / 12, 0));
+      await wait(() => at(693 / 24), '小窗拖动入点提前一帧');
+      expect(timeline().inPoint, closeTo(693 / 24, .000001));
+      await press(LogicalKeyboardKey.escape);
+      await drag.up();
+      await wait(() => at(694 / 24), 'Esc 取消拖动并恢复原帧');
+      expect(timeline().inPoint, inTime);
+      expect(timeline().outPoint, outTime);
+      await displayed(694);
+      await tester.binding.setSurfaceSize(const Size(415, 300));
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('清除选区'));
+      await tap(key('studioPrecisionMenu'));
+      await shot('compact-menu');
+      await tap(find.text('选中当前帧并放大 (⇧I)'));
+      expect(timeline().inPoint, inTime);
+      expect(timeline().outPoint, outTime);
+      await shot('compact-415');
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpAndSettle();
       expect(timeline().inPoint, inTime);
       expect(timeline().outPoint, outTime);
       await shot('single-frame');
@@ -708,7 +790,42 @@ void main() {
       await tap(find.text('取消'));
       expect(editor.project.isEmpty, isTrue);
       await tap(key('editorInsertSelection'));
+      await tester.binding.setSurfaceSize(const Size(640, 360));
+      await tester.pumpAndSettle();
+      expect(key('clipSubmit').hitTestable(), findsOneWidget);
+      expect(key('clipFirstFrame').hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomRight(key('clipFirstFrame')).dy,
+        lessThan(tester.getTopLeft(key('clipSubmit')).dy),
+      );
+      expect(key('clipLabel').hitTestable(), findsOneWidget);
+      await shot('compact-insert');
+      await tap(key('clipPrecision'));
+      expect(key('clipStart').hitTestable(), findsOneWidget);
+      expect(key('clipEnd').hitTestable(), findsOneWidget);
+      expect(field('clipStart'), '28.916667');
+      expect(field('clipEnd'), '28.958333');
+      await shot('compact-precision');
+      await tester.enterText(key('clipEnd'), '28。9');
+      await tap(key('clipSubmit'));
+      await tester.pumpAndSettle();
+      expect(editor.project.tracks, isEmpty);
+      expect(find.text('出点必须晚于入点').hitTestable(), findsOneWidget);
+      expect(key('clipEnd').hitTestable(), findsOneWidget);
+      await shot('compact-error');
+      await tester.enterText(key('clipEnd'), '28。958333');
+      await tester.pumpAndSettle();
+      expect(key('clipError'), findsNothing);
       await submit();
+      await tester.pumpAndSettle();
+      expect(key('editorUndo').hitTestable(), findsOneWidget);
+      await shot('compact-track');
+      await tap(key('editorUndo'));
+      expect(editor.project.tracks, isEmpty);
+      expect(key('editorRedo').hitTestable(), findsOneWidget);
+      await tap(key('editorRedo'));
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpAndSettle();
       final clip = editor.project.videoTrack!.clips.single;
       expect(clip.sourcePath, path);
       expect(clip.label, label);
@@ -887,6 +1004,9 @@ void main() {
         (video.position - playhead).abs().inMilliseconds,
         lessThanOrEqualTo(1),
       );
+      await tester.binding.setSurfaceSize(const Size(640, 360));
+      await tester.pumpAndSettle();
+      expect(key('studioSaveClip').hitTestable(), findsOneWidget);
       await tap(key('studioSaveClip'));
       await wait(
         () =>
@@ -899,6 +1019,10 @@ void main() {
       final saved = (await settings.loadDirectClips(path)).single;
       expect(saved.start, clip.sourceStart);
       expect(saved.end, clip.sourceEnd);
+      await displayed(694);
+      await shot('compact-replay');
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpAndSettle();
       await tap(find.text('精彩片段'));
       await wait(() => visible(key('clipAddToEditor0')), '精彩片段入轨入口');
       await shot('saved');

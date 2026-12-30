@@ -14,6 +14,8 @@ class WatchEntry {
     this.itemId,
     this.directSource,
     this.hasEmbedded,
+    this.audioTrackIndex = 0,
+    this.autoAudioTrack = true,
     this.subtitles = const PlaybackSubtitles(),
   });
 
@@ -27,6 +29,9 @@ class WatchEntry {
   // 旧直开标记留在本机。只对实际接收这份记录的条目加载，避免跨库串片。
   final String? directSource;
   final bool? hasEmbedded;
+  // 自动模式也记录上次实际播放的音轨，供影视库查询字幕。重新打开时重新探测。
+  final int audioTrackIndex;
+  final bool autoAudioTrack;
   final PlaybackSubtitles subtitles;
 
   bool get resumable =>
@@ -48,6 +53,8 @@ class WatchEntry {
     String? itemId,
     String? directSource,
     bool? hasEmbedded,
+    int? audioTrackIndex,
+    bool? autoAudioTrack,
     PlaybackSubtitles? subtitles,
   }) => WatchEntry(
     position: position ?? this.position,
@@ -59,6 +66,8 @@ class WatchEntry {
     itemId: itemId ?? this.itemId,
     directSource: directSource ?? this.directSource,
     hasEmbedded: hasEmbedded ?? this.hasEmbedded,
+    audioTrackIndex: audioTrackIndex ?? this.audioTrackIndex,
+    autoAudioTrack: autoAudioTrack ?? this.autoAudioTrack,
     subtitles: subtitles ?? this.subtitles,
   );
 
@@ -106,6 +115,8 @@ class WatchEntry {
     'itemId': ?itemId,
     'directSource': ?directSource,
     'hasEmbedded': ?hasEmbedded,
+    if (audioTrackIndex != 0) 'audioTrackIndex': audioTrackIndex,
+    if (!autoAudioTrack) 'autoAudioTrack': false,
     if (!subtitles.isEmpty) 'subtitles': subtitles.toJson(),
   };
 
@@ -126,7 +137,12 @@ class WatchEntry {
           if (ms < 0 || total < 0 || at < 0) continue;
           final signature = item.value['mediaSignature'];
           final data = item.value as Map;
+          final audioIndex = data['audioTrackIndex'];
           entries[item.key] = WatchEntry(
+            audioTrackIndex: audioIndex is int && audioIndex >= 0
+                ? audioIndex
+                : 0,
+            autoAudioTrack: data['autoAudioTrack'] != false,
             itemId: data['itemId'] is String ? data['itemId'] as String : null,
             directSource: data['directSource'] is String
                 ? data['directSource'] as String

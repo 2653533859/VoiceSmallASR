@@ -6,12 +6,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/audio/waveform.dart';
 import 'package:vsasr_app/src/player/frame_extractor.dart';
 
 class StudioMediaWindow extends ChangeNotifier {
   static const tileCount = 12;
-  (String?, double, double, bool)? _request;
+  (String?, double, double, bool, int?)? _request;
   int _generation = 0;
   Timer? _debounce;
   final _frames = StudioFrameDecoder();
@@ -19,8 +20,15 @@ class StudioMediaWindow extends ChangeNotifier {
   Uint8List? strip;
   bool loading = false;
 
-  void show(String? path, double start, double span, {required bool video}) {
-    final request = (path, start, span, video);
+  void show(
+    String? path,
+    double start,
+    double span, {
+    required bool video,
+    AudioStreamSelection? audioTrack = const AudioStreamSelection(),
+  }) {
+    final audio = Platform.isMacOS ? audioTrack : const AudioStreamSelection();
+    final request = (path, start, span, video, audio?.index);
     if (_request == request) return;
     _cancel();
     _request = request;
@@ -35,7 +43,7 @@ class StudioMediaWindow extends ChangeNotifier {
       try {
         if (!await File(path).exists() || stale()) return;
         await Future.wait([
-          _loadAudio(path, start, span, stale),
+          if (audio != null) _loadAudio(path, start, span, audio, stale),
           if (video) _loadFrames(path, start, span, stale),
         ]);
       } on Object {
@@ -53,10 +61,12 @@ class StudioMediaWindow extends ChangeNotifier {
     String path,
     double start,
     double span,
+    AudioStreamSelection audio,
     bool Function() stale,
   ) async {
     final data = await loadWaveform(
       path: path,
+      decoder: PlatformAudioDecoder(audioTrack: audio),
       start: start,
       duration: span,
       bins: 1200,

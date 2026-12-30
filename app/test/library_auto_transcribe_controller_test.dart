@@ -329,7 +329,7 @@ void main() {
                 void Function(TranscriptionResult result)? onUpdate,
                 bool Function()? isCancelled,
               }) async {
-                if (path.contains('bad')) throw StateError('解码失败');
+                if (path.contains('bad')) throw StateError('解码失败 $path');
                 return _result(language: 'zh', texts: <String>['继续']);
               },
           prepareTranslation: () async => null,
@@ -354,6 +354,7 @@ void main() {
     expect(failed.phase, LibraryAutoPhase.failed);
     expect(failed.isTerminal, isTrue);
     expect(failed.errorText, contains('解码失败'));
+    expect(failed.errorText, isNot(contains('/tmp/bad.mp4')));
     final LibraryAutoTask done = controller.tasks[1];
     expect(done.phase, LibraryAutoPhase.completed);
     expect(File(p.join(goodDir.path, 'video.zh.srt')).existsSync(), isTrue);

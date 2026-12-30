@@ -21,6 +21,63 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
+  test('同片两轨的 JSON、SRT、检查点、找回和删除彼此独立', () async {
+    const zh = TranscriptionResult(
+      segments: [Segment(index: 0, text: '海边', start: 0, end: 1)],
+      duration: 1,
+    );
+    const en = TranscriptionResult(
+      segments: [Segment(index: 0, text: 'Harbor', start: 0, end: 1)],
+      duration: 1,
+    );
+    final alternate = cache.forAudioTrack(1);
+    expect(cache.forAudioTrack(0), same(cache));
+    expect(() => cache.forAudioTrack(-1), throwsRangeError);
+    final first = await cache.write(video.path, zh);
+    final legacy = File(p.setExtension(first, '.json'));
+    expect(
+      jsonDecode(await legacy.readAsString()),
+      isNot(contains('audio_track_index')),
+    );
+    expect(await alternate.read(video.path), isNull);
+    await alternate.writeCheckpoint(video.path, en, processedSamples: 16000);
+    await cache.write(video.path, zh);
+    expect(await cache.readCheckpoint(video.path), isNull);
+    expect(
+      (await alternate.readCheckpoint(video.path))?.processedSamples,
+      16000,
+    );
+    final second = await alternate.write(video.path, en);
+    expect(second, isNot(first));
+    expect(await File(first).readAsString(), contains('海边'));
+    expect(await File(second).readAsString(), contains('Harbor'));
+    expect(await alternate.readCheckpoint(video.path), isNull);
+    expect((await cache.read(video.path))?.text, '海边');
+    expect((await alternate.read(video.path))?.text, 'Harbor');
+    expect(
+      await alternate.read(video.path, configurationScope: '另一模型'),
+      isNull,
+    );
+    final entries = (await cache.inspect()).entries;
+    expect(entries.map((e) => e.audioTrackIndex), unorderedEquals([0, 1]));
+    expect(
+      (await cache.clearAll(protectedMediaPaths: {video.path})).skippedEntries,
+      2,
+    );
+    final moved = await video.rename(p.join(root.path, '新文件名.mp4'));
+    await cache.copyForRelink(video.path, moved.path);
+    expect((await cache.read(moved.path))?.text, '海边');
+    expect((await alternate.read(moved.path))?.text, 'Harbor');
+    expect((await alternate.deleteMedia(moved.path)).removedEntries, 1);
+    expect(await alternate.read(moved.path), isNull);
+    expect((await cache.read(moved.path))?.text, '海边');
+    await legacy.copy(p.setExtension(second, '.json'));
+    await expectLater(
+      alternate.readForRelink(video.path),
+      throwsFormatException,
+    );
+  });
+
   test('找回改名文件时只读预览原缓存，保持原配置和旧副本', () async {
     const result = TranscriptionResult(
       segments: [Segment(index: 0, text: '原文', start: 0, end: 1)],
@@ -47,6 +104,33 @@ void main() {
     );
     expect(await cache.read(moved.path, configurationScope: '其他配置'), isNull);
     expect(await cache.readForRelink(video.path), isNotNull);
+  });
+
+  test('副轨冲突时不迁移任何轨道，清理时保护同片副轨的写入文件', () async {
+    const text = TranscriptionResult(
+      segments: [Segment(index: 0, text: '海边', start: 0, end: 1)],
+      duration: 1,
+    );
+    final other = cache.forAudioTrack(1);
+    final target = await video.copy(p.join(root.path, '另一个位置.mp4'));
+    await cache.write(video.path, text);
+    final srt = await other.write(video.path, text);
+    await other.writeCheckpoint(target.path, text, processedSamples: 16000);
+    await expectLater(
+      cache.copyForRelink(video.path, target.path),
+      throwsStateError,
+    );
+    expect(await cache.hasSavedResult(target.path), isFalse);
+    expect(await other.readCheckpoint(target.path), isNotNull);
+    await File(p.setExtension(srt, '.json')).delete();
+    final temporary = await File('$srt.tmp').writeAsString('保存中');
+    await temporary.setLastModified(DateTime(2020));
+    await cache.clearAll(protectedMediaPaths: {video.path});
+    expect(await temporary.exists(), isTrue);
+    expect(await File(srt).exists(), isTrue);
+    await cache.clearAll();
+    expect(await temporary.exists(), isFalse);
+    expect(await File(srt).exists(), isFalse);
   });
 
   test('找回时拒绝串用文件大小不符的缓存，不覆盖新位置已有的文稿', () async {

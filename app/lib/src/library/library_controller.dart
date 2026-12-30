@@ -16,6 +16,7 @@ import 'package:vsasr_app/src/library/media_duration_probe.dart';
 import 'package:vsasr_app/src/library/media_library_item.dart';
 import 'package:vsasr_app/src/library/media_library_store.dart';
 import 'package:vsasr_app/src/library/trash.dart';
+import 'package:vsasr_app/src/video/media_source.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
 import 'package:vsasr_app/src/video/watermark.dart';
 import 'dart:async';
@@ -343,6 +344,67 @@ class LibraryController extends ChangeNotifier {
       _status = LibraryStatus.ready;
     }, keepLibraryOnError: true);
     return saved;
+  }
+
+  bool get canTrash => _store.trash.supported;
+
+  /// 在同一次库操作内重新核对筛选时的目录和原片，最后一次性更新列表。
+  /// 仅使用可恢复的废纸篓，跳过已找回、重新关联或仍保存视频的条目。
+  Future<Set<String>> removeMissingItems(
+    Iterable<({String id, String directory, String path})> entries, {
+    required Future<bool> Function(String) fileExists,
+  }) async {
+    final removed = <String>{};
+    if (!canTrash || _library == null) return removed;
+    await _guard(() async {
+      final current = _library;
+      if (current == null) return;
+      final items = {
+        for (final item in current.items)
+          _store.itemDirectory(current, item).path: item,
+      };
+      for (final entry in entries) {
+        final directory = entry.directory;
+        if (items[directory]?.id != entry.id || removed.contains(directory)) {
+          continue;
+        }
+        try {
+          if (await FileSystemEntity.isLink(directory)) continue;
+          final item = await _store.readItemAt(directory);
+          if (item == null || item.id != entry.id) continue;
+          final path = item.isMediaMissing ? directory : item.linkedVideo!;
+          if (path != entry.path ||
+              isNetworkMediaSource(path) ||
+              !item.isMediaMissing && await fileExists(path) ||
+              await _store.itemHoldsVideoFile(current, item)) {
+            continue;
+          }
+          final result = await _store.removeItem(current, item);
+          if (result.isGone) {
+            _holdsVideo.remove(item.id);
+            removed.add(directory);
+          }
+        } on FileSystemException {
+          // 一项不可访问时保留该项，其余条目继续。
+        } on FormatException {
+          // 目录已变化或不在库内。
+        }
+      }
+      if (removed.isNotEmpty) {
+        _library = MediaLibrary(
+          directory: current.directory,
+          manifest: current.manifest,
+          items: current.items
+              .where(
+                (item) =>
+                    !removed.contains(_store.itemDirectory(current, item).path),
+              )
+              .toList(growable: false),
+        );
+      }
+      _status = LibraryStatus.ready;
+    }, keepLibraryOnError: true);
+    return removed;
   }
 
   /// 删除条目。

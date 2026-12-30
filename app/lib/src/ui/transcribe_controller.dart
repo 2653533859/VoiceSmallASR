@@ -14,6 +14,7 @@ import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_engine.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/asr/asr_runtime.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/speaker_diarization.dart';
 import 'package:vsasr_app/src/asr/speaker_diarization_model_manager.dart';
@@ -317,8 +318,8 @@ class TranscribeController extends ChangeNotifier {
   }
 
   /// 清理当前转写结果并返回空闲状态（例如从播放器返回影视库）。
-  void clearResult() {
-    _filePath = null;
+  void clearResult({bool keepMedia = false}) {
+    if (!keepMedia) _filePath = null;
     _result = null;
     _elapsed = null;
     _performanceReport = null;
@@ -621,6 +622,7 @@ class TranscribeController extends ChangeNotifier {
     bool Function()? isCancelled,
     double? mediaDuration,
     String? mediaPath,
+    AudioStreamSelection audioTrack = const AudioStreamSelection(),
   }) async {
     final double limit = mediaDuration ?? _result?.duration ?? 0;
     final path = mediaPath ?? _filePath;
@@ -635,7 +637,7 @@ class TranscribeController extends ChangeNotifier {
         end - start > 120) {
       throw ArgumentError('请选择媒体内不超过 120 秒的范围');
     }
-    final decoder = _decoder;
+    final decoder = audioTrack.bind(_decoder);
     if (decoder is! ResumableChunkedAudioDecoder) {
       throw StateError('当前解码器不支持选区解码');
     }
@@ -991,6 +993,7 @@ class TranscribeController extends ChangeNotifier {
   /// 播放列表预处理复用同一个 worker，避免额外加载一份约 240 MB 的模型。
   Future<TranscriptionResult> transcribeVideoStream(
     String path, {
+    AudioStreamSelection audioTrack = const AudioStreamSelection(),
     VideoTranscriptionUpdate? onUpdate,
     bool Function()? isCancelled,
     TranscriptionTaskPriority taskPriority =
@@ -1003,6 +1006,7 @@ class TranscribeController extends ChangeNotifier {
     if (busy) throw StateError('当前正在处理另一个文件');
     return _transcribeAudioStream(
       path,
+      audioTrack: audioTrack,
       onUpdate: onUpdate,
       isCancelled: isCancelled,
       taskPriority: taskPriority,
@@ -1015,6 +1019,7 @@ class TranscribeController extends ChangeNotifier {
 
   Future<TranscriptionResult> _transcribeAudioStream(
     String path, {
+    AudioStreamSelection audioTrack = const AudioStreamSelection(),
     VideoTranscriptionUpdate? onUpdate,
     bool Function()? isCancelled,
     TranscriptionTaskPriority taskPriority =
@@ -1090,6 +1095,8 @@ class TranscribeController extends ChangeNotifier {
     void emitReport(bool completed) {
       if (reportEmitted) return;
       reportEmitted = true;
+      final source = worker;
+      sampleRss();
       final VideoTranscriptionReport report = VideoTranscriptionReport(
         path: path,
         startedAt: startedAt,
@@ -1105,6 +1112,10 @@ class TranscribeController extends ChangeNotifier {
         completed: completed,
         modelPreparationElapsed: modelPreparationElapsed,
         firstFinalElapsed: firstFinalElapsed,
+        audioTrackIndex: audioTrack.index,
+        runtimeInfo: source is AsrRuntimeSource
+            ? (source as AsrRuntimeSource).runtimeInfo
+            : null,
       );
       if (!isFileTask) _videoTranscriptionReport = report;
       onDiagnostics?.call(report);
@@ -1126,8 +1137,9 @@ class TranscribeController extends ChangeNotifier {
       }
       startedAt = DateTime.now();
       taskWatch.start();
+      final decoder = audioTrack.bind(_decoder);
       final bool canResume =
-          startAt == Duration.zero || _decoder is ResumableChunkedAudioDecoder;
+          startAt == Duration.zero || decoder is ResumableChunkedAudioDecoder;
       final Duration effectiveStartAt = canResume ? startAt : Duration.zero;
       final TranscriptionResult? seed = canResume ? initialResult : null;
       final double startSeconds = effectiveStartAt.inMicroseconds / 1000000;
@@ -1152,8 +1164,12 @@ class TranscribeController extends ChangeNotifier {
       }
 
       final Stopwatch preparationWatch = Stopwatch()..start();
-      worker = await acquireWorker();
-      modelPreparationElapsed = preparationWatch.elapsed;
+      try {
+        worker = await acquireWorker();
+      } finally {
+        modelPreparationElapsed = preparationWatch.elapsed;
+        sampleRss();
+      }
       if (worker == null) {
         throw StateError(_errorText ?? '识别模型未就绪');
       }
@@ -1215,7 +1231,7 @@ class TranscribeController extends ChangeNotifier {
       );
       final StreamIterator<DecodedAudioChunk> audioChunks =
           StreamIterator<DecodedAudioChunk>(
-            _videoAudioChunks(path, startAt: effectiveStartAt),
+            _videoAudioChunks(path, decoder, startAt: effectiveStartAt),
           );
       chunks = audioChunks;
 
@@ -1382,10 +1398,10 @@ class TranscribeController extends ChangeNotifier {
   }
 
   Stream<DecodedAudioChunk> _videoAudioChunks(
-    String path, {
+    String path,
+    AudioDecoder decoder, {
     Duration startAt = Duration.zero,
   }) async* {
-    final AudioDecoder decoder = _decoder;
     final ResumableChunkedAudioDecoder? resumable =
         decoder is ResumableChunkedAudioDecoder
         ? decoder as ResumableChunkedAudioDecoder

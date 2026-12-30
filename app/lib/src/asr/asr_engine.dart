@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 import 'package:vsasr_app/src/asr/asr_config.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/asr/asr_runtime.dart';
 import 'package:vsasr_app/src/asr/model_manager.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 import 'package:vsasr_app/src/asr/streaming_transcriber.dart';
@@ -39,12 +40,14 @@ abstract interface class Transcriber {
 ///
 /// 用完必须调用 [dispose] 释放原生资源。长音频请通过
 /// `TranscriptionWorker` 放到后台 isolate，别直接在 UI isolate 上跑。
-class AsrEngine implements Transcriber, SegmentDecoder {
-  AsrEngine._(this._recognizer, this.paths, this.config);
+class AsrEngine implements Transcriber, SegmentDecoder, AsrRuntimeSource {
+  AsrEngine._(this._recognizer, this.paths, this.config, this.runtimeInfo);
 
   final so.OfflineRecognizer _recognizer;
   final ModelPaths paths;
   final AsrConfig config;
+  @override
+  final AsrRuntime runtimeInfo;
   bool _disposed = false;
 
   /// 创建引擎。模型缺失时按需下载（受 [allowDownload] 控制）。
@@ -68,7 +71,13 @@ class AsrEngine implements Transcriber, SegmentDecoder {
       option: option,
     );
 
-    final String effectiveProvider = _resolveProvider(cfg.provider);
+    final runtime = AsrRuntime.resolve(
+      cfg,
+      platform: Platform.operatingSystem,
+      engineVersion: so.getVersion(),
+      revision: so.getGitSha1(),
+      ortVersion: so.getOnnxruntimeVersion(),
+    );
 
     final so.OfflineRecognizer recognizer = so.OfflineRecognizer(
       so.OfflineRecognizerConfig(
@@ -93,28 +102,12 @@ class AsrEngine implements Transcriber, SegmentDecoder {
               : const so.OfflineWhisperModelConfig(),
           tokens: paths.tokens,
           numThreads: cfg.numThreads,
-          provider: effectiveProvider,
+          provider: runtime.provider,
           debug: false,
         ),
       ),
     );
-    return AsrEngine._(recognizer, paths, cfg);
-  }
-
-  static String _resolveProvider(String requested) {
-    if (requested != 'auto') return requested;
-
-    if (Platform.isAndroid) {
-      // Android 8.1+ (API 27) 支持 NNAPI。
-      // 注意：某些低端机的 NNAPI 实现可能比 CPU 还慢，
-      // 但对于 SenseVoice 这种模型，通常 NPU 加速效果显著。
-      return 'nnapi';
-    } else if (Platform.isMacOS) {
-      // Apple Silicon 设备上 CoreML 效果极佳。
-      return 'coreml';
-    }
-
-    return 'cpu';
+    return AsrEngine._(recognizer, paths, cfg, runtime);
   }
 
   /// 解码单段音频。[offset] 是该段在整条音频里的起始秒数。
@@ -239,8 +232,10 @@ class _EngineLiveSession implements LiveSession {
   @override
   Future<void> accept(Float32List chunk) async {
     if (_closed) return;
-    for (final Segment segment in _streamer.accept(chunk)) {
+    for (final Segment segment in _streamer.decodeChunk(chunk)) {
       _out.add(segment);
+      // 先让异步订阅者将这一句发回主 isolate，再进入下一次同步原生推理。
+      await Future<void>.value();
     }
   }
 

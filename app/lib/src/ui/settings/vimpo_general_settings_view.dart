@@ -14,8 +14,11 @@ import 'package:vsasr_app/src/diagnostics/telemetry.dart';
 import 'package:vsasr_app/src/download/browser_cookies.dart';
 import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
+import 'package:vsasr_app/src/library/media_library_item.dart'
+    show kLibraryExtensions;
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/ui_language.dart';
+import 'package:vsasr_app/src/settings/ui_strings.dart';
 import 'package:vsasr_app/src/ui/app.dart';
 import 'package:vsasr_app/src/ui/feedback_dialog.dart';
 import 'package:vsasr_app/src/ui/settings/settings_widgets.dart';
@@ -34,6 +37,7 @@ class VimpoGeneralSettingsView extends StatefulWidget {
     this.currentVersion = '',
     this.onSwitchLibrary,
     this.onCreateLibrary,
+    this.onDirectThumbnailsChanged,
     this.onCheckUpdate,
     this.onRedetectComponents,
     this.toolRunner,
@@ -50,6 +54,7 @@ class VimpoGeneralSettingsView extends StatefulWidget {
   final String currentVersion;
   final VoidCallback? onSwitchLibrary;
   final VoidCallback? onCreateLibrary;
+  final ValueChanged<bool>? onDirectThumbnailsChanged;
   final VoidCallback? onCheckUpdate;
   final VoidCallback? onRedetectComponents;
 
@@ -81,6 +86,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
   String? _customFfmpegPath;
   String? _customYtDlpPath;
   bool _checkingUpdate = false;
+  bool? _directThumbnails;
+  bool _savingThumbnails = false;
   bool _installingUpdate = false;
   double? _installProgress;
   String? _updateStatus;
@@ -99,6 +106,9 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     _telemetryHost = TextEditingController();
     _telemetryApiKey = TextEditingController();
     _feedbackEndpoint = TextEditingController();
+    if (Platform.isMacOS && widget.repository != null) {
+      unawaited(_readThumbnailSetting());
+    }
     unawaited(_loadPreferencesAndDetect());
   }
 
@@ -116,6 +126,35 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     // 外壳切了语言：下拉立即跟随。
     if (widget.uiLanguage != oldWidget.uiLanguage) {
       _uiLanguage = widget.uiLanguage;
+    }
+  }
+
+  Future<void> _readThumbnailSetting() async {
+    var enabled = false;
+    try {
+      enabled = await widget.repository!.loadDirectThumbnails();
+    } on Object {
+      // 偏好不可用时与首页一致，保持隐藏。
+    }
+    if (mounted) setState(() => _directThumbnails = enabled);
+  }
+
+  Future<void> _changeThumbnails(bool enabled) async {
+    final changed = widget.onDirectThumbnailsChanged;
+    setState(() => _savingThumbnails = true);
+    if (!enabled) changed?.call(false);
+    try {
+      await widget.repository!.saveDirectThumbnails(enabled);
+      if (enabled) changed?.call(true);
+      if (mounted) setState(() => _directThumbnails = enabled);
+    } on Object {
+      if (!mounted) return;
+      setState(() => _directThumbnails = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.ui('缩略图偏好未能保存，本次仍隐藏画面。'))));
+    } finally {
+      if (mounted) setState(() => _savingThumbnails = false);
     }
   }
 
@@ -407,9 +446,128 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
     }
   }
 
+  Widget _libraryLocation() {
+    final path = widget.currentLibraryPath;
+    final name = kLibraryExtensions.contains(p.extension(path).toLowerCase())
+        ? p.basenameWithoutExtension(path)
+        : p.basename(path);
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            side: BorderSide(color: StudioColors.inputBorder),
+          ),
+          onPressed: widget.onCreateLibrary,
+          icon: Icon(
+            CupertinoIcons.plus,
+            size: 14,
+            color: StudioColors.primary,
+          ),
+          label: Text(
+            '新建…',
+            style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
+          ),
+        ),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            side: BorderSide(color: StudioColors.inputBorder),
+          ),
+          onPressed: widget.onSwitchLibrary,
+          icon: Icon(
+            CupertinoIcons.folder_open,
+            size: 14,
+            color: StudioColors.warmTextSecondary,
+          ),
+          label: Text(
+            '切换…',
+            style: TextStyle(fontSize: 12, color: StudioColors.textPrimary),
+          ),
+        ),
+      ],
+    );
+    if (Platform.isAndroid) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '当前资料库 · $name',
+            style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
+          ),
+          actions,
+        ],
+      );
+    }
+    final location = Tooltip(
+      message: path,
+      child: Row(
+        children: [
+          Icon(
+            CupertinoIcons.folder_fill,
+            size: 22,
+            color: StudioColors.primaryBright,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name.isEmpty ? '当前资料库' : name,
+                  key: const Key('currentLibraryName'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: StudioColors.textPrimary,
+                  ),
+                ),
+                if (path.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: StudioColors.warmTextTertiary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return LayoutBuilder(
+      builder: (_, box) => box.maxWidth < 445
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [location, const SizedBox(height: 10), actions],
+            )
+          : Row(
+              children: [
+                Expanded(child: location),
+                const SizedBox(width: 12),
+                actions,
+              ],
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SettingsCenteredBody(
+      padding: Platform.isMacOS && MediaQuery.sizeOf(context).width < 480
+          ? const EdgeInsets.fromLTRB(12, 16, 12, 28)
+          : const EdgeInsets.fromLTRB(28, 20, 28, 36),
       children: <Widget>[
           // 分组 0: 外观与全局主题
           SettingsSectionHeader('外观与全局主题'),
@@ -475,61 +633,39 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
           SettingsSectionHeader('资料库'),
           SettingsCard(
             children: <Widget>[
-              if (Platform.isAndroid)
-                Text(
-                  '当前资料库 · ${p.basenameWithoutExtension(widget.currentLibraryPath)}',
-                  style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
-                ),
-              Row(
-                children: <Widget>[
-                  if (!Platform.isAndroid) ...[
-                    Text(
-                      '当前资料库',
-                      style: TextStyle(fontSize: 13, color: StudioColors.textPrimary, fontWeight: FontWeight.w500),
-                    ),
-                    const SizedBox(width: 12),
-                    // 资料库路径可能很长，窄窗口下必须可收缩，否则整行溢出。
-                    Expanded(
-                      child: Text(
-                        widget.currentLibraryPath,
-                        textAlign: TextAlign.right,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: StudioColors.warmTextTertiary, fontFamily: 'monospace'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(CupertinoIcons.folder, size: 16, color: StudioColors.warmTextTertiary),
-                    const SizedBox(width: 12),
-                  ],
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      side: BorderSide(color: StudioColors.inputBorder),
-                    ),
-                    onPressed: widget.onCreateLibrary,
-                    icon: Icon(CupertinoIcons.plus, size: 14, color: StudioColors.primary),
-                    label: Text('新建…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      side: BorderSide(color: StudioColors.inputBorder),
-                    ),
-                    onPressed: widget.onSwitchLibrary,
-                    icon: Icon(CupertinoIcons.folder_open, size: 14, color: StudioColors.warmTextSecondary),
-                    label: Text('切换…', style: TextStyle(fontSize: 12, color: StudioColors.textPrimary)),
-                  ),
-                ],
-              ),
+              _libraryLocation(),
               const SizedBox(height: 8),
               Text(
                 '每部影片的封面、字幕和片段信息保存在独立文件夹中。切换资料库会停止当前任务。',
                 style: TextStyle(fontSize: 12, color: StudioColors.textSecondary, height: 1.5),
               ),
+              if (Platform.isMacOS && widget.repository != null) ...[
+                Divider(color: StudioColors.chromeFill, height: 22),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        context.ui('显示直接播放的缩略图'),
+                        style: TextStyle(fontSize: 13, color: StudioColors.textPrimary),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    CupertinoSwitch(
+                      key: const Key('showDirectThumbnails'),
+                      value: _directThumbnails ?? false,
+                      activeTrackColor: StudioColors.primary,
+                      onChanged: _directThumbnails == null || _savingThumbnails
+                          ? null
+                          : _changeThumbnails,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  context.ui('仅在最近播放、继续观看和收藏中显示。画面只存于内存，首页始终隐藏。'),
+                  style: TextStyle(fontSize: 12, color: StudioColors.textSecondary, height: 1.5),
+                ),
+              ],
             ],
           ),
 
@@ -581,8 +717,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
               Divider(color: StudioColors.chromeFill, height: 16),
               Row(
                 children: <Widget>[
-                  Text('当前版本 $_versionLabel', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                  const Spacer(),
+                  Expanded(child: Text('当前版本 $_versionLabel', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary))),
+                  const SizedBox(width: 8),
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -769,8 +905,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  Text('使用浏览器登录信息', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                  const Spacer(),
+                  Expanded(child: Text('使用浏览器登录信息', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary))),
+                  const SizedBox(width: 8),
                   _buildDropdown<String>(
                     value: _selectedBrowser,
                     items: <String>[
@@ -806,8 +942,8 @@ class _VimpoGeneralSettingsViewState extends State<VimpoGeneralSettingsView> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  Text('发送匿名错误与使用数据', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary)),
-                  const Spacer(),
+                  Expanded(child: Text('发送匿名错误与使用数据', style: TextStyle(fontSize: 13, color: StudioColors.textPrimary))),
+                  const SizedBox(width: 8),
                   Switch(
                     key: const Key('telemetryEnabled'),
                     value: _telemetry.enabled,

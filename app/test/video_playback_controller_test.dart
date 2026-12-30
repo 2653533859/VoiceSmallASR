@@ -7,6 +7,34 @@ import 'package:vsasr_app/src/video/video_timeline.dart';
 import 'package:vsasr_app/src/asr/segment.dart';
 
 void main() {
+  test('按流顺序定位音轨，连续切换和换片忽略过期回调', () async {
+    final backend = _AudioVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await video.open('A.mp4', initialAudioTrackIndex: 1);
+    expect(video.audioTrackId, '17');
+    expect(video.audioStream?.index, 1);
+    final first = Completer<void>();
+    backend.selection = first;
+    final stale = video.selectAudioTrack('3');
+    expect(video.switchingAudio, isTrue);
+    backend.selection = null;
+    await video.selectAudioTrack('17');
+    first.complete();
+    await stale;
+    expect(video.audioTrackId, '17');
+    expect(video.audioStream?.index, 1);
+    final delayed = Completer<void>();
+    backend.selection = delayed;
+    final switching = video.selectAudioTrack('17');
+    await video.open('B.mp4', initialAudioTrackIndex: 8);
+    delayed.complete();
+    await switching;
+    expect(video.audioTrackId, isNull);
+    expect(video.switchingAudio, isFalse);
+    expect(video.audioStream?.index, 0);
+  });
+
   test('连按累加目标，串行合并跳转且忽略滞后位置', () async {
     final backend = _FakeVideoBackend()..pendingSeek = Completer<void>();
     final controller = VideoPlaybackController(backend: backend);
@@ -192,6 +220,39 @@ void main() {
     expect(backend.selectedId, isNull);
   });
 
+  test('仅本地暂停选轨且缺少当前句时刷新原帧，不打断播放、用户定位或网络流', () async {
+    final backend = _TrackVideoBackend();
+    final video = _CaptionController(backend: backend);
+    addTearDown(video.dispose);
+    const frame = Duration(milliseconds: 2125);
+    const duration = Duration(seconds: 96);
+    await video.open('/tmp/movie.mkv');
+    backend.emitDuration(duration);
+    backend.emitPosition(frame);
+    await video.selectEmbeddedSubtitleTrack('1');
+    expect(backend.seeks, [frame]);
+    backend.emitPosition(frame);
+    await video.selectEmbeddedSubtitleTrack(null);
+    video.cue = '已有台词';
+    await video.selectEmbeddedSubtitleTrack('1');
+    video.cue = '';
+    backend.emitPlaying(true);
+    await video.selectEmbeddedSubtitleTrack('2');
+    expect(backend.seeks, [frame]);
+    backend.emitPlaying(false);
+    const target = Duration(seconds: 33);
+    await video.seek(target);
+    await video.selectEmbeddedSubtitleTrack('1');
+    expect(video.position, target);
+    backend.emitPosition(target);
+    await video.open('https://example.org/movie.mkv');
+    backend.emitDuration(duration);
+    backend.emitPosition(frame);
+    await video.selectEmbeddedSubtitleTrack('1');
+    expect(backend.seeks, [frame, target]);
+    expect(backend.playOrPauseCalls, 0);
+  });
+
   test('切换影片后，上一部影片的字幕轨切换结果不会覆盖新影片', () async {
     final backend = _TrackVideoBackend();
     final controller = VideoPlaybackController(backend: backend);
@@ -243,6 +304,39 @@ void main() {
     expect(controller.volume, 1);
     expect(backend.lastVolume, 1);
   });
+}
+
+class _AudioVideoBackend extends _FakeVideoBackend
+    implements AudioTrackBackend {
+  final _audio = StreamController<Map<String, String>>.broadcast(sync: true);
+  Completer<void>? selection;
+
+  @override
+  Stream<Map<String, String>> get audioTracks => _audio.stream;
+  @override
+  Future<void> open(String path) async {
+    _audio.add({'3': '中文', '17': '英语'});
+  }
+
+  @override
+  Future<void> selectAudioTrack(String? id) async {
+    await selection?.future;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _audio.close();
+    await super.dispose();
+  }
+}
+
+class _CaptionController extends VideoPlaybackController {
+  _CaptionController({required super.backend});
+  String cue = '';
+
+  @override
+  String? get embeddedSubtitleText =>
+      selectedEmbeddedSubtitleTrackId == null ? null : cue;
 }
 
 class _TrackVideoBackend extends _FakeVideoBackend

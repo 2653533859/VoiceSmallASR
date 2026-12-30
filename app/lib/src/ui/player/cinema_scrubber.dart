@@ -20,6 +20,7 @@ class CinemaScrubber extends StatefulWidget {
     required this.onPreview,
     this.previewBelow = false,
     this.previewRoom = double.infinity,
+    this.previewOffset,
     this.localVideo,
     this.frames,
     this.directory,
@@ -32,9 +33,53 @@ class CinemaScrubber extends StatefulWidget {
   final ValueChanged<bool> onPreview;
   final bool previewBelow;
   final double previewRoom;
+  final double? previewOffset;
   final String? localVideo;
   final FrameSetMeta? frames;
   final String? directory;
+
+  /// 先固定字幕，再在控制栏两侧找空位。能放完整缩略图时优先贴近进度条。
+  static ({bool below, double room, double offset}) placePreview({
+    required Rect controls,
+    required double top,
+    required double bottom,
+    required Rect? caption,
+  }) {
+    var below = false;
+    var room = 0.0;
+    var gap = 0.0;
+    void consider(double start, double end, bool after) {
+      final available = end - start - 16;
+      final distance = after ? start - controls.bottom : controls.top - end;
+      // 74 点高的缩略图，另外留出时码、内边距和边框。
+      if (room >= 130
+          ? available < 130 || distance >= gap
+          : available <= room) {
+        return;
+      }
+      room = available;
+      gap = distance;
+      below = after;
+    }
+
+    void check(double start, double end, bool after) {
+      if (end <= start) return;
+      if (caption == null || caption.bottom <= start || caption.top >= end) {
+        consider(start, end, after);
+      } else {
+        consider(start, caption.top, after);
+        consider(caption.bottom, end, after);
+      }
+    }
+
+    check(top, controls.top, false);
+    check(controls.bottom, bottom, true);
+    return (
+      below: below,
+      room: room,
+      offset: gap + (below ? 42 : controls.height + 6),
+    );
+  }
 
   @override
   State<CinemaScrubber> createState() => _CinemaScrubberState();
@@ -293,10 +338,8 @@ class _CinemaScrubberState extends State<CinemaScrubber> {
                 Positioned(
                   bottom: widget.previewBelow
                       ? null
-                      : Platform.isAndroid
-                      ? 102
-                      : 87,
-                  top: widget.previewBelow ? 42 : null,
+                      : widget.previewOffset ?? (Platform.isAndroid ? 102 : 87),
+                  top: widget.previewBelow ? widget.previewOffset ?? 42 : null,
                   left: width < 144
                       ? (width - 144) / 2
                       : (width * fraction! - 72).clamp(0.0, width - 144),

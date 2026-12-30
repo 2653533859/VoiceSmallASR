@@ -10,6 +10,7 @@ import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -251,7 +252,7 @@ class ModelManager {
     int bytes = 0;
     for (final entry in paths.files.entries) {
       final path = entry.value;
-      // 只读本地 3～4 个文件的元数据，耗时的内容校验在独立 isolate。
+      // 只同步读取本地文件的元数据，耗时的内容校验交给后台线程或独立 isolate。
       final stat = FileStat.statSync(path);
       if (stat.type != FileSystemEntityType.file) {
         missing.add(entry.key);
@@ -570,7 +571,16 @@ Future<void> _verifyFile(String path, String expected) async {
   if (!await file.exists()) {
     throw StateError('缺少模型文件：$path');
   }
-  final actual = await Isolate.run(
+  String? actual;
+  if (Platform.isMacOS && await file.length() >= 1024 * 1024) {
+    try {
+      actual = await const MethodChannel('vsasr/model_integrity')
+          .invokeMethod<String>('sha256', path);
+    } on Object {
+      // 旧版宿主或独立 isolate 没有此通道时，仍逐字节执行原来的完整校验。
+    }
+  }
+  actual ??= await Isolate.run(
     () async =>
         (await crypto.sha256.bind(File(path).openRead()).first).toString(),
   );

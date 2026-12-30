@@ -104,16 +104,47 @@ class DecodedAudioChunk {
   final bool isLast;
 }
 
+/// 播放器在任务开始时确定的音频流。index 只数音频流，从 0 开始。
+/// 容器提供原始轨道 ID 时，系统解码器还会校验它，避免跳过不支持的轨道后错位。
+class AudioStreamSelection {
+  const AudioStreamSelection({this.index = 0, this.sourceId});
+
+  final int index;
+  final int? sourceId;
+
+  AudioDecoder bind(AudioDecoder decoder) {
+    if (index < 0) throw RangeError.value(index, 'index');
+    if (index == 0 && sourceId == null) return decoder;
+    if (decoder is! PlatformAudioDecoder || !Platform.isMacOS) {
+      if (index == 0) return decoder;
+      throw const AudioDecodeException('当前解码器不支持所选音轨');
+    }
+    return PlatformAudioDecoder(
+      channel: decoder.channel,
+      ffmpegExecutable: decoder.ffmpegExecutable,
+      audioTrack: this,
+    );
+  }
+}
+
 /// 默认解码器：wav 走纯 Dart，其余交给平台原生实现。
 class PlatformAudioDecoder
     implements AudioDecoder, ChunkedAudioDecoder, ResumableChunkedAudioDecoder {
   const PlatformAudioDecoder({
     this.channel = kAudioDecoderChannel,
     this.ffmpegExecutable,
+    this.audioTrack = const AudioStreamSelection(),
   });
 
   final MethodChannel channel;
   final String? ffmpegExecutable;
+  final AudioStreamSelection audioTrack;
+
+  Map<String, Object?> _input(String path) => {
+    'path': path,
+    if (audioTrack.index != 0) 'audioTrackIndex': audioTrack.index,
+    if (audioTrack.sourceId != null) 'audioTrackSourceId': audioTrack.sourceId,
+  };
 
   @override
   Future<Float32List> decodeFile(String path) async {
@@ -126,7 +157,7 @@ class PlatformAudioDecoder
         .replaceFirst('.', '')
         .toLowerCase();
 
-    if (kWavExtensions.contains(extension)) {
+    if (audioTrack.index == 0 && kWavExtensions.contains(extension)) {
       final Uint8List bytes = await file.readAsBytes();
       try {
         return decodeWavToModelInput(bytes);
@@ -168,7 +199,7 @@ class PlatformAudioDecoder
         .extension(path)
         .replaceFirst('.', '')
         .toLowerCase();
-    if (kWavExtensions.contains(extension)) {
+    if (audioTrack.index == 0 && kWavExtensions.contains(extension)) {
       try {
         await for (final WavAudioChunk chunk in decodeWavFileChunks(
           file,
@@ -202,10 +233,11 @@ class PlatformAudioDecoder
     Duration startAt,
   ) async* {
     String? sessionId;
+    var emitted = false;
     try {
       sessionId = await channel.invokeMethod<String>(
         'openPcm16kStream',
-        <String, Object?>{'path': path, 'startMs': startAt.inMilliseconds},
+        <String, Object?>{..._input(path), 'startMs': startAt.inMilliseconds},
       );
       if (sessionId == null || sessionId.isEmpty) {
         throw AudioDecodeException('原生持续解码会话启动失败', path: path);
@@ -227,6 +259,7 @@ class PlatformAudioDecoder
         final Float32List samples = _asFloat32(response['pcm'], path);
         final bool isLast = response['eof'] == true;
         if (samples.isNotEmpty) {
+          emitted = true;
           yield DecodedAudioChunk(samples, isLast: isLast);
         }
         if (isLast) return;
@@ -237,7 +270,8 @@ class PlatformAudioDecoder
     } on MissingPluginException {
       yield* _decodeLegacyNativeChunks(path, chunkDuration, startAt);
     } on PlatformException catch (error) {
-      if (Platform.isMacOS && _shouldUseFfmpegFallback(error)) {
+      // 只在第一块采样之前换解码器，否则会把开头的音频重复送入识别器。
+      if (Platform.isMacOS && !emitted && _shouldUseFfmpegFallback(error)) {
         yield* _decodeFfmpegStream(path, chunkDuration, startAt);
         return;
       }
@@ -275,7 +309,7 @@ class PlatformAudioDecoder
         response = await channel.invokeMethod<Object?>(
           'decodePcm16kChunk',
           <String, Object?>{
-            'path': path,
+            ..._input(path),
             'startMs': startMilliseconds,
             'durationMs': chunkDuration.inMilliseconds,
           },
@@ -308,7 +342,7 @@ class PlatformAudioDecoder
     try {
       final Object? result = await channel.invokeMethod<Object?>(
         'decodeToPcm16k',
-        <String, Object?>{'path': path},
+        _input(path),
       );
       return _asFloat32(result, path);
     } on MissingPluginException {
@@ -344,8 +378,7 @@ class PlatformAudioDecoder
   }
 
   /// AVFoundation 会拒绝部分播放器仍可读取的 MPEG-TS（常见于内容是 TS、
-  /// 文件名却被写成 .mp4）。只在系统明确误判为“没有音轨”时用 FFmpeg
-  /// 兜底，正常媒体仍走开销更小的持续原生解码。
+  /// 文件名却被写成 .mp4）。系统找不到对应音轨时让 FFmpeg 按相同序号读流。
   Stream<DecodedAudioChunk> _decodeFfmpegStream(
     String path,
     Duration chunkDuration,
@@ -364,7 +397,7 @@ class PlatformAudioDecoder
       '-i',
       path,
       '-map',
-      '0:a:0',
+      '0:a:${audioTrack.index}',
       '-vn',
       '-ac',
       '1',
@@ -422,6 +455,13 @@ class PlatformAudioDecoder
       final int exitCode = await process.exitCode;
       final String error = (await errorOutput).trim();
       if (exitCode != 0) {
+        if (error.contains('matches no streams')) {
+          throw AudioDecodeException(
+            audioTrack.index == 0
+                ? '这部影片没有可识别的音轨'
+                : '无法读取音轨 ${audioTrack.index + 1}，请切换音轨后重试',
+          );
+        }
         throw AudioDecodeException(
           'FFmpeg 解码失败（退出码 $exitCode）：${_shortFfmpegError(error)}',
           path: path,
@@ -451,9 +491,12 @@ class PlatformAudioDecoder
     }
   }
 
-  static bool _shouldUseFfmpegFallback(PlatformException error) =>
+  bool _shouldUseFfmpegFallback(PlatformException error) =>
+      error.code == 'AUDIO_TRACK_UNAVAILABLE' ||
       error.code == 'DECODE_FAILED' &&
-      (error.message?.contains('没有音轨') ?? false);
+          (audioTrack.index > 0 ||
+              audioTrack.sourceId != null ||
+              (error.message?.contains('没有音轨') ?? false));
 
   static String _defaultFfmpegExecutable() {
     final String? configured = Platform.environment['VSASR_FFMPEG_PATH']

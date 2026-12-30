@@ -14,6 +14,7 @@ import 'package:vsasr_app/src/ui/player/cinema_scrubber.dart';
 import 'package:vsasr_app/src/ui/player/player_recognition.dart';
 import 'package:vsasr_app/src/ui/player/player_session_controller.dart';
 import 'package:vsasr_app/src/ui/studio/studio_timeline.dart';
+import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_view.dart';
 import 'package:vsasr_app/src/ui/player/vimpo_player_dialogs.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -227,6 +228,29 @@ void main() {
     expect(fits.single.arguments, {'ratio': 16 / 9, 'requested': false});
     await send('command', 'fitVideo');
     expect(fits.last.arguments, {'ratio': 4 / 3, 'requested': true});
+    Map controlsState() =>
+        calls.lastWhere((call) => call.method == 'playerControls').arguments
+            as Map;
+    final bar = find.byKey(const Key('cinemaControls'));
+    final initial = tester.getRect(bar);
+    // 鼠标快速拖动有时只收到一次合并的位移，不能丢掉按下到首个事件的距离。
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.down(initial.topCenter + const Offset(0, 5));
+    await mouse.moveBy(const Offset(60, -80));
+    await mouse.up();
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    expect(controlsState()['moved'], isTrue);
+    final travel = tester.getRect(bar).topLeft - initial.topLeft;
+    expect(travel.dx, closeTo(60, .01));
+    expect(travel.dy, closeTo(-80, .01));
+    await send('command', 'resetControls');
+    expect(controlsState()['moved'], isFalse);
+    expect(tester.getRect(bar), initial);
+    await send('command', 'toggleControls');
+    expect(controlsState()['hideButtons'], isTrue);
+    await send('command', 'toggleControls');
+    expect(controlsState()['hideButtons'], isFalse);
     await send('command', 'findTranscript');
     await tester.pumpAndSettle();
     final search = find.byKey(const Key('transcriptSearchField'));
@@ -299,6 +323,14 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
     await tester.pump();
     expect(toggles, hasLength(4));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(toggles, hasLength(5));
+    expect(search, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     expect(calls.last.method, 'playerActive');
     expect(calls.last.arguments, isFalse);
@@ -314,6 +346,11 @@ void main() {
       const Duration(minutes: 90, seconds: 15),
     );
     expect(parsePlayerTime('125.5'), const Duration(milliseconds: 125500));
+    expect(parsePlayerTime('12。5'), const Duration(milliseconds: 12500));
+    expect(
+      parsePlayerTime('1：02．125'),
+      const Duration(minutes: 1, seconds: 2, milliseconds: 125),
+    );
     for (final text in [
       '',
       '0:60',
@@ -323,6 +360,9 @@ void main() {
       '1:2.',
       'NaN',
       '1:2.1234',
+      '0：60。1',
+      '12。5．6',
+      '12．1234',
     ]) {
       expect(parsePlayerTime(text), isNull, reason: text);
     }
@@ -395,6 +435,197 @@ void main() {
     expect(find.byKey(const Key('cinemaPanel')), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('系统画中画未响应时标明视频小窗，返回保持原暂停位置', (tester) async {
+    const channel = MethodChannel('vsasr/player_window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return call.method == 'isFullscreen' ? false : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Future<void> picture(String state) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('pictureChanged', state)),
+        null,
+      );
+      await tester.pump();
+    }
+
+    final video = VideoPlaybackController(backend: _WindowBackend());
+    addTearDown(video.dispose);
+    await video.open('/tmp/海岸.mp4');
+    await tester.pumpWidget(
+      MaterialApp(home: VimpoPlayerView(controller: video)),
+    );
+    await tester.pumpAndSettle();
+    final position = video.position;
+    await picture('floating');
+    final back = find.byKey(const Key('pictureReturn'));
+    expect(back.hitTestable(), findsOneWidget);
+    expect(find.text('视频小窗已暂停'), findsOneWidget);
+    expect(find.byTooltip('退出画中画 (⇧⌘P)'), findsNothing);
+    await tester.tap(back);
+    await tester.pump();
+    expect(calls, contains('stopPicture'));
+    await picture('off');
+    expect(back, findsNothing);
+    expect(video.position, position);
+    expect(video.playing, isFalse);
+    await picture('active');
+    expect(find.text('画中画已暂停'), findsOneWidget);
+    await picture('off');
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('片库开片后立即点倍速，窗口等菜单收起再按最新比例适配一次', (tester) async {
+    const channel = MethodChannel('vsasr/player_window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final fits = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'fitVideo') fits.add(call.arguments);
+      return switch (call.method) {
+        'isFullscreen' => false,
+        'fitVideo' => true,
+        _ => null,
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final backend = _WindowBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await video.open('/tmp/倍速.mp4');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VimpoPlayerView(controller: video, onBack: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    backend.geometry.add(9 / 16);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.byKey(const Key('cinemaRate')));
+    await tester.pump();
+    backend.geometry.add(16 / 9);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fits, isEmpty);
+    await tester.tap(find.byKey(const Key('ratePreset-1.75×')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(video.rate, 1.75);
+    expect(fits.single, {'ratio': 16 / 9, 'requested': false});
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('影院倍速可在窄窗口直接选择、微调、复位，Esc 只关闭菜单', (tester) async {
+    final backend = _FakeVimpoVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await video.open('/tmp/speed.mp4');
+    final position = backend.currentPosition;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VimpoPlayerView(controller: video, onBack: () {}),
+      ),
+    );
+    Finder key(String id) => find.byKey(Key(id));
+    Future<void> tap(String id) async {
+      await tester.tap(key(id));
+      await tester.pumpAndSettle();
+    }
+
+    for (final width in [268.0, 320.0, 380.0, 420.0, 464.0, 900.0]) {
+      tester.view.physicalSize = Size(width, 420);
+      await tester.pumpAndSettle();
+      await tap('cinemaRate');
+      await tap('ratePreset-1.75×');
+      expect(video.rate, 1.75);
+      expect(key('rateSlider'), findsNothing);
+      await tap('cinemaRate');
+      await tap('rateSlower');
+      expect(video.rate, 1.70);
+      expect(tester.widget<Text>(key('rateValue')).data, '1.7×');
+      await tap('rateFaster');
+      expect(video.rate, 1.75);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(key('rateSlider'), findsNothing);
+      await tap('cinemaRate');
+      await tap('ratePreset-1×');
+      expect(video.rate, 1);
+      expect(tester.takeException(), isNull, reason: '宽度 $width');
+    }
+    await tap('cinemaRate');
+    final slider = key('rateSlider');
+    final gesture = await tester.startGesture(tester.getCenter(slider));
+    await gesture.moveBy(const Offset(25, 0));
+    await tester.pump();
+    expect(video.rate, 1);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(video.rate, greaterThan(1.75));
+    await tap('ratePreset-3×');
+    expect(video.rate, 3);
+    await tap('cinemaRate');
+    expect(tester.widget<IconButton>(key('rateFaster')).onPressed, isNull);
+    await tap('ratePreset-0.5×');
+    await tap('cinemaRate');
+    expect(tester.widget<IconButton>(key('rateSlower')).onPressed, isNull);
+    await tap('ratePreset-1.25×');
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(key('rateValue')).data, '1.25×');
+    await tester.ensureVisible(key('rateFaster'));
+    await tap('rateFaster');
+    expect(video.rate, 1.30);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+    await tester.pump();
+    expect(video.rate, 1.25);
+    expect(backend.playOrPauseCalls, 0);
+    expect(video.position, position);
+  });
+
+  testWidgets('Mac 快速设置切换页签后仍能通过读屏访问识别详情', (tester) async {
+    final backend = _FakeVimpoVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await video.open('/tmp/asr-details.mp4');
+    var opened = 0;
+    final session = PlayerSessionController(
+      playback: video,
+      onDiagnostics: () => opened++,
+    );
+    addTearDown(session.dispose);
+    await tester.pumpWidget(MaterialApp(home: VimpoPlayerView(session: session)));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.pumpAndSettle();
+    final localOverlay = find.descendant(
+      of: find.byKey(const Key('cinemaPanel')),
+      matching: find.byType(Overlay),
+    );
+    final sliders = find.descendant(
+      of: localOverlay,
+      matching: find.byType(Slider),
+    );
+    expect(sliders, findsOneWidget);
+    await tester.tap(find.text('音频'));
+    await tester.pumpAndSettle();
+    expect(sliders, findsOneWidget);
+    await tester.tap(find.text('字幕'));
+    await tester.pumpAndSettle();
+    expect(sliders, findsNothing);
+    final details = find.bySemanticsLabel('识别详情…');
+    expect(details, findsOneWidget);
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(backend.playOrPauseCalls, 0);
+  }, skip: !Platform.isMacOS);
 
   testWidgets('影院在紧凑、普通和宽屏窗口保持控制条可见，浮层开合不影响播放状态', (tester) async {
     final backend = _FakeVimpoVideoBackend();
@@ -767,8 +998,10 @@ void main() {
     for (final size in const [Size(520, 924), Size(924, 520), Size(320, 180)]) {
       tester.view.physicalSize = size;
       await tester.pumpAndSettle();
+      final before = rect('playerSubtitlePlate');
       await mouse.moveTo(tester.getCenter(find.byType(CinemaScrubber)));
       await tester.pump();
+      if (Platform.isMacOS) expect(rect('playerSubtitlePlate'), before);
       final text = rect('playerSubtitleText');
       final panel = rect('cinemaPanelPosition');
       final controls = rect('cinemaControls');
@@ -787,6 +1020,53 @@ void main() {
     await mouse.removePointer();
     expect(backend.seeks, isEmpty);
     expect(backend.isPlaying, isFalse);
+  });
+
+  testWidgets('Mac 净屏不被悬停退出和轻微移动打断，字幕等浮栏淡出再归位', (tester) async {
+    if (!Platform.isMacOS) return;
+    final backend = _OverlayVideoBackend();
+    final video = VideoPlaybackController(backend: backend);
+    addTearDown(video.dispose);
+    await video.open('/tmp/静止画面.mp4');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VimpoPlayerView(
+          controller: video,
+          result: const TranscriptionResult(
+            segments: [
+              Segment(text: '落日', translation: 'Sunset', start: 0, end: 6),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(70, 80));
+    final button = find.byKey(const Key('cinemaPlayPause')).hitTestable();
+    final plate = find.byKey(const Key('playerSubtitlePlate'));
+    final original = tester.getRect(plate);
+    await mouse.moveTo(tester.getCenter(find.byType(CinemaScrubber)));
+    await tester.pump();
+    expect(find.byKey(const Key('cinemaPreviewTime')), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getRect(plate), original);
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(tester.getRect(plate).bottom, greaterThan(original.bottom));
+    expect(find.byKey(const Key('cinemaPreviewTime')), findsNothing);
+    await mouse.moveBy(const Offset(2, 1));
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    await mouse.moveBy(const Offset(0, -100));
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+    expect(tester.getRect(plate), original);
+    expect(backend.seeks, isEmpty);
+    expect(backend.playOrPauseCalls, 0);
+    await mouse.removePointer();
   });
 
   testWidgets('横屏文稿可并排和浮动，暂停隐藏可唤回，播放中保留文稿收起控制', (tester) async {
@@ -1168,7 +1448,9 @@ void main() {
       tester.view.physicalSize = size;
       await tester.pumpAndSettle();
       final rect = tester.getRect(controls);
-      expect(rect.height, closeTo(size.height < 280 ? 68 : 84, .01));
+      final normalHeight = Platform.isMacOS ? 74 : 84;
+      expect(rect.height, closeTo(size.height < 280 ? 68 : normalHeight, .01));
+      if (Platform.isMacOS) expect(rect.width, lessThanOrEqualTo(500));
       expect(tester.getRect(text).bottom, lessThan(rect.top), reason: '$size');
       expect(tester.getSize(text).height, greaterThan(24), reason: '$size');
       expect(text.hitTestable(), findsOneWidget);
@@ -1265,7 +1547,192 @@ void main() {
       expect(key('studioPreviewSelection'), findsOneWidget);
       expect(tester.takeException(), isNull, reason: '$size');
     }
+    await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets(
+    '工作室小窗首屏可精剪，切换尺寸不丢选区或挡住保存和入轨',
+    (tester) async {
+      final backend = _OverlayVideoBackend()
+        ..currentPosition = const Duration(seconds: 37);
+      final video = VideoPlaybackController(backend: backend);
+      final editor = TimelineEditorController();
+      addTearDown(editor.dispose);
+      addTearDown(video.dispose);
+      await video.open('film.mp4');
+      video.frameRate = 24;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(640, 360);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StudioTheme.getThemeData(accent: AppThemeAccent.graphite),
+          home: VimpoPlayerView(
+            controller: video,
+            editor: editor,
+            initialMode: VimpoPlayerMode.studio,
+            initialSubtitleStyle: const SubtitleStyle(bottomMargin: 180),
+            onSaveClip: (_) {},
+            result: const TranscriptionResult(
+              duration: 60,
+              segments: [
+                Segment(
+                  start: 35,
+                  end: 42,
+                  text: '监看与时间轴',
+                  translation: 'Monitor and timeline',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      Finder key(String name) => find.byKey(Key(name));
+      StudioTimeline timeline() => tester.widget(find.byType(StudioTimeline));
+      Future<void> click(Finder target) async {
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.pumpAndSettle();
+      await click(key('studioSelectFrame'));
+      expect(timeline().inPoint, 37);
+      expect(timeline().outPoint, closeTo(37 + 1 / 24, .000001));
+      await click(find.byTooltip('清除选区'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI, character: 'i');
+      await tester.pumpAndSettle();
+      expect(timeline().inPoint, 37);
+      expect(timeline().outPoint, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.capsLock);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI, character: 'I');
+      await tester.sendKeyEvent(LogicalKeyboardKey.capsLock);
+      await tester.pumpAndSettle();
+      expect(timeline().outPoint, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI, character: 'I');
+      await tester.pumpAndSettle();
+      expect(timeline().outPoint, closeTo(37 + 1 / 24, .000001));
+      for (final size in const [
+        Size(640, 360),
+        Size(520, 320),
+        Size(480, 270),
+        Size(415, 300),
+        Size(320, 240),
+        Size(320, 180),
+        Size(800, 300),
+        Size(800, 360),
+        Size(1120, 700),
+        Size(640, 360),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$size');
+        for (final id in [
+          'timelineMarkIn',
+          'timelineMarkOut',
+          'studioPreviewSelection',
+          'studioLoopSelection',
+          'studioSaveClip',
+          'studioAddToEditor',
+        ]) {
+          final button = key(id);
+          expect(button.hitTestable(), findsOneWidget, reason: '$size · $id');
+          expect(
+            tester.getBottomRight(button).dy,
+            lessThanOrEqualTo(size.height),
+          );
+        }
+        final monitor = tester.getRect(key('studioMonitor'));
+        expect(
+          monitor.height,
+          greaterThanOrEqualTo(size.height >= 360 ? 125 : 44),
+        );
+        final plate = tester.getRect(key('playerSubtitlePlate'));
+        expect(plate.height, greaterThan(8), reason: '$size');
+        expect(plate.top, greaterThanOrEqualTo(monitor.top));
+        expect(plate.bottom, lessThanOrEqualTo(monitor.bottom));
+        expect(timeline().inPoint, 37);
+        expect(timeline().outPoint, closeTo(37 + 1 / 24, .000001));
+        expect(find.text('500 ms'), findsOneWidget);
+        if (size.width >= 510) {
+          expect(key('studioSelectFrame').hitTestable(), findsOneWidget);
+        } else {
+          await click(key('studioPrecisionMenu'));
+          await click(find.text('选中当前帧并放大 (⇧I)'));
+          expect(timeline().inPoint, 37);
+          await click(key('playerSidebar'));
+          expect(key('studioInspector'), findsOneWidget);
+          for (final tab in ['精彩片段', '字幕样式', '文稿']) {
+            await click(find.text(tab));
+          }
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(key('studioInspector'), findsNothing);
+        }
+      }
+      expect(find.text('保存片段'), findsOneWidget);
+      expect(find.text('加入剪辑'), findsOneWidget);
+      final ruler = tester.getRect(key('studioRuler'));
+      final drag = await tester.startGesture(
+        ruler.bottomCenter - Offset(ruler.width / 24, 10),
+      );
+      await drag.moveBy(Offset(-ruler.width / 12, 0));
+      await tester.pump();
+      expect(timeline().inPoint, closeTo(37 - 1 / 24, .000001));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(timeline().inPoint, 37);
+      expect(timeline().outPoint, closeTo(37 + 1 / 24, .000001));
+      await click(key('studioPreviewSelection'));
+      expect(backend.seeks.last, const Duration(seconds: 37));
+      await click(key('studioAddToEditor'));
+      expect(key('clipLabel').hitTestable(), findsOneWidget);
+      await click(key('clipPrecision'));
+      expect(key('clipStart').hitTestable(), findsOneWidget);
+      expect(key('clipEnd').hitTestable(), findsOneWidget);
+      tester.view.physicalSize = const Size(320, 180);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(key('clipEnd'));
+      await tester.pumpAndSettle();
+      await tester.enterText(key('clipEnd'), '37');
+      await click(key('clipSubmit'));
+      expect(key('clipError').hitTestable(), findsOneWidget);
+      expect(key('clipEnd').hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomRight(key('clipError')).dy,
+        lessThan(tester.getTopLeft(key('clipSubmit')).dy),
+      );
+      expect(editor.project.tracks, isEmpty);
+      await tester.enterText(key('clipEnd'), '37。04.1667');
+      await click(key('clipSubmit'));
+      expect(find.text('请输入有效的非负秒数'), findsOneWidget);
+      expect(editor.project.tracks, isEmpty);
+      await tester.enterText(key('clipStart'), '37．0');
+      await tester.enterText(key('clipEnd'), '37。041667');
+      await tester.pumpAndSettle();
+      expect(key('clipError'), findsNothing);
+      tester.view.physicalSize = const Size(640, 360);
+      await tester.pumpAndSettle();
+      await click(key('clipSubmit'));
+      expect(editor.project.firstVideo, isNotNull);
+      expect(editor.project.firstVideo!.sourceStart.inMicroseconds, 37000000);
+      expect(editor.project.firstVideo!.sourceEnd.inMicroseconds, 37041667);
+      await click(key('editorUndo'));
+      expect(editor.project.tracks, isEmpty);
+      await click(key('editorRedo'));
+      expect(editor.project.firstVideo!.sourceEnd.inMicroseconds, 37041667);
+      await click(key('editorUndo'));
+      await click(key('multitrackBackButton'));
+      expect(timeline().inPoint, 37);
+      expect(find.text('500 ms'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    skip: !Platform.isMacOS,
+  );
 
   testWidgets('工作室窄窗的单帧选区可从两端微调，入轨和撤销后保留精度', (tester) async {
     const start = Duration(seconds: 37);

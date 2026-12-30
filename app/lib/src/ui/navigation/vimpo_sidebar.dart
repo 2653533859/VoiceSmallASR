@@ -81,19 +81,13 @@ class VimpoSidebar extends StatelessWidget {
           border: Border(right: BorderSide(color: StudioColors.border)),
         ),
         child: Align(
-          child: collapsed
-              ? OverflowBox(
-                  minWidth: 64,
-                  maxWidth: 64,
-                  alignment: Alignment.centerLeft,
-                  child: _buildRail(context),
-                )
-              : OverflowBox(
-                  minWidth: 184,
-                  maxWidth: 184,
-                  alignment: Alignment.centerLeft,
-                  child: _buildFull(context),
-                ),
+          child: OverflowBox(
+            minWidth: panelWidth,
+            maxWidth: panelWidth,
+            alignment: Alignment.centerLeft,
+            // 从播放器返回时，侧栏的可用高度可能小于窗口报告的高度。
+            child: LayoutBuilder(builder: collapsed ? _buildRail : _buildFull),
+          ),
         ),
       ),
     );
@@ -289,8 +283,8 @@ class VimpoSidebar extends StatelessWidget {
   }
 
   /// 完整侧栏：分组标题 + 文字条目。
-  Widget _buildFull(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).height < 565;
+  Widget _buildFull(BuildContext context, BoxConstraints constraints) {
+    final compact = constraints.maxHeight < 565;
     final settings = _buildNavItem(
       section: VimpoNavSection.settings,
       icon: currentSection == VimpoNavSection.settings
@@ -538,9 +532,9 @@ class VimpoSidebar extends StatelessWidget {
   );
 
   /// 收纳态导轨：只留圆润图标 + 悬浮提示，顶部避开 macOS 红绿灯。
-  Widget _buildRail(BuildContext context) {
+  Widget _buildRail(BuildContext context, BoxConstraints constraints) {
     // 矮窗将设置和模型固定在滚动区外。极小窗口保留整组入口的滚动空间。
-    final height = MediaQuery.sizeOf(context).height;
+    final height = constraints.maxHeight;
     final short = height < 480;
     final pinSettings = height >= 300 && height < 565;
     final settings = <Widget>[

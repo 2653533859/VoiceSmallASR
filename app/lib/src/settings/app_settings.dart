@@ -569,6 +569,12 @@ class AppSettingsRepository {
   Future<void> saveWatchHistory(Map<String, WatchEntry> entries) =>
       _preferences.writeString('library.watch.v1', jsonEncode(entries));
 
+  Future<bool> loadDirectThumbnails() async =>
+      await _preferences.readBool('library.directThumbnails') ?? true;
+
+  Future<void> saveDirectThumbnails(bool show) =>
+      _preferences.writeBool('library.directThumbnails', show);
+
   /// 合并前单独保留两个旧键的原始状态，不向共享资料库写入本机观看信息。
   Future<void> backupWatchEntries(Map<String, WatchEntry> entries) async {
     final json = jsonEncode(entries);

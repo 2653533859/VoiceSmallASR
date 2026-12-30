@@ -143,6 +143,45 @@ void main() {
       expect(result?.trashPath, isNotNull);
     });
 
+    test('批量清理只移动确实失效的条目，保留找回、改链和有内置视频的条目', () async {
+      final store = MediaLibraryStore(
+        trash: TrashService(environment: {'HOME': root.path}),
+      );
+      if (!store.trash.supported) return;
+      final controller = LibraryController(store: store);
+      addTearDown(controller.dispose);
+      await controller.create(p.join(root.path, '库.vlib'));
+      final entries = <({String id, String directory, String path})>[];
+      for (final name in ['失效甲', '恢复', '改链', '含视频', '失效乙']) {
+        final path = p.join(root.path, '$name.mp4');
+        final item = (await controller.addVideo(path))!;
+        final directory = controller.itemDirectoryFor(item.id)!;
+        entries.add((id: item.id, directory: directory, path: path));
+        if (name == '恢复') await File(path).writeAsString('找回');
+        if (name == '改链') {
+          await store.saveItemAt(
+            directory,
+            item.copyWith(linkedVideo: '$path.new'),
+          );
+        }
+        if (name == '含视频') {
+          await File(p.join(directory, '视频.mp4')).writeAsString('原片');
+        }
+      }
+      final removed = await controller.removeMissingItems([
+        ...entries,
+        entries.first,
+      ], fileExists: (path) => File(path).exists());
+      expect(removed, {entries.first.directory, entries.last.directory});
+      expect(controller.items, hasLength(3));
+      expect((await store.open(controller.libraryPath!)).items, hasLength(3));
+      expect(await File(entries[1].path).readAsString(), '找回');
+      expect(
+        await File(p.join(entries[3].directory, '视频.mp4')).readAsString(),
+        '原片',
+      );
+    });
+
     test('更新字幕轨按文件名去重', () async {
       final LibraryController controller = LibraryController();
       await controller.create(p.join(root.path, '库.vlib'));

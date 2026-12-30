@@ -103,6 +103,50 @@ void main() {
     expect(visits, sizes.length);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets('从播放器返回时按侧栏实际高度布局，展开和收起都能直接点设置与模型', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    for (final size in const [Size(924, 520), Size(520, 394)]) {
+      VimpoNavSection? selected;
+      var opened = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox.fromSize(
+              size: size,
+              child: Row(
+                children: [
+                  VimpoSidebar(
+                    currentSection: VimpoNavSection.recent,
+                    onSectionChanged: (section) => selected = section,
+                    collapsed: size.width < 700,
+                    onModels: () => opened = true,
+                    onToggleCollapsed: () {},
+                    messageCenterAction: const SizedBox.square(dimension: 32),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final settings = find.byKey(const Key('sidebar-settings'));
+      final models = find.byKey(const Key('libraryModels'));
+      for (final item in [settings, models]) {
+        expect(item.hitTestable(), findsOneWidget, reason: '$size');
+        // 窗口切换时只露出半行也可能命中中心，实际点击靠近下沿处。
+        await tester.tapAt(
+          tester.getRect(item).bottomCenter - const Offset(0, 6),
+        );
+        await tester.pump();
+      }
+      expect(selected, VimpoNavSection.settings, reason: '$size');
+      expect(opened, isTrue);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets('VimpoSidebar 渲染分类、徽标与选中高亮', (WidgetTester tester) async {
     VimpoNavSection current = VimpoNavSection.settings;
     bool libraryClicked = false;

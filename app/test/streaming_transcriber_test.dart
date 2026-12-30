@@ -56,6 +56,24 @@ void main() {
     expect(streamer.finalCount, 2);
   });
 
+  test('同一块的首句先送回播放器，后续长句按需解码且时间轴不变', () {
+    final vad = _FakeSegmenter();
+    final decoder = _FakeDecoder();
+    final streamer = _build(vad, decoder);
+    vad.queue.add((samples: Float32List(16000), start: 1.5));
+    vad.queue.add((samples: Float32List(80000), start: 4.0));
+    final segments = streamer.decodeChunk(Float32List(512)).iterator;
+    expect(segments.moveNext(), isTrue);
+    expect(segments.current.start, 1.5);
+    expect(segments.current.index, 0);
+    expect(decoder.calls, hasLength(1));
+    expect(segments.moveNext(), isTrue);
+    expect(segments.current.start, 4);
+    expect(segments.current.index, 1);
+    expect(segments.moveNext(), isFalse);
+    expect(streamer.finalCount, 2);
+  });
+
   test('空文本的定稿段被丢弃，也不占用 index', () {
     final _FakeSegmenter vad = _FakeSegmenter();
     final _FakeDecoder decoder = _FakeDecoder(texts: <String>['', '有内容']);

@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -153,6 +154,14 @@ void main() {
     expect(find.text('仅使用本机模型'), findsOneWidget);
     expect(find.text('默认语音语言'), findsOneWidget);
     expect(find.text('增强轻声对白'), findsOneWidget);
+    if (Abi.current() == Abi.macosArm64) {
+      await expand(tester, '提速 · 4 线程');
+      expect(controller.config.numThreads, 4);
+      expect((await repo.loadConfig()).numThreads, 4);
+      await expand(tester, '均衡 · 2 线程');
+      expect(controller.config.numThreads, 2);
+      expect((await repo.loadConfig()).numThreads, 2);
+    }
     await expand(tester, '仅使用本机模型');
     expect(controller.offlineMode, isTrue);
     expect(await repo.loadOfflineMode(), isTrue);
@@ -161,7 +170,7 @@ void main() {
     expect(controller.offlineMode, isTrue);
   });
 
-  testWidgets('切换模型会保存选择，未下载时可以稍后处理并切回本地模型', (tester) async {
+  testWidgets('稍后不改变保存的选择和本机状态，旧配置可切回本地模型', (tester) async {
     writeFakeModel(workspace.path);
     final repo = createRepo();
     final controller = TranscribeController(
@@ -171,6 +180,8 @@ void main() {
     );
     addTearDown(controller.shutdown);
     await controller.refreshModel();
+    await repo.saveConfig(controller.config);
+    final bytes = controller.modelBytes;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -194,13 +205,21 @@ void main() {
     }
 
     await select('whisper-tiny');
-    expect(controller.modelReady, isFalse);
-    expect(controller.modelBytes, 0);
+    expect(controller.modelReady, isTrue);
+    expect(controller.modelBytes, bytes);
     expect(find.text('下载识别模型？'), findsOneWidget);
     await tester.tap(find.text('稍后'));
     await tester.pumpAndSettle();
-    expect((await repo.loadConfig()).modelId, 'whisper-tiny');
-    expect(controller.config.inputGainDb, 3);
+    expect((await repo.loadConfig()).modelId, 'sense-voice-small');
+    expect((await repo.loadConfig()).inputGainDb, 3);
+    expect(controller.modelReady, isTrue);
+    expect(controller.modelBytes, bytes);
+
+    final legacy = controller.config.copyWith(modelId: 'whisper-tiny');
+    await repo.saveConfig(legacy);
+    await controller.applyConfig(legacy);
+    await tester.pumpAndSettle();
+    expect(controller.modelReady, isFalse);
     await select('sense-voice-small');
     expect(controller.modelReady, isTrue);
     expect((await repo.loadConfig()).modelId, 'sense-voice-small');

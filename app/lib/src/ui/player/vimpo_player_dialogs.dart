@@ -262,7 +262,12 @@ class _NetworkStreamDialogState extends State<NetworkStreamDialog> {
 
 /// 支持纯秒数、分:秒和时:分:秒，可附毫秒。多段输入不接受 1:75 这样的时间。
 Duration? parsePlayerTime(String text) {
-  final parts = text.trim().replaceAll('：', ':').split(':');
+  final parts = text
+      .trim()
+      .replaceAll('：', ':')
+      .replaceAll('。', '.')
+      .replaceAll('．', '.')
+      .split(':');
   if (parts.length > 3 ||
       !RegExp(r'^\d{1,7}(\.\d{1,3})?$').hasMatch(parts.last)) {
     return null;

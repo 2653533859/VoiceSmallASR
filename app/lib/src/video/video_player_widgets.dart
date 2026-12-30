@@ -38,16 +38,24 @@ class CinemaCaptionLayout {
   static CinemaCaptionLayout? measure(
     BuildContext context, {
     required Segment? current,
+    String? embeddedText,
     required VideoSubtitleDisplayMode mode,
     required SubtitleStyle style,
     required double width,
   }) {
-    if (current == null || mode == VideoSubtitleDisplayMode.off) return null;
-    final lines = subtitleLinesForSegment(
-      current,
-      mode,
-      order: style.bilingualOrder,
-    );
+    final List<SubtitleLine> lines;
+    if (embeddedText != null) {
+      if (embeddedText.isEmpty) return null;
+      // 保留片源换行。内嵌文字没有原译文标记，不推断语种或写入文稿。
+      lines = [SubtitleLine(embeddedText, isTranslation: false)];
+    } else {
+      if (current == null || mode == VideoSubtitleDisplayMode.off) return null;
+      lines = subtitleLinesForSegment(
+        current,
+        mode,
+        order: style.bilingualOrder,
+      );
+    }
     if (lines.isEmpty) return null;
     final padding = style.boxEnabled
         ? const EdgeInsets.symmetric(horizontal: 9, vertical: 6)
@@ -279,7 +287,13 @@ class VideoSurface extends StatelessWidget {
                         // macOS 动态字幕不参与逐帧语义树重建，文稿仍可供辅助功能读取。
                         child: ExcludeSemantics(
                           excluding: Platform.isMacOS,
-                          child: caption != null
+                          // 内嵌文字没有可滚动的文稿，矮窗口需同时看完整句。
+                          child: caption != null && current == null
+                              ? FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: caption.text,
+                                )
+                              : caption != null
                               ? SingleChildScrollView(
                                   key: ObjectKey(current),
                                   primary: false,

@@ -6,13 +6,15 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' as media_kit_video;
 
+import 'package:vsasr_app/src/audio/audio_decoder.dart';
 import 'package:vsasr_app/src/library/android_media_documents.dart';
 import 'package:vsasr_app/src/player/frame_stepper.dart';
+import 'package:vsasr_app/src/ui/subtitle_labels.dart';
 import 'package:vsasr_app/src/video/android_software_output.dart';
 import 'package:vsasr_app/src/video/media_source.dart';
 import 'package:vsasr_app/src/video/remote_source.dart';
@@ -251,23 +253,77 @@ class MediaKitVideoPlayerBackend
   });
 
   @override
-  Stream<Map<String, String>> get audioTracks => _player.stream.tracks.map(
-    (tracks) => {
-      for (final track in tracks.audio)
-        if (track.id != 'auto' && track.id != 'no')
-          track.id: [
-            '音轨 ${track.id}',
-            if (track.title?.isNotEmpty ?? false) track.title!,
-            if (track.language?.isNotEmpty ?? false) track.language!,
-          ].join(' · '),
-    },
-  );
+  Stream<Map<String, String>> get audioTracks =>
+      _player.stream.tracks.map(_audioLabels);
+
+  static Map<String, String> _audioLabels(Tracks tracks) {
+    final audio = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no');
+    return {
+      for (final (index, track) in audio.indexed)
+        track.id: {
+          '音轨 ${index + 1}',
+          if (track.language?.isNotEmpty ?? false)
+            subtitleLanguageName(track.language),
+          if (track.title?.isNotEmpty ?? false) track.title!,
+        }.join(' · '),
+    };
+  }
+
+  static bool _hasMediaTracks(Tracks tracks) =>
+      tracks.audio.any((t) => t.id != 'auto' && t.id != 'no') ||
+      tracks.video.any((t) => t.id != 'auto' && t.id != 'no');
+
+  // open 先返回，随后才会收到真实轨道。不能把重置时的空列表当成无声视频。
+  Future<Map<String, String>?> localAudioTracks() async {
+    var tracks = _player.state.tracks;
+    if (!_hasMediaTracks(tracks)) {
+      try {
+        tracks = await _player.stream.tracks
+            .firstWhere(_hasMediaTracks)
+            .timeout(const Duration(seconds: 2));
+      } on Object {
+        return null;
+      }
+    }
+    return _audioLabels(tracks);
+  }
+
+  Future<AudioStreamSelection?> resolveAudioTrack(
+    List<String> ids,
+    String? requested,
+  ) async {
+    if (ids.isEmpty) return null;
+    if (ids.length == 1) return const AudioStreamSelection();
+    final native = _player.platform;
+    if (native is! NativePlayer) return null;
+    // 自动模式下 state.track.audio 只表示用户选了 auto，实际播放的可能是第二轨。
+    // 轨道列表可能先于解复用器真正选轨，暂时查不到时不能猜测第一轨。
+    for (var attempt = 0; !_disposed && attempt < 20; attempt++) {
+      final id = await native.getProperty('current-tracks/audio/id');
+      final index = ids.indexOf(id);
+      if (index >= 0 && (requested == null || id == requested)) {
+        final source = int.tryParse(
+          await native.getProperty('current-tracks/audio/src-id'),
+        );
+        return AudioStreamSelection(
+          index: index,
+          sourceId: source != null && source > 0 ? source : null,
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    return null;
+  }
 
   @override
   Future<void> selectAudioTrack(String? id) => _player.setAudioTrack(
     id == null
         ? AudioTrack.auto()
-        : _player.state.tracks.audio.firstWhere((track) => track.id == id),
+        : _player.state.tracks.audio.firstWhere(
+            (track) => track.id == id,
+            // 片尾 media_kit 已清空元数据，mpv 仍接受本片已校验的 aid。
+            orElse: () => AudioTrack(id, null, null),
+          ),
   );
 
   @override
@@ -313,6 +369,12 @@ class MediaKitVideoPlayerBackend
     // 横跨续播点的字幕包。未指定或播放器不支持时沿用原有的选轨流程。
     final native = _player.platform;
     final id = int.tryParse(initialSubtitleTrack ?? '');
+    if (defaultTargetPlatform == TargetPlatform.macOS &&
+        native is NativePlayer &&
+        !isNetworkMediaSource(path)) {
+      // mpv 会沿用前一部影片手动设置的 aid。先还原自动，再按本片的历史选轨。
+      await native.setProperty('aid', 'auto');
+    }
     var selected = false;
     if (id != null && id > 0 && native is NativePlayer) {
       try {
@@ -345,7 +407,8 @@ class MediaKitVideoPlayerBackend
     if (track == null) throw StateError('内嵌字幕轨已不可用');
     // 重复 setSubtitleTrack 会先清空当前句。已在 open 时选中则只同步界面。
     final native = _player.platform;
-    if (defaultTargetPlatform == TargetPlatform.android &&
+    if ((defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.macOS) &&
         native is NativePlayer) {
       try {
         if (await native.getProperty('sid') == id) return;
@@ -420,9 +483,19 @@ class VideoPlaybackController extends ChangeNotifier {
       final audio = _backend as AudioTrackBackend;
       _subscriptions.add(
         audio.audioTracks.listen((tracks) {
-          if (_disposed) return;
+          if (_disposed || mapEquals(_audioTracks, tracks)) return;
+          // eof-reached 会合成一次空列表，回退播放不会重新发布轨道。
+          // 保留当前本地文件的选轨，真正换片由 open 重置。
+          if (_probeLocalAudio && _completed && tracks.isEmpty) return;
           _audioTracks = Map.unmodifiable(tracks);
           if (!tracks.containsKey(_audioTrackId)) _audioTrackId = null;
+          if (!_busy &&
+              !_switchingAudio &&
+              tracks.isNotEmpty &&
+              _filePath != null &&
+              !isRemote) {
+            unawaited(_resolveAudio(_audioTrackId));
+          }
           notifyListeners();
         }),
       );
@@ -431,6 +504,19 @@ class VideoPlaybackController extends ChangeNotifier {
       final trackBackend = _backend as EmbeddedSubtitleTrackBackend;
       _subscriptions.add(
         trackBackend.embeddedSubtitleTracks.listen(_onEmbeddedSubtitleTracks),
+      );
+    }
+    if (defaultTargetPlatform == TargetPlatform.macOS &&
+        _backend is MediaKitVideoPlayerBackend) {
+      // 暂停选轨、定位时字幕可能晚于位置回报，不能等下一次播放时钟刷新。
+      _subscriptions.add(
+        _backend._player.stream.subtitle.listen((_) {
+          if (!_disposed &&
+              !_busy &&
+              _selectedEmbeddedSubtitleTrackId != null) {
+            notifyListeners();
+          }
+        }),
       );
     }
     if (_backend is PlaybackErrorSource) {
@@ -465,6 +551,10 @@ class VideoPlaybackController extends ChangeNotifier {
   bool _disposed = false;
   Map<String, String> _audioTracks = const {};
   String? _audioTrackId;
+  AudioStreamSelection? _audioStream = const AudioStreamSelection();
+  bool _switchingAudio = false;
+  int _audioRequest = 0;
+  bool _noAudio = false;
   List<VideoSubtitleTrackInfo> _embeddedSubtitleTracks = const [];
   String? _selectedEmbeddedSubtitleTrackId;
   Duration _lastPublishedPosition = Duration.zero;
@@ -592,8 +682,60 @@ class VideoPlaybackController extends ChangeNotifier {
   String? get selectedEmbeddedSubtitleTrackId =>
       _selectedEmbeddedSubtitleTrackId;
 
+  /// Mac 影院直接排版解码器的当前句。空串表示句间空隙，null 表示不接管绘制。
+  String? get embeddedSubtitleText {
+    if (_selectedEmbeddedSubtitleTrackId == null ||
+        defaultTargetPlatform != TargetPlatform.macOS ||
+        _backend is! MediaKitVideoPlayerBackend) {
+      return null;
+    }
+    return _backend._player.state.subtitle
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .join('\n');
+  }
+
   Map<String, String> get audioTracks => _audioTracks;
   String? get audioTrackId => _audioTrackId;
+  AudioStreamSelection? get audioStream => _audioStream;
+  bool get switchingAudio => _switchingAudio;
+  bool get noAudio => _noAudio;
+
+  String? get recognitionTrackName {
+    final index = _audioStream?.index;
+    if (defaultTargetPlatform != TargetPlatform.macOS ||
+        isRemote ||
+        _audioTracks.length < 2 ||
+        index == null ||
+        index < 0 ||
+        index >= _audioTracks.length) {
+      return null;
+    }
+    return _audioTracks.values.elementAt(index);
+  }
+
+  bool get _probeLocalAudio =>
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      !isRemote &&
+      _backend is MediaKitVideoPlayerBackend;
+
+  Future<void> _restoreAudio(int? index) async {
+    if (_probeLocalAudio) {
+      final tracks = await (_backend as MediaKitVideoPlayerBackend)
+          .localAudioTracks();
+      if (_disposed) return;
+      _noAudio = tracks != null && tracks.isEmpty;
+      if (tracks != null) _audioTracks = Map.unmodifiable(tracks);
+      if (_audioTracks.isEmpty) {
+        _audioStream = null;
+        return;
+      }
+    }
+    if (_audioTracks.isEmpty || _backend is! AudioTrackBackend) return;
+    final valid = index != null && index >= 0 && index < _audioTracks.length;
+    final id = valid ? _audioTracks.keys.elementAt(index) : null;
+    await _resolveAudio(id, select: id != null);
+  }
 
   Future<void> selectAudioTrack(String? id) async {
     if (_disposed ||
@@ -602,17 +744,45 @@ class VideoPlaybackController extends ChangeNotifier {
         _backend is! AudioTrackBackend) {
       return;
     }
+    if (id != null && !_audioTracks.containsKey(id)) return;
+    await _resolveAudio(id, select: true);
+  }
+
+  Future<void> _resolveAudio(String? id, {bool select = false}) async {
     final generation = _mediaGeneration;
+    final request = ++_audioRequest;
+    bool current() =>
+        !_disposed &&
+        _mediaGeneration == generation &&
+        request == _audioRequest;
+    _switchingAudio = true;
+    if (!_busy) notifyListeners();
     try {
-      await (_backend as AudioTrackBackend).selectAudioTrack(id);
-      if (_disposed || _mediaGeneration != generation) return;
+      if (select) {
+        await (_backend as AudioTrackBackend).selectAudioTrack(id);
+        if (!current()) return;
+      }
+      final ids = _audioTracks.keys.toList();
+      final stream = _probeLocalAudio
+          ? await (_backend as MediaKitVideoPlayerBackend).resolveAudioTrack(
+              ids,
+              id,
+            )
+          : AudioStreamSelection(index: id == null ? 0 : ids.indexOf(id));
+      if (!current()) return;
+      _noAudio = false;
+      _audioStream = stream;
       _audioTrackId = id;
-      _errorText = null;
+      if (select) _errorText = null;
     } on Object catch (error) {
-      if (_disposed || _mediaGeneration != generation) return;
-      _errorText = '切换音轨失败：$error';
+      if (!current()) return;
+      if (select) _errorText = '切换音轨失败：$error';
+    } finally {
+      if (current()) {
+        _switchingAudio = false;
+        if (!_busy) notifyListeners();
+      }
     }
-    notifyListeners();
   }
 
   /// 让手机端把内嵌字幕放进与本地字幕相同的可用区域。文本仍由播放器解码。
@@ -657,6 +827,7 @@ class VideoPlaybackController extends ChangeNotifier {
     String path, {
     Duration? initialPosition,
     String? initialSubtitleTrack,
+    int? initialAudioTrackIndex,
   }) async {
     if (_disposed || _busy) return;
     _busy = true;
@@ -683,6 +854,9 @@ class VideoPlaybackController extends ChangeNotifier {
     _frameRate = null;
     _audioTracks = const {};
     _audioTrackId = null;
+    _switchingAudio = false;
+    _noAudio = false;
+    _audioStream = _probeLocalAudio ? null : const AudioStreamSelection();
     _embeddedSubtitleTracks = const [];
     _selectedEmbeddedSubtitleTrackId = null;
     notifyListeners();
@@ -696,6 +870,7 @@ class VideoPlaybackController extends ChangeNotifier {
       } else {
         await _backend.open(path);
       }
+      if (!_disposed) await _restoreAudio(initialAudioTrackIndex);
     } on Object catch (error) {
       if (_disposed) return;
       if (isRemote) {
@@ -930,6 +1105,18 @@ class VideoPlaybackController extends ChangeNotifier {
       if (_disposed || _mediaGeneration != generation) return;
       _selectedEmbeddedSubtitleTrackId = id;
       _errorText = null;
+      // 暂停时切入文字轨，解码器可能只在下一次定位时送出横跨当前帧的台词。
+      // 只刷新本地暂停帧，不抢占用户正在进行的跳转，也不重连网络流。
+      if (id != null &&
+          !isRemote &&
+          !_playing &&
+          !_completed &&
+          !seeking &&
+          _duration > Duration.zero &&
+          embeddedSubtitleText == '') {
+        await _seek(_backendPosition);
+        return;
+      }
       notifyListeners();
     } on Object catch (error) {
       if (_disposed || _mediaGeneration != generation) return;

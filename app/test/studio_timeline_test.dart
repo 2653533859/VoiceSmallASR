@@ -442,7 +442,140 @@ void main() {
     expect(start, closeTo(11, .001));
     await drag.moveBy(Offset(rect.width / 3, 0));
     expect(start, closeTo(11, .001));
+    await drag.cancel();
+    expect(start, 10);
+  });
+
+  testWidgets('自由拖动到出点前不足一毫秒时不会被对齐到同一帧', (tester) async {
+    final controller = VideoPlaybackController(
+      backend: _FakeTimelineVideoBackend(),
+    );
+    await controller.open('/tmp/test.mp4');
+    addTearDown(controller.dispose);
+    controller.frameRate = 24;
+    double? start;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudioTimeline(
+            controller: controller,
+            segments: const [],
+            duration: 120,
+            controlled: true,
+            inPoint: 10,
+            outPoint: 15,
+            onInPointChanged: (v) => start = v,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    final rect = tester.getRect(find.byKey(const Key('studioRuler')));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    final drag = await tester.startGesture(
+      rect.bottomLeft + Offset(rect.width / 3, -10),
+    );
+    await drag.moveBy(Offset(rect.width * 4.998 / 30, 0));
+    expect(start, closeTo(14.998, .000001));
+    await drag.moveBy(Offset(rect.width * .0015 / 30, 0));
+    expect(start, closeTo(14.998, .000001));
     await drag.up();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  });
+
+  testWidgets('片尾单帧不越界，出点可以微调至毫秒截断的末端', (tester) async {
+    final controller = VideoPlaybackController(
+      backend: _FakeTimelineVideoBackend()
+        ..currentPosition = const Duration(seconds: 120),
+    );
+    await controller.open('/tmp/test.mp4');
+    addTearDown(controller.dispose);
+    controller.frameRate = 24;
+    (Duration, Duration)? range;
+    Duration? seek;
+    double? end;
+    Future<void> mount(double duration) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 640,
+            child: StudioTimeline(
+              controller: controller,
+              segments: const [],
+              duration: duration,
+              controlled: true,
+              onRangeChanged: (a, b) => range = (a, b),
+              onSeek: (value) => seek = value,
+              inPoint: 119,
+              outPoint: 120,
+              onOutPointChanged: (v) => end = v,
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount(120);
+    await tester.tap(find.byKey(const Key('studioSelectFrame')));
+    await tester.pump();
+    expect(range!.$1.inMicroseconds, 119958333);
+    expect(range!.$2, const Duration(seconds: 120));
+    expect(seek, range!.$1);
+    await mount(120.041);
+    await tester.tap(find.byKey(const Key('studioSelectFrame')));
+    await tester.pump();
+    expect(range!.$1, const Duration(seconds: 120));
+    expect(range!.$2.inMicroseconds, 120041000);
+    await tester.tap(find.byKey(const Key('timelineOutMenu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('出点延后一帧'));
+    await tester.pumpAndSettle();
+    expect(end, 120.041);
+    expect(seek, range!.$2);
+  });
+
+  testWidgets('纯音频在窄窗保留 10 毫秒微调和撤销，不提供选视频帧操作', (tester) async {
+    final controller = VideoPlaybackController(
+      backend: _FakeTimelineVideoBackend(),
+    );
+    await controller.open('/tmp/audio.m4a');
+    addTearDown(controller.dispose);
+    Duration? seek;
+    double? end;
+    var undone = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            child: StudioTimeline(
+              controller: controller,
+              segments: const [],
+              duration: 120,
+              controlled: true,
+              inPoint: 10,
+              outPoint: 15,
+              onSeek: (value) => seek = value,
+              onOutPointChanged: (value) => end = value,
+              onRangeChanged: (_, _) => fail('不能按视频帧重设音频选区'),
+              onUndo: () => undone = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byTooltip('前进 10 毫秒 (])'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('studioPrecisionMenu')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('选中当前帧'), findsNothing);
+    await tester.tap(find.text('撤销时间修改'));
+    await tester.pumpAndSettle();
+    expect(undone, isTrue);
+    await tester.tap(find.byKey(const Key('timelineOutMenu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('出点延后10 毫秒'));
+    await tester.pumpAndSettle();
+    expect(end, 15.01);
+    expect(seek, const Duration(milliseconds: 15010));
   });
 
   testWidgets('字幕偏移只改变轨道显示和预览位置，写回原时间基准', (tester) async {

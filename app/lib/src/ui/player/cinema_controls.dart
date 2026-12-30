@@ -1,6 +1,7 @@
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/video/video_playback_controller.dart';
@@ -70,10 +71,165 @@ class CinemaMaterial extends StatelessWidget {
   }
 }
 
-const cinemaRates = <double>[0.5, 0.75, 1, 1.25, 1.5, 2];
+const cinemaRates = <double>[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3];
 
 String cinemaRateLabel(double rate) =>
     '${rate == rate.roundToDouble() ? rate.toInt() : rate}×';
+
+/// 控制栏和快速设置共用。拖动时预览数值，松手后只向播放后端提交一次。
+class CinemaRatePicker extends StatefulWidget {
+  const CinemaRatePicker({
+    super.key,
+    required this.rate,
+    required this.onRate,
+    this.onPicked,
+  });
+
+  final double rate;
+  final ValueChanged<double> onRate;
+  final VoidCallback? onPicked;
+
+  @override
+  State<CinemaRatePicker> createState() => _CinemaRatePickerState();
+}
+
+class _CinemaRatePickerState extends State<CinemaRatePicker> {
+  double? _preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _preview ?? widget.rate;
+    final min = cinemaRates.first;
+    final max = cinemaRates.last;
+    Widget step(int direction) {
+      final next = ((current * 20).round() + direction) / 20;
+      return IconButton(
+        key: Key(direction < 0 ? 'rateSlower' : 'rateFaster'),
+        tooltip: direction < 0 ? '减慢 0.05×' : '加快 0.05×',
+        onPressed: next < min || next > max ? null : () => widget.onRate(next),
+        icon: Icon(direction < 0 ? CupertinoIcons.minus : CupertinoIcons.plus),
+        iconSize: 15,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+      );
+    }
+
+    Widget preset(double value) {
+      final selected = current == value;
+      return Expanded(
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Semantics(
+            selected: selected,
+            child: TextButton(
+              key: Key('ratePreset-${cinemaRateLabel(value)}'),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                backgroundColor: selected
+                    ? StudioColors.primary
+                    : StudioColors.textPrimary.withValues(alpha: .07),
+                foregroundColor: selected
+                    ? StudioColors.onPrimary
+                    : StudioColors.textPrimary,
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: StudioTypography.tabularFigures,
+                ),
+              ),
+              onPressed: () {
+                widget.onPicked?.call();
+                if (!selected) widget.onRate(value);
+              },
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(cinemaRateLabel(value)),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            const SizedBox(width: 3),
+            Expanded(
+              child: Text(
+                '播放速度',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: StudioColors.textPrimary,
+                ),
+              ),
+            ),
+            Text(
+              cinemaRateLabel(current),
+              key: const Key('rateValue'),
+              style: TextStyle(
+                fontSize: 13,
+                color: StudioColors.primaryBright,
+                fontWeight: FontWeight.w600,
+                fontFeatures: StudioTypography.tabularFigures,
+              ),
+            ),
+            const SizedBox(width: 3),
+          ],
+        ),
+        Row(
+          children: [
+            step(-1),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
+                  ),
+                  tickMarkShape: SliderTickMarkShape.noTickMark,
+                ),
+                child: Slider(
+                  key: const Key('rateSlider'),
+                  min: min,
+                  max: max,
+                  divisions: ((max - min) * 20).round(),
+                  value: current.clamp(min, max),
+                  semanticFormatterCallback: cinemaRateLabel,
+                  onChanged: (v) =>
+                      setState(() => _preview = (v * 20).round() / 20),
+                  onChangeEnd: (v) {
+                    setState(() => _preview = null);
+                    final rate = (v * 20).round() / 20;
+                    if (rate != widget.rate) widget.onRate(rate);
+                  },
+                ),
+              ),
+            ),
+            step(1),
+          ],
+        ),
+        for (var i = 0; i < cinemaRates.length; i += 4)
+          Row(
+            children: [
+              for (final value in cinemaRates.skip(i).take(4)) preset(value),
+            ],
+          ),
+      ],
+    );
+  }
+}
 
 /// 归一化坐标保留手动摆放的位置。窗口、侧栏尺寸变化后仍能拖到整条控制栏。
 class CinemaControls extends StatefulWidget {
@@ -89,6 +245,8 @@ class CinemaControls extends StatefulWidget {
     required this.onMute,
     required this.onVolume,
     required this.onRate,
+    this.rateMenu,
+    this.onRateMenuClosed,
     required this.onJump,
     required this.onCaptions,
     required this.captionLabel,
@@ -108,6 +266,8 @@ class CinemaControls extends StatefulWidget {
   final VoidCallback onMute;
   final ValueChanged<double> onVolume;
   final ValueChanged<double> onRate;
+  final MenuController? rateMenu;
+  final VoidCallback? onRateMenuClosed;
   final VoidCallback onJump;
   final VoidCallback onCaptions;
   final String captionLabel;
@@ -142,14 +302,21 @@ class CinemaControls extends StatefulWidget {
     );
   }
 
-  static double _height(Size size, bool reading) =>
-      size.height < 280 || (reading && size.height <= 560) ? 68 : 84;
+  static double _height(Size size, bool reading, bool slim) =>
+      size.height < 280 || (reading && size.height <= 560)
+      ? 68
+      : slim
+      ? 74
+      : 84;
+
+  static double _width(bool slim) => slim ? 500 : 540;
 
   static Rect bounds(
     Size size,
     Offset? anchor, {
     bool reading = false,
     bool mobile = false,
+    bool slim = false,
   }) {
     if (mobile) {
       final width = (size.width - 16).clamp(0.0, 640.0);
@@ -162,18 +329,25 @@ class CinemaControls extends StatefulWidget {
         height,
       );
     }
-    final width = (size.width - 24).clamp(0.0, 540.0);
-    final travel = movement(size, reading: reading);
+    final width = (size.width - 24).clamp(0.0, _width(slim));
+    final travel = movement(size, reading: reading, slim: slim);
+    final lift = slim
+        ? (size.height * .012).clamp(0.0, 14.0)
+        : size.height * .04;
     final dx = (anchor?.dx ?? 0.5) * travel.dx;
     final dy = anchor == null
-        ? (travel.dy - (reading ? 0 : size.height * .04)).clamp(0.0, travel.dy)
+        ? (travel.dy - (reading ? 0 : lift)).clamp(0.0, travel.dy)
         : anchor.dy * travel.dy;
-    return Rect.fromLTWH(12 + dx, 48 + dy, width, _height(size, reading));
+    return Rect.fromLTWH(12 + dx, 48 + dy, width, _height(size, reading, slim));
   }
 
-  static Offset movement(Size size, {bool reading = false}) => Offset(
-    (size.width - 540 - 24).clamp(0.0, double.infinity),
-    (size.height - 48 - _height(size, reading) - 10).clamp(
+  static Offset movement(
+    Size size, {
+    bool reading = false,
+    bool slim = false,
+  }) => Offset(
+    (size.width - _width(slim) - 24).clamp(0.0, double.infinity),
+    (size.height - 48 - _height(size, reading, slim) - 10).clamp(
       0.0,
       double.infinity,
     ),
@@ -225,7 +399,11 @@ class _CinemaControlsState extends State<CinemaControls> {
                 padding: EdgeInsets.only(top: 3),
                 child: Text(
                   '5',
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -261,6 +439,66 @@ class _CinemaControlsState extends State<CinemaControls> {
           ),
         ),
       );
+
+  Widget _rateButton({required bool compact}) {
+    final rate = widget.video.rate;
+    return MenuAnchor(
+      controller: widget.rateMenu,
+      onClose: widget.onRateMenuClosed,
+      consumeOutsideTap: true,
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(StudioColors.chromeCard),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: StudioColors.glassBorder),
+          ),
+        ),
+      ),
+      menuChildren: [
+        SizedBox(
+          width: 252,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: CinemaRatePicker(
+              rate: rate,
+              onRate: widget.onRate,
+              onPicked: widget.rateMenu?.close,
+            ),
+          ),
+        ),
+      ],
+      builder: (_, menu, _) => SizedBox(
+        width: compact ? 34 : 46,
+        height: 30,
+        child: Tooltip(
+          message: '播放速度 (< / >)',
+          child: TextButton(
+            key: const Key('cinemaRate'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: rate == 1
+                  ? null
+                  : Colors.white.withValues(alpha: .14),
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              minimumSize: Size.zero,
+              textStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFeatures: StudioTypography.tabularFigures,
+              ),
+            ),
+            onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(cinemaRateLabel(rate)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _progressRow(double width, Duration rest, {required bool short}) {
     final video = widget.video;
@@ -426,6 +664,7 @@ class _CinemaControlsState extends State<CinemaControls> {
           final compact = width < 420;
           final narrow = width < 244;
           final short = constraints.maxHeight < 80;
+          final small = constraints.maxHeight < 74;
           final volume = width >= 356;
           return Stack(
             fit: StackFit.expand,
@@ -436,6 +675,8 @@ class _CinemaControlsState extends State<CinemaControls> {
                 child: GestureDetector(
                   key: const Key('cinemaDragHandle'),
                   behavior: HitTestBehavior.opaque,
+                  // 鼠标快速拖动时，第一笔位移可能就是整个拖动距离。
+                  dragStartBehavior: DragStartBehavior.down,
                   onPanUpdate: (event) => widget.onMove(event.delta),
                   onDoubleTap: widget.onReset,
                   child: Align(
@@ -462,7 +703,11 @@ class _CinemaControlsState extends State<CinemaControls> {
                 child: Column(
                   children: [
                     SizedBox(
-                      height: short ? 30 : 36,
+                      height: small
+                          ? 30
+                          : short
+                          ? 34
+                          : 36,
                       child: Row(
                         children: [
                           Expanded(
@@ -481,8 +726,7 @@ class _CinemaControlsState extends State<CinemaControls> {
                                     size: 17,
                                   ),
                                 if (volume)
-                                  SizedBox(
-                                    width: width >= 510 ? 90 : 76,
+                                  Flexible(
                                     child: SliderTheme(
                                       data: SliderTheme.of(context).copyWith(
                                         trackHeight: 3,
@@ -505,35 +749,8 @@ class _CinemaControlsState extends State<CinemaControls> {
                                       ),
                                     ),
                                   ),
-                                if (width >= 470 || (!volume && width >= 280))
-                                  PopupMenuButton<double>(
-                                    tooltip: '播放速度 (< / >)',
-                                    initialValue: video.rate,
-                                    onSelected: widget.onRate,
-                                    itemBuilder: (_) => [
-                                      for (final rate in cinemaRates)
-                                        CheckedPopupMenuItem(
-                                          checked: rate == video.rate,
-                                          value: rate,
-                                          height: 34,
-                                          child: Text(cinemaRateLabel(rate)),
-                                        ),
-                                    ],
-                                    child: SizedBox(
-                                      width: 46,
-                                      height: 32,
-                                      child: Center(
-                                        child: Text(
-                                          cinemaRateLabel(video.rate),
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                if (width >= 184)
+                                  _rateButton(compact: !narrow && width < 272),
                               ],
                             ),
                           ),
@@ -542,7 +759,7 @@ class _CinemaControlsState extends State<CinemaControls> {
                               CupertinoIcons.gobackward,
                               '后退 5 秒 (←)',
                               () => widget.onSeekBy(-5),
-                              size: short ? 21 : 23,
+                              size: small ? 21 : 23,
                               skip: true,
                               width: compact ? 32 : 42,
                             ),
@@ -554,7 +771,7 @@ class _CinemaControlsState extends State<CinemaControls> {
                             widget.onPlayPause,
                             key: const Key('cinemaPlayPause'),
                             primary: true,
-                            size: short ? 15 : 18,
+                            size: small ? 15 : 18,
                             width: compact ? 40 : 48,
                           ),
                           if (!narrow)
@@ -562,7 +779,7 @@ class _CinemaControlsState extends State<CinemaControls> {
                               CupertinoIcons.goforward,
                               '前进 5 秒 (→)',
                               () => widget.onSeekBy(5),
-                              size: short ? 21 : 23,
+                              size: small ? 21 : 23,
                               skip: true,
                               width: compact ? 32 : 42,
                             ),

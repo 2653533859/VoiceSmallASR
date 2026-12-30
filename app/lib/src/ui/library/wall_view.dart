@@ -7,6 +7,8 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:vsasr_app/src/ui/library/direct_thumbnail_cache.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
 import 'package:vsasr_app/src/ui/library/media_library_card.dart';
 import 'package:vsasr_app/src/ui/app.dart';
@@ -57,12 +59,14 @@ class WallView extends StatefulWidget {
     this.onPasteLink,
     this.onDropMedia,
     this.onDeleteMedia,
+    this.onRemoveMissing,
     this.libraryTitle = '全部影片',
     this.showActions = true,
     this.extraActions,
     this.recoveryNotice,
     this.onOpenDrafts,
     this.history = const {},
+    this.directThumbnails,
     this.captions = const {},
     this.section = WallSection.library,
     this.listView = false,
@@ -81,6 +85,7 @@ class WallView extends StatefulWidget {
   });
 
   final Map<String, WatchEntry> history;
+  final DirectThumbnailCache? directThumbnails;
   final Map<String, SubtitleAvailability> captions;
   final WallSection section;
   final bool listView;
@@ -128,6 +133,9 @@ class WallView extends StatefulWidget {
   /// 卡片右键 / 长按菜单里「移到废纸篓」的回调；为空时菜单不出现该项。
   /// 确认、废纸篓与刷新都由外层负责，影视墙只负责转发是哪个条目。
   final ValueChanged<MediaItemRecord>? onDeleteMedia;
+
+  /// 返回已经移除的 watchKey，取消或未成功的条目保留选中状态。
+  final Future<Set<String>> Function(List<MediaItemRecord>)? onRemoveMissing;
   final String libraryTitle;
   final bool showActions;
   final List<Widget>? extraActions;
@@ -165,6 +173,9 @@ class _WallViewState extends State<WallView> {
   WallSortOrder _sortOrder = WallSortOrder.newestFirst;
   final _returnFocus = FocusNode(debugLabel: '返回上次播放的条目');
   String? _returnKey;
+  final _missingFocus = FocusNode(debugLabel: '失效影片选择');
+  final _selectedMissing = <String>{};
+  bool _removing = false;
 
   // 只在当前窗口保留浏览条件。影视库和分类各自使用独立的键。
   @override
@@ -198,9 +209,32 @@ class _WallViewState extends State<WallView> {
     }
   }
 
+  @override
+  void didUpdateWidget(WallView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedMissing.isEmpty) return;
+    if (widget.section != oldWidget.section || widget.onRemoveMissing == null) {
+      _selectedMissing.clear();
+      return;
+    }
+    // 重新接入外置盘后，已找回的影片即使再次离线也须重新勾选。
+    _selectedMissing.retainAll({
+      for (final item in widget.items)
+        if (item.missing) item.watchKey,
+      ...widget.missingFiles.keys,
+    });
+  }
+
   void _changeFilters(VoidCallback update) {
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    setState(update);
+    final previous = _filter;
+    setState(() {
+      update();
+      _selectedMissing.clear();
+    });
+    if (previous != _filter && _filter == _WallSubtitleFilter.missing) {
+      _missingFocus.requestFocus();
+    }
     if (widget.key == null) return;
     PageStorage.maybeOf(context)?.writeState(context, (
       _searchController.text,
@@ -228,6 +262,7 @@ class _WallViewState extends State<WallView> {
     _linkController.dispose();
     _searchController.dispose();
     _returnFocus.dispose();
+    _missingFocus.dispose();
     super.dispose();
   }
 
@@ -583,6 +618,8 @@ class _WallViewState extends State<WallView> {
           children: [
             if (!welcome && hasActions)
               Flexible(
+                // 同行时两个打开入口按内容占宽，余下空间交给搜索栏。
+                flex: mac && filters != null ? 0 : 1,
                 fit: filters == null ? FlexFit.tight : FlexFit.loose,
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -640,7 +677,7 @@ class _WallViewState extends State<WallView> {
             if (showImport) ...[
               if (fullLabels)
                 Tooltip(
-                  message: context.ui('加入影视库，保留字幕和片段'),
+                  message: context.ui('加入影视库，集中管理影片、字幕和片段'),
                   child: TextButton.icon(
                     key: const Key('pickAudioFile'),
                     onPressed: widget.onImportMedia,
@@ -695,9 +732,94 @@ class _WallViewState extends State<WallView> {
     }
   }
 
+  void _selectAllMissing(List<MediaItemRecord> visible, bool select) {
+    _missingFocus.requestFocus();
+    setState(() {
+      _selectedMissing.clear();
+      if (select) _selectedMissing.addAll(visible.map((item) => item.watchKey));
+    });
+  }
+
+  Future<void> _removeMissing(List<MediaItemRecord> selected) async {
+    if (_removing || selected.isEmpty) return;
+    setState(() => _removing = true);
+    try {
+      final removed = await widget.onRemoveMissing!(selected);
+      if (mounted) _selectedMissing.removeAll(removed);
+    } finally {
+      if (mounted) setState(() => _removing = false);
+    }
+  }
+
+  Widget _missingActions(
+    List<MediaItemRecord> visible,
+    List<MediaItemRecord> selected,
+    double margin,
+  ) {
+    final all = selected.length == visible.length;
+    final label = switch (widget.section) {
+      WallSection.library => '删除所选',
+      WallSection.favorites => '取消收藏',
+      _ => '移除播放记录',
+    };
+    return Padding(
+      padding: EdgeInsets.fromLTRB(margin, 0, margin, 6),
+      child: Row(
+        children: [
+          TextButton.icon(
+            key: const Key('wallSelectAllMissing'),
+            onPressed: _removing
+                ? null
+                : () => _selectAllMissing(visible, !all),
+            icon: Icon(
+              all
+                  ? Icons.check_box
+                  : selected.isEmpty
+                  ? Icons.check_box_outline_blank
+                  : Icons.indeterminate_check_box,
+              size: 18,
+            ),
+            label: Text(all ? '取消全选' : '全选'),
+          ),
+          Expanded(
+            child: Text(
+              '已选 ${selected.length} / ${visible.length}',
+              style: TextStyle(fontSize: 12, color: StudioColors.textSecondary),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          TextButton.icon(
+            key: const Key('wallRemoveMissing'),
+            style: TextButton.styleFrom(foregroundColor: StudioColors.error),
+            onPressed: _removing || selected.isEmpty
+                ? null
+                : () => _removeMissing(selected),
+            icon: Icon(
+              widget.section == WallSection.favorites
+                  ? CupertinoIcons.heart_slash
+                  : CupertinoIcons.trash,
+              size: 16,
+            ),
+            label: Text(label),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildContent(BuildContext context) {
     final collection = _collection(widget.section);
     final visible = _filteredItems(collection);
+    final selecting =
+        _filter == _WallSubtitleFilter.missing &&
+        widget.onRemoveMissing != null &&
+        visible.isNotEmpty;
+    final selected = selecting
+        ? visible
+              .where((item) => _selectedMissing.contains(item.watchKey))
+              .toList()
+        : const <MediaItemRecord>[];
     final library = widget.section == WallSection.library;
     final home = library && widget.showStart;
     final filtering =
@@ -761,10 +883,17 @@ class _WallViewState extends State<WallView> {
                   4
             : 0.0;
         final empty = visible.isEmpty && featured == null;
+        final missing = collection.where((item) => item.missing).length;
+        final separateFilters =
+            defaultTargetPlatform == TargetPlatform.macOS &&
+            (scaler.scale(13) > 15 ||
+                (missing > 0 || _filter == _WallSubtitleFilter.missing) &&
+                    box.maxWidth < 880);
         final inline =
             !welcome &&
             widget.onPlayLocal != null &&
             !compactHeight &&
+            !separateFilters &&
             (mobile
                 ? box.maxWidth >= 448
                 : collection.length <= 6 &&
@@ -775,7 +904,7 @@ class _WallViewState extends State<WallView> {
                 compact || inline && box.maxWidth < 960,
                 inline ? 0 : margin,
                 box.maxWidth,
-                collection.where((item) => item.missing).length,
+                missing,
               )
             : null;
         Widget card(MediaItemRecord item, {bool focus = false}) {
@@ -785,7 +914,28 @@ class _WallViewState extends State<WallView> {
             key: ValueKey(item.watchKey),
             focusNode: item.watchKey == _returnKey ? _returnFocus : null,
             item: item,
+            selection: !selecting
+                ? null
+                : Checkbox(
+                    key: ValueKey('wallSelect-${item.watchKey}'),
+                    semanticLabel: '选择${item.title}',
+                    value: _selectedMissing.contains(item.watchKey),
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: _removing
+                        ? null
+                        : (value) {
+                            _missingFocus.requestFocus();
+                            setState(() {
+                              if (value == true) {
+                                _selectedMissing.add(item.watchKey);
+                              } else {
+                                _selectedMissing.remove(item.watchKey);
+                              }
+                            });
+                          },
+                  ),
             watch: watch,
+            directThumbnails: history ? widget.directThumbnails : null,
             listView: rows,
             historyView: history,
             resumeView: widget.section == WallSection.resume,
@@ -841,7 +991,7 @@ class _WallViewState extends State<WallView> {
 
         final showImport =
             !welcome && !(empty && library && !filtering && widget.showActions);
-        return Column(
+        final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (mobile && !compactHeight)
@@ -860,6 +1010,7 @@ class _WallViewState extends State<WallView> {
             ?widget.recoveryNotice,
             if (!inline && filters != null) filters,
             if (tools) _importTools(),
+            if (selecting) _missingActions(visible, selected, margin),
             Expanded(
               child: welcome
                   ? PlayerOpenView(
@@ -941,6 +1092,36 @@ class _WallViewState extends State<WallView> {
                 ),
               ),
           ],
+        );
+        return Focus(
+          focusNode: _missingFocus,
+          onKeyEvent: (_, event) {
+            if (!selecting ||
+                _removing ||
+                event is! KeyDownEvent ||
+                FocusManager.instance.primaryFocus?.context
+                        ?.findAncestorWidgetOfExactType<EditableText>() !=
+                    null) {
+              return KeyEventResult.ignored;
+            }
+            final key = event.logicalKey;
+            final keyboard = HardwareKeyboard.instance;
+            if (key == LogicalKeyboardKey.keyA &&
+                (keyboard.isMetaPressed || keyboard.isControlPressed)) {
+              _selectAllMissing(visible, true);
+            } else if (selected.isNotEmpty &&
+                key == LogicalKeyboardKey.escape) {
+              _selectAllMissing(visible, false);
+            } else if (selected.isNotEmpty &&
+                (key == LogicalKeyboardKey.delete ||
+                    key == LogicalKeyboardKey.backspace)) {
+              _removeMissing(selected);
+            } else {
+              return KeyEventResult.ignored;
+            }
+            return KeyEventResult.handled;
+          },
+          child: content,
         );
       },
     );
@@ -1027,7 +1208,15 @@ class _WallViewState extends State<WallView> {
         : watch.resumable
         ? '继续播放'
         : '播放';
-    final summary = item.missing ? '文件失效' : watchSummary(watch, item.mediaPath);
+    final summary = item.missing
+        ? '文件失效'
+        : watchSummary(watch, item.mediaPath, compact: Platform.isMacOS);
+    final subtitles =
+        !item.missing &&
+            item.availability != null &&
+            item.availability!.source != SubtitleSource.none
+        ? item.subtitleSummary(off: watch.subtitles.isOff)
+        : null;
     return InkWell(
       key: ValueKey('recent-${item.watchKey}'),
       focusNode: item.watchKey == _returnKey ? _returnFocus : null,
@@ -1061,13 +1250,12 @@ class _WallViewState extends State<WallView> {
                     index: index,
                   ),
                   Text(
-                    [
-                      '${watchDate(watch)}  ·  $summary',
-                      if (!item.missing &&
-                          item.availability != null &&
-                          item.availability!.source != SubtitleSource.none)
-                        item.subtitleSummary(off: watch.subtitles.isOff),
-                    ].join('\n'),
+                    Platform.isMacOS
+                        ? '$summary\n${[watchDate(watch), ?subtitles].join(' · ')}'
+                        : [
+                            '${watchDate(watch)}  ·  $summary',
+                            ?subtitles,
+                          ].join('\n'),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

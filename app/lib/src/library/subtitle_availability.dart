@@ -152,7 +152,14 @@ class SubtitleIndex {
     if (offline) {
       // 原片离线时只开放查看，不计入可直接启用的原文、双语筛选。
       return _remember(
-        (path, 'offline', stat.size, stat.modified, stat.changed),
+        (
+          path,
+          cache.audioTrackIndex,
+          'offline',
+          stat.size,
+          stat.modified,
+          stat.changed,
+        ),
         () async {
           final saved = await cache.readForRelink(path);
           return saved == null
@@ -168,6 +175,7 @@ class SubtitleIndex {
     return _remember(
       (
         path,
+        cache.audioTrackIndex,
         scope,
         stat.modified,
         stat.changed,

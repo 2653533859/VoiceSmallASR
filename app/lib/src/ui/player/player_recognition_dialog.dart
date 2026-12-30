@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:vsasr_app/src/asr/asr_models.dart';
+import 'package:vsasr_app/src/diagnostics/video_transcription_report.dart';
 import 'package:vsasr_app/src/settings/app_settings.dart';
 import 'package:vsasr_app/src/settings/asr_model_picker.dart';
 import 'package:vsasr_app/src/ui/theme/apple_glass.dart';
@@ -10,6 +11,165 @@ import 'package:vsasr_app/src/ui/theme/studio_theme.dart';
 import 'package:vsasr_app/src/ui/transcribe_controller.dart';
 
 enum PlayerModelAction { recognize, importFile }
+
+/// 仅显示本次识别的度量值，不将路径、字幕正文或引擎日志带到界面。
+class PlayerRecognitionDetails extends StatelessWidget {
+  const PlayerRecognitionDetails({
+    super.key,
+    required this.report,
+    this.failure,
+  });
+
+  final VideoTranscriptionReport report;
+  final String? failure;
+
+  String _time(Duration value) => value.inMilliseconds < 1000
+      ? '${value.inMilliseconds} 毫秒'
+      : '${(value.inMilliseconds / 1000).toStringAsFixed(2)} 秒';
+
+  @override
+  Widget build(BuildContext context) {
+    final runtime = report.runtimeInfo;
+    final first = report.firstFinalElapsed;
+    final elapsed = report.elapsed;
+    final speed = elapsed.inMicroseconds > 0
+        ? report.processedDurationSeconds * 1000000 / elapsed.inMicroseconds
+        : 0.0;
+    final secondary = TextStyle(
+      fontSize: 12,
+      color: StudioColors.textSecondary,
+    );
+    final primary = TextStyle(
+      fontSize: 13,
+      color: StudioColors.textPrimary,
+      fontFeatures: StudioTypography.tabularFigures,
+    );
+    Widget row(String name, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(child: Text(name, style: secondary)),
+          Expanded(
+            child: Text(value, textAlign: TextAlign.end, style: primary),
+          ),
+        ],
+      ),
+    );
+
+    return Dialog(
+      key: const Key('playerRecognitionDetails'),
+      backgroundColor: StudioColors.background,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      insetPadding: const EdgeInsets.all(12),
+      child: SizedBox(
+        width: 368,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 10, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '识别详情',
+                      style: primary.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(
+                      CupertinoIcons.xmark_circle_fill,
+                      size: 19,
+                    ),
+                    color: StudioColors.textSecondary,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      [
+                        if (runtime != null)
+                          asrModelById(runtime.modelId).displayName,
+                        '音轨 ${report.audioTrackIndex + 1}',
+                      ].join('  ·  '),
+                      style: secondary,
+                    ),
+                    if (failure != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          failure!,
+                          style: primary.copyWith(color: StudioColors.error),
+                        ),
+                      ),
+                    const Divider(height: 22),
+                    row(
+                      '推理后端',
+                      runtime == null
+                          ? '未启动'
+                          : runtime.confirmedProvider == 'cpu'
+                          ? 'CPU · ${runtime.threads} 线程'
+                          : '未确认',
+                    ),
+                    if (runtime?.coreMlUnavailable == true)
+                      Text('当前引擎未启用 Core ML，使用 CPU 识别。', style: secondary),
+                    row('首句定稿', first == null ? '未生成' : _time(first)),
+                    row('处理耗时', _time(elapsed)),
+                    if (speed > 0)
+                      row('处理速度', '${speed.toStringAsFixed(1)} 倍实时'),
+                    row(
+                      '应用内存峰值（采样）',
+                      '${(report.peakRssBytes / 1048576).round()} MiB',
+                    ),
+                    ExpansionTile(
+                      key: const Key('playerRecognitionMetrics'),
+                      tilePadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text('技术信息', style: primary),
+                      children: [
+                        if (runtime != null) ...[
+                          row('后端偏好', switch (runtime.requested) {
+                            'auto' => '自动',
+                            'coreml' => 'Core ML',
+                            'cpu' => 'CPU',
+                            'nnapi' => 'NNAPI',
+                            _ => '其他',
+                          }),
+                          row('sherpa-onnx', runtime.engineVersion),
+                          row('ONNX Runtime', runtime.ortVersion),
+                        ],
+                        row('排队等待', _time(report.queueWait)),
+                        row('模型准备', _time(report.modelPreparationElapsed)),
+                        row('音轨解码', _time(report.decodeElapsed)),
+                        row('语音识别', _time(report.transcriptionElapsed)),
+                        row(
+                          '已处理音频',
+                          '${report.processedDurationSeconds.toStringAsFixed(1)} 秒',
+                        ),
+                        Text('首句与处理耗时均不含排队和保存字幕的时间。', style: secondary),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// 仅在本片需要模型时展示。选择语言、检查本地文件均不发起网络请求。
 class PlayerModelSetup extends StatefulWidget {

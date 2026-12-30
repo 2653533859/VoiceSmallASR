@@ -28,7 +28,9 @@ import 'package:vsasr_app/src/download/download_models.dart';
 import 'package:vsasr_app/src/download/external_tool_manager.dart';
 import 'package:vsasr_app/src/diagnostics/performance_log_store.dart';
 import 'package:vsasr_app/src/diagnostics/performance_report.dart';
+import 'package:vsasr_app/src/diagnostics/recognition_failure.dart';
 import 'package:vsasr_app/src/diagnostics/telemetry.dart';
+import 'package:vsasr_app/src/diagnostics/video_transcription_report.dart';
 import 'package:vsasr_app/src/project/project_file.dart';
 import 'package:vsasr_app/src/project/batch_translation_cache.dart';
 import 'package:vsasr_app/src/player/highlight_suggester.dart';
@@ -68,6 +70,7 @@ import 'package:vsasr_app/src/ui/library/create_library_dialog.dart';
 import 'package:vsasr_app/src/video/hard_subtitle_encoder.dart';
 import 'package:vsasr_app/src/subtitles/subtitle_style.dart';
 import 'package:vsasr_app/src/ui/library/wall_view.dart';
+import 'package:vsasr_app/src/ui/library/direct_thumbnail_cache.dart';
 import 'package:vsasr_app/src/library/watch_history.dart';
 import 'package:vsasr_app/src/library/playback_subtitles.dart';
 import 'package:vsasr_app/src/ui/library/media_item_record.dart';
@@ -258,10 +261,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // 影视库按条目目录隔离，直接播放则按完整路径隔离。
   final _playerTranscribing = <String, PlayerRecognition>{};
   final _recognitionErrors = <String, String>{};
+  VideoTranscriptionReport? _lastPlayerReport;
   // 手动挂载的字幕只跟随本次播放列表，不写入模型缓存或影视库原轨。
   final _queueSubtitles = <String, TranscriptionResult>{};
   TranscriptionResult? _generatedSubtitles;
+  ({int index, bool automatic})? _lastAudioChoice;
+  final _trackDocuments = <int, (TranscriptionResult, SubtitleSource?)>{};
   Future<void>? _pendingSubtitleRestore;
+  String? _observedModelId;
   bool _showingModelSetup = false;
   int _subtitleLoad = 0;
   final _subtitleIssues = <String, String>{};
@@ -330,7 +337,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     onExportFormat: (format) => _exportFile(format: format),
     onExport: _exportFile,
     onSaveProject: _saveProject,
-    onDiagnostics: _showPerformanceReport,
     onHistory: _showPerformanceHistory,
     onOpenRecentProject: _openRecentProject,
     onSettings: widget.legacyStudio ? _openSettings : _openPlayerSettings,
@@ -495,6 +501,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   final _history = <String, WatchEntry>{};
+  DirectThumbnailCache? _directThumbnails;
+  bool _thumbnailPreferenceChanged = false;
+
+  Future<void> _loadDirectThumbnails() async {
+    try {
+      final show = await _settingsRepository.loadDirectThumbnails();
+      if (mounted && show && !_thumbnailPreferenceChanged) {
+        setState(() => _directThumbnails = DirectThumbnailCache());
+      }
+    } on Object {
+      // 未能读取隐私偏好时不显示画面。观看记录和字幕仍然可以正常读取。
+    }
+  }
+
+  void _setDirectThumbnails(bool show) {
+    if (!mounted) return;
+    _thumbnailPreferenceChanged = true;
+    if (show == (_directThumbnails != null)) return;
+    _directThumbnails?.clear();
+    setState(() => _directThumbnails = show ? DirectThumbnailCache() : null);
+  }
+
   Future<void> _historyLoaded = Future.value();
   Future<void> _initialLibrary = Future.value();
   final _subtitleIndex = SubtitleIndex();
@@ -763,6 +791,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           next.playedAt == 0 &&
           next.subtitles.isEmpty &&
           next.directSource == null) {
+        _directThumbnails?.forget(key);
         _history.remove(key);
       } else {
         _history[key] = next;
@@ -784,6 +813,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final key = item.watchKey;
     final previous = _history[key];
     if (previous == null || previous.playedAt == 0) return;
+    _directThumbnails?.forget(key);
     setState(() {
       if (_recordingKey == key) _recordingKey = null;
       if (previous.favorite ||
@@ -836,11 +866,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final external = entry?.subtitles.external;
         if (external != null) {
           result = await external.load();
-        } else if (directory != null) {
+        } else if (directory != null && (entry?.audioTrackIndex ?? 0) == 0) {
           result = (await loadVimpoBundle(Directory(directory))).result;
         }
         if (result?.isEmpty != false && oldPath.isNotEmpty) {
-          result = (await widget.subtitleCache.readForRelink(oldPath))?.result;
+          result =
+              (await widget.subtitleCache
+                      .forAudioTrack(entry?.audioTrackIndex ?? 0)
+                      .readForRelink(oldPath))
+                  ?.result;
         }
       } on Object {
         // 字幕损坏或卷不可读不应阻止文件定位，也不改写字幕。
@@ -1066,6 +1100,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     bool restart = false,
     bool restoreSubtitles = true,
   }) {
+    _trackDocuments.clear();
     final local = Platform.isAndroid && !isNetworkMediaSource(path);
     // Android 重建视频表面时，第一条 seek 可能早于首帧。打开时就指定续播点，
     // 后续仍由 _resume 校准位置。选择「从头播放」只重置时间，保留字幕选择。
@@ -1076,6 +1111,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : null,
       initialSubtitleTrack: local && restoreSubtitles
           ? entry?.subtitles.embeddedId
+          : null,
+      initialAudioTrackIndex: Platform.isMacOS && entry?.autoAudioTrack == false
+          ? entry?.audioTrackIndex
           : null,
     );
   }
@@ -1189,6 +1227,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _history[dir]?.itemId == item.id;
     }
     setState(() {
+      _directThumbnails?.forget(directPath);
       _history.remove(directPath);
       _history[dir] = original.linkTo(
         path: directPath,
@@ -1299,13 +1338,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return SubtitleAvailability.embedded;
     }
     if (external != null) return _subtitleIndex.external(external);
-    if (library?.available == true) return library!;
+    if (library?.available == true && (watch?.audioTrackIndex ?? 0) == 0) {
+      return library!;
+    }
     if (isNetworkMediaSource(item.mediaPath)) {
       return library ?? SubtitleAvailability.unknown;
     }
     try {
       final found = await _subtitleIndex.cached(
-        widget.subtitleCache,
+        widget.subtitleCache.forAudioTrack(watch?.audioTrackIndex ?? 0),
         item.mediaPath,
         scope ?? localSubtitleCacheScope(widget.controller.config),
         offline: item.missing,
@@ -1419,11 +1460,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _missingDirect.containsKey(path) &&
               known != null &&
               await LibraryItem.sampleMedia(path) != known) {
-        missing[path] = await widget.subtitleCache.hasSavedResult(path);
+        missing[path] = await widget.subtitleCache
+            .forAudioTrack(_history[path]?.audioTrackIndex ?? 0)
+            .hasSavedResult(path);
       }
     }
     if (!mounted || generation != _historyScan) return;
     if (!mapEquals(_missingDirect, missing)) {
+      for (final path in missing.keys) {
+        _directThumbnails?.forget(path);
+      }
       setState(() => _missingDirect = missing);
       // 媒体和片库的磁盘检查并行，卷恢复后再补上刚刚找回的直开文件。
       unawaited(_refreshCaptions());
@@ -1776,7 +1822,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(_loadTranslationTarget());
     if (!widget.legacyStudio) {
       _video.addListener(_trackPlayback);
+      _video.addListener(_observeAudioChoice);
+      _observedModelId = widget.controller.config.modelId;
+      widget.controller.addListener(_observeModelChoice);
       _pendingSave = _historyLoaded = _loadHistory();
+      if (Platform.isMacOS) unawaited(_loadDirectThumbnails());
       unawaited(_loadQueueAutoplay());
     }
     // build 之后再查模型，避免在 initState 里同步 notifyListeners。
@@ -2622,7 +2672,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (prior?.mediaSignature != null &&
           signature != null &&
           prior!.mediaSignature != signature) {
-        _missingDirect[path] = await widget.subtitleCache.hasSavedResult(path);
+        _missingDirect[path] = await widget.subtitleCache
+            .forAudioTrack(_history[path]?.audioTrackIndex ?? 0)
+            .hasSavedResult(path);
         if (mounted) {
           setState(() {});
           _showWorkflowError('原路径的影片已更换，已保留原记录。请从影视库重新定位原片。');
@@ -3183,6 +3235,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
       if (autoTranscribe) {
+        if (Platform.isMacOS && !widget.legacyStudio) {
+          // 等播放器选好本片的默认轨，再启动导入识别。原片可能把第二轨设为首选。
+          await opening;
+          if (!mounted ||
+              _video.filePath != targetVideoPath ||
+              _activeMediaPath != targetVideoPath) {
+            return true;
+          }
+          _rememberAudioChoice();
+          if (_recognitionAudio?.index != 0) {
+            if (widget.controller.filePath != targetVideoPath) {
+              widget.controller.clearResult();
+            }
+            if (_recognitionAudio != null) {
+              unawaited(
+                _recognizeAlternateImport(
+                  targetVideoPath,
+                  translate: translationBatch != null,
+                ),
+              );
+            }
+            return true;
+          }
+        }
         unawaited(
           _transcribeImportedForeground(
             videoPath: targetVideoPath,
@@ -3309,7 +3385,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (saved.ok) unawaited(_scanLibrary());
     final c = widget.controller;
     if (_recognitionKey == directory && _video.filePath == videoPath &&
-        identical(c.result, result) && !c.busy) {
+        _recognitionAudio?.index == 0 && identical(c.result, result) && !c.busy) {
       final written = saved.ok &&
           _autoTranscribe.taskFor(itemId)?.originalSaved == true;
       setState(() => _activeSubtitleSource =
@@ -3346,6 +3422,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 : AppMessageLevel.success)
           : AppMessageLevel.error,
     );
+  }
+
+  // 副音轨使用播放器的本机缓存，不能作为第一轨字幕发布到影视库。
+  Future<void> _recognizeAlternateImport(
+    String path, {
+    required bool translate,
+  }) async {
+    final index = _recognitionAudio?.index;
+    await _restoreSubtitles(path);
+    bool current() =>
+        mounted && path == _video.filePath && _recognitionAudio?.index == index;
+    if (!current() || widget.controller.result?.isEmpty == false) return;
+    await _transcribeActiveMedia();
+    if (translate && current() && widget.controller.result?.isEmpty == false) {
+      await _translate();
+    }
   }
 
   /// 单文件导入仍走文件转写，保留性能报告和可恢复快照。播放器共用进度与缓存。
@@ -3392,7 +3484,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final result = output?.result;
       if (result == null || result.isEmpty || result.text.trim().isEmpty) {
         if (c.errorText != null || result != null) {
-          _recognitionErrors[key] = c.errorText ?? _noSpeech;
+          _recognitionErrors[key] = RecognitionFailure.from(
+            c.errorText ?? RecognitionFailure.noSpeech,
+          ).message;
         }
         return null;
       }
@@ -3417,6 +3511,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } finally {
       if (identical(_playerTranscribing[key], task)) {
         _playerTranscribing.remove(key);
+      }
+      if (mounted &&
+          task.cancelled &&
+          key == _recognitionKey &&
+          _video.filePath == path &&
+          _recognitionAudio?.index != 0 &&
+          c.result == null &&
+          !_playerTranscribing.containsKey(key)) {
+        unawaited(_restoreSubtitles(path, sameMedia: true));
       }
       if (mounted) setState(() {});
     }
@@ -3473,12 +3576,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 也不占主控制器的结果与忙碌状态。
   Future<TranscriptionResult> _transcribeForPlayer(
     String path, {
+    AudioStreamSelection? audioTrack,
     void Function(TranscriptionResult result)? onUpdate,
     bool Function()? isCancelled,
   }) => _transcribeInBackground(
     path,
     worker: _ensurePlayerWorker(),
     priority: TranscriptionTaskPriority.userTask,
+    audioTrack: audioTrack ?? _recognitionAudio ?? const AudioStreamSelection(),
     onUpdate: onUpdate,
     isCancelled: isCancelled,
   );
@@ -3489,6 +3594,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String path, {
     required TranscribeController worker,
     required TranscriptionTaskPriority priority,
+    AudioStreamSelection audioTrack = const AudioStreamSelection(),
     void Function(TranscriptionResult result)? onUpdate,
     bool Function()? isCancelled,
   }) async {
@@ -3517,9 +3623,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       try {
         return await worker.transcribeVideoStream(
           path,
+          audioTrack: audioTrack,
           taskPriority: priority,
           onUpdate: onUpdate,
           isCancelled: isCancelled,
+          onDiagnostics: (report) {
+            if (priority == TranscriptionTaskPriority.userTask &&
+                mounted &&
+                !(isCancelled?.call() ?? false)) {
+              _lastPlayerReport = report;
+            }
+          },
         );
       } on TranscriptionTaskPreempted {
         if ((isCancelled?.call() ?? false) || !await waitBeforeRetry(attempt)) {
@@ -4146,6 +4260,129 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _scanLibrary();
   }
 
+  Future<Set<String>> _removeMissingMedia(
+    List<MediaItemRecord> selected,
+  ) async {
+    final section = _wallSection;
+    final library = _currentLibraryPath;
+    final items = selected.where((item) => item.missing).toList();
+    final removed = <String>{};
+    if (items.isEmpty) return removed;
+    final (label, detail) = switch (section) {
+      WallSection.library => (
+        '移到废纸篓',
+        '将所选条目的字幕、封面和片段标记移到废纸篓，并清除对应播放记录和收藏。保留原片，跳过已找回和仍含视频的条目。',
+      ),
+      WallSection.favorites => ('取消收藏', '保留播放记录、影视库条目和原片。'),
+      _ => ('移除播放记录', '清除所选影片的观看进度，保留收藏、影视库条目和原片。'),
+    };
+    final confirmed = await _confirmDeleteMedia(
+      title: switch (section) {
+        WallSection.library => '将 ${items.length} 个失效条目移到废纸篓？',
+        WallSection.favorites => '取消收藏 ${items.length} 个失效条目？',
+        _ => '移除 ${items.length} 条失效播放记录？',
+      },
+      message: detail,
+      confirmLabel: label,
+    );
+    if (confirmed != true || !mounted || library != _currentLibraryPath) {
+      return removed;
+    }
+
+    if (section == WallSection.library) {
+      if (_library.libraryPath != library) {
+        await _library.open(library);
+      } else {
+        final known = _library.items.map((item) => item.id).toSet();
+        if (items.any((item) => !known.contains(item.id))) {
+          await _library.refresh();
+        }
+      }
+      if (!mounted ||
+          library != _currentLibraryPath ||
+          _library.status != LibraryStatus.ready) {
+        if (mounted) _showWorkflowError('影视库暂不可用，请重新连接后再试');
+        return removed;
+      }
+      removed.addAll(
+        await _library.removeMissingItems([
+          for (final item in items)
+            if (item.itemDirectory != null &&
+                !_playerTranscribing.containsKey(item.watchKey) &&
+                _autoTranscribe.taskFor(item.id)?.isTerminal != false)
+              (
+                id: item.id,
+                directory: item.itemDirectory!,
+                path: item.mediaPath,
+              ),
+        ], fileExists: _mediaFileExists),
+      );
+      if (!mounted) return removed;
+      _detachRemovedMedia(removed);
+      await _scanLibrary();
+    } else {
+      final missing = <String, WatchEntry>{};
+      for (final item in items) {
+        final previous = _history[item.watchKey];
+        if (previous != null && !await _mediaFileExists(item.mediaPath)) {
+          missing[item.watchKey] = previous;
+        }
+        if (!mounted || library != _currentLibraryPath) return removed;
+      }
+      final favorite = section == WallSection.favorites;
+      setState(() {
+        for (final entry in missing.entries) {
+          final key = entry.key;
+          final previous = entry.value;
+          if (!identical(previous, _history[key])) continue;
+          if (favorite ? !previous.favorite : previous.playedAt == 0) continue;
+          final updated = favorite
+              ? previous.toggleFavorite()
+              : previous.copyWith(playedAt: 0, position: Duration.zero);
+          if (!favorite && _recordingKey == key) _recordingKey = null;
+          if (!updated.favorite &&
+              updated.playedAt == 0 &&
+              updated.subtitles.isEmpty &&
+              updated.directSource == null) {
+            _history.remove(key);
+          } else {
+            _history[key] = updated;
+          }
+          _directThumbnails?.forget(key);
+          removed.add(key);
+        }
+      });
+      _saveHistory();
+      _refreshFileStatus();
+    }
+    if (mounted) {
+      final skipped = items.length - removed.length;
+      _wallFeedback(
+        '已$label ${removed.length} 项${skipped == 0 ? '' : '，跳过 $skipped 项'}',
+      );
+    }
+    return removed;
+  }
+
+  void _detachRemovedMedia(Set<String> keys) {
+    if (keys.isEmpty) return;
+    setState(() {
+      _history.removeWhere((key, _) => keys.contains(key));
+      _playQueue = _playQueue
+          .where((entry) => !keys.contains(entry.watchKey))
+          .toList();
+      if (keys.contains(_recordingKey)) _recordingKey = null;
+      if (keys.contains(_activeItemDirectory)) {
+        // 已移出的条目不能再写入片段与抽帧。
+        _activeItemDirectory = null;
+        _activeItemId = null;
+        _playQueue = const [];
+        _activeClips = <LibraryClip>[];
+      }
+    });
+    _saveHistory();
+  }
+
   /// 影视墙卡片菜单「移到废纸篓」：确认后把条目目录交给 [LibraryController.removeItem]。
   ///
   /// 默认进系统废纸篓、可放回；没有废纸篓的平台（Windows / Android）再问一次是否
@@ -4184,19 +4421,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _showWorkflowError(result?.description ?? '条目已不在影视库里');
       return;
     }
-    _history.remove(item.watchKey);
-    _playQueue = _playQueue.where((entry) => entry.watchKey != item.watchKey).toList();
-    _saveHistory();
-    if (_activeItemId == item.id) {
-      _recordingKey = null;
-      // 正在播放的就是它：目录已经不在了，片段与抽帧不能再往里写。
-      setState(() {
-        _activeItemDirectory = null;
-        _activeItemId = null;
-        _playQueue = const [];
-        _activeClips = <LibraryClip>[];
-      });
-    }
+    _detachRemovedMedia({item.watchKey});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('「${item.title}」${result.description}')),
     );
@@ -5047,10 +5272,126 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? get _recognitionKey =>
       _independentProject ?? _activeItemDirectory ?? _activeMediaPath;
 
-  static const _noSpeech = '没有检测到语音，可调整语言或优化微弱声音。';
+  AudioStreamSelection? get _recognitionAudio =>
+      Platform.isMacOS ? _video.audioStream : const AudioStreamSelection();
 
-  Future<void> _restoreSubtitles(String path) {
-    final reading = _readPlayerSubtitles(path);
+  void _rememberAudioChoice() {
+    final key = _recognitionKey;
+    final audio = _recognitionAudio;
+    if (!Platform.isMacOS ||
+        key == null ||
+        audio == null ||
+        _independentProject != null ||
+        _video.isRemote ||
+        _video.filePath != _activeMediaPath ||
+        _video.switchingAudio) {
+      return;
+    }
+    final automatic = _video.audioTrackId == null;
+    final entry =
+        _history[key] ??
+        WatchEntry(
+          direct: _activeItemDirectory == null,
+          mediaSignature: _activeSignature,
+          itemId: _activeItemId,
+        );
+    if (audio.index == entry.audioTrackIndex &&
+        automatic == entry.autoAudioTrack) {
+      return;
+    }
+    _history[key] = entry.copyWith(
+      audioTrackIndex: audio.index,
+      autoAudioTrack: automatic,
+    );
+    _saveHistory();
+  }
+
+  void _observeAudioChoice() {
+    if (!mounted || !Platform.isMacOS) return;
+    if (_video.busy) {
+      _lastAudioChoice = null;
+      return;
+    }
+    if (_video.switchingAudio) return;
+    final path = _video.filePath;
+    final key = _recognitionKey;
+    final stream = _recognitionAudio;
+    if (path == null || stream == null) return;
+    final choice = (
+      index: stream.index,
+      automatic: _video.audioTrackId == null,
+    );
+    final previous = _lastAudioChoice;
+    if (previous == choice || _video.isRemote) return;
+    _lastAudioChoice = choice;
+    if (previous == null || path != _activeMediaPath || key == null) return;
+    _rememberAudioChoice();
+    if (previous.index == choice.index) return;
+    _recognitionErrors.remove(key);
+    final task = _playerTranscribing[key];
+    if (task != null && task.audioTrackIndex != choice.index) {
+      task.cancelled = true;
+      _playerTranscribing.remove(key);
+      unawaited(task.cancelForeground?.call());
+    }
+    setState(() {});
+    // 工程和手动导入的外挂属于用户，切换配音不替换它们。
+    if (_independentProject != null ||
+        _playbackSubtitles.external != null ||
+        _activeSubtitleSource == SubtitleSource.external) {
+      return;
+    }
+    ++_subtitleLoad;
+    final c = widget.controller;
+    if (c.stage == JobStage.translating && c.filePath == path) {
+      unawaited(c.cancelCurrentTask());
+    }
+    final result = c.result;
+    if (result != null &&
+        !result.isEmpty &&
+        !identical(result, _generatedSubtitles)) {
+      // 保留库内原文、译文和未导出的校对；已缓存的识别稿按对应配置重新读盘。
+      _trackDocuments[previous.index] = (result, _activeSubtitleSource);
+    }
+    _queueSubtitles.remove(key);
+    _generatedSubtitles = null;
+    _activeSubtitleSource = null;
+    if (result != null) c.clearResult(keepMedia: true);
+    _playerSession.subtitleImported(
+      path,
+      text: '已切换音轨 ${stream.index + 1}${task == null ? '' : ' · 已取消原音轨识别'}',
+    );
+    unawaited(_restoreSubtitles(path, sameMedia: true));
+  }
+
+  // 应用配置会先关闭旧识别器，再检查新模型。等检查完成才恢复，避免忙碌时漏读。
+  void _observeModelChoice() {
+    final c = widget.controller;
+    if (_observedModelId == c.config.modelId) return;
+    if (!c.modelReady || c.busy) {
+      _observedModelId = null;
+      return;
+    }
+    _observedModelId = c.config.modelId;
+    unawaited(_refreshCaptions());
+    final path = _video.filePath;
+    if (path == null ||
+        path != _activeMediaPath ||
+        _video.isRemote ||
+        _video.switchingAudio ||
+        _recognitionAudio == null ||
+        _independentProject != null ||
+        _playbackSubtitles.external != null ||
+        _activeSubtitleSource == SubtitleSource.external ||
+        _playerTranscribing.containsKey(_recognitionKey) ||
+        c.result?.isEmpty == false) {
+      return;
+    }
+    unawaited(_restoreSubtitles(path, sameMedia: true));
+  }
+
+  Future<void> _restoreSubtitles(String path, {bool sameMedia = false}) {
+    final reading = _readPlayerSubtitles(path, sameMedia: sameMedia);
     _pendingSubtitleRestore = reading;
     return reading.whenComplete(() {
       if (identical(_pendingSubtitleRestore, reading)) {
@@ -5118,11 +5459,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _readPlayerSubtitles(String path) async {
+  Future<void> _readPlayerSubtitles(
+    String path, {
+    required bool sameMedia,
+  }) async {
     final request = ++_subtitleLoad;
-    if (!_switchingQueueItem) _queueSubtitles.clear();
+    if (!_switchingQueueItem && !sameMedia) _queueSubtitles.clear();
     final key = _recognitionKey;
     final c = widget.controller;
+    final audio = _recognitionAudio;
+    _rememberAudioChoice();
+    // 库内单份原文对应旧版的第一条音轨。恢复其他音轨时保留原文供切回。
+    if (!sameMedia &&
+        _activeItemDirectory != null &&
+        audio != null &&
+        audio.index != 0 &&
+        c.result?.isEmpty == false &&
+        _playbackSubtitles.external == null &&
+        !c.busy) {
+      _trackDocuments[0] = (c.result!, SubtitleSource.library);
+      c.clearResult(keepMedia: true);
+    }
     final previous = c.result;
     final manual = _queueSubtitles[key];
     _activeSubtitleSource = previous?.isEmpty == false
@@ -5138,16 +5495,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _playerTranscribing.containsKey(key)) {
       return;
     }
+    final link = _playbackSubtitles.external;
     bool current() =>
         mounted &&
         request == _subtitleLoad &&
         key == _recognitionKey &&
         path == _video.filePath &&
+        (link != null || audio?.index == _recognitionAudio?.index) &&
         !c.busy &&
         identical(previous, c.result);
 
     // 手动选择优先于库内轨或识别缓存。丢失和变更不能静默改用另一份文稿。
-    final link = _playbackSubtitles.external;
     if (link != null) {
       try {
         final restored = await link.load();
@@ -5199,10 +5557,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       return;
     }
-    if (previous?.segments.isNotEmpty == true) return;
+    if (previous?.segments.isNotEmpty == true || audio == null) return;
+    final document = _trackDocuments.remove(audio.index);
+    if (document != null) {
+      _activeSubtitleSource = document.$2;
+      c.applyImportedResult(
+        document.$1,
+        mediaPath: path,
+        markProjectChange: false,
+      );
+      return;
+    }
     final scope = localSubtitleCacheScope(c.config);
     try {
-      final cached = await widget.subtitleCache.read(
+      final cached = await widget.subtitleCache.forAudioTrack(audio.index).read(
         path,
         configurationScope: scope,
       );
@@ -5216,7 +5584,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _recognitionErrors.remove(key);
       _generatedSubtitles = cached;
       _activeSubtitleSource = SubtitleSource.cache;
-      final text = '已复用本地字幕 · ${cached.length} 句';
+      final track = _video.audioTracks.length > 1
+          ? '音轨 ${audio.index + 1} · '
+          : '';
+      final text = '$track已复用本地字幕 · ${cached.length} 句';
       c.applyImportedResult(
         cached,
         mediaPath: path,
@@ -5234,6 +5605,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final c = widget.controller;
     final path = _video.filePath;
     final key = _recognitionKey;
+    final audio = _recognitionAudio;
+    if (audio == null || _video.switchingAudio) return;
     if (path == null || c.busy || _playerTranscribing.containsKey(key)) return;
     if (!c.modelReady) return _openModelSettings();
     final seconds = _video.duration.inMicroseconds / 1000000;
@@ -5248,6 +5621,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context: context,
       builder: (_) => RangeRetranscriptionDialog(
         controller: c,
+        audioTrack: audio,
+        audioTrackName: _video.recognitionTrackName,
         mediaPath: path,
         initial: original,
         mediaDuration: seconds,
@@ -5258,6 +5633,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (change == null ||
         !mounted ||
         key != _recognitionKey ||
+        audio.index != _recognitionAudio?.index ||
         path != _video.filePath) {
       return;
     }
@@ -5298,9 +5674,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final path = _video.filePath;
     final key = _recognitionKey;
     final previous = c.result;
+    final audio = _recognitionAudio;
+    if (audio == null || _video.switchingAudio) return false;
     if (path == null || key == null || _showingModelSetup) return false;
     bool current() => mounted &&
         _navSection == VimpoNavSection.nowPlaying &&
+        audio.index == _recognitionAudio?.index &&
         path == _video.filePath &&
         key == _recognitionKey &&
         identical(previous, c.result);
@@ -5323,11 +5702,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           title: _activeMovieTitle ?? p.basename(path),
           destination: previous?.isEmpty == false
               ? '重新识别只替换当前文稿，保留原字幕文件。'
-              : _activeItemDirectory == null
+              : _activeItemDirectory == null || audio.index != 0
               ? '完成后缓存到本机，可另行导出字幕文件。'
               : '完成后写入影视库，可另行导出字幕文件。',
         ),
       );
+      await _pendingSubtitleRestore;
       if (!current()) return false;
       if (action == PlayerModelAction.importFile) {
         await _importSubtitle();
@@ -5343,6 +5723,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _transcribeActiveMedia() async {
     final c = widget.controller;
     final path = _activeMediaPath ?? c.filePath;
+    final audio = _recognitionAudio;
+    if (audio == null || _video.switchingAudio) return;
     if (path == null || c.busy || isNetworkMediaSource(path)) return;
     if (widget.legacyStudio) {
       await c.transcribeFile(path);
@@ -5351,6 +5733,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!c.modelReady) {
       if (!await _preparePlayerModel() ||
           !mounted ||
+          audio.index != _recognitionAudio?.index ||
           path != _video.filePath) {
         return;
       }
@@ -5358,6 +5741,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final directory = _activeItemDirectory;
     final itemId = _activeItemId;
     final project = _independentProject;
+    // 库内只有一份原文，其他配音仅写各自的本机缓存。
+    final writeLibrary =
+        directory != null && itemId != null && audio.index == 0;
+    final prefix = _video.audioTracks.length > 1
+        ? '音轨 ${audio.index + 1} · '
+        : '';
     final key = project ?? directory ?? path;
     if (_playerTranscribing.containsKey(key) || path != _video.filePath) return;
     final title = _activeMovieTitle ?? p.basename(path);
@@ -5365,18 +5754,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       path: path,
       original: c.result,
       duration: _video.duration,
+      audioTrackIndex: audio.index,
     );
     final embedded = _video.selectedEmbeddedSubtitleTrackId;
     final scope = localSubtitleCacheScope(c.config);
     ++_subtitleLoad;
     setState(() {
       _recognitionErrors.remove(key);
+      _lastPlayerReport = null;
       _playerTranscribing[key] = task;
     });
 
     bool cancelled() => !mounted || task.cancelled;
     bool current() =>
-        mounted && key == _recognitionKey && path == _video.filePath;
+        !cancelled() &&
+        key == _recognitionKey &&
+        path == _video.filePath &&
+        audio.index == _recognitionAudio?.index;
     bool changed() => current() && !task.canPresent(c.result);
     void update(TranscriptionResult partial) {
       if (cancelled()) return;
@@ -5384,7 +5778,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         task.duration = _video.duration;
       }
       task.update(partial, _playerWorker?.processedAudio ?? Duration.zero);
-      if (itemId != null) {
+      if (writeLibrary) {
         _autoTranscribe.taskFor(itemId)?.progress = task.progress;
       }
       if (current()) setState(() {});
@@ -5396,7 +5790,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (cancelled()) return;
       Future<bool> beforeSave(TranscriptionResult result) async {
         if (result.isEmpty || result.text.trim().isEmpty) {
-          throw StateError(_noSpeech);
+          throw StateError(RecognitionFailure.noSpeech.message);
         }
         if (result.segments.any((s) => !s.isFinal)) {
           throw StateError('识别未完成，请重试');
@@ -5415,7 +5809,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       final TranscriptionResult result;
       String? note;
-      if (directory != null && itemId != null) {
+      if (writeLibrary) {
         _handledAutoTaskIds.add(itemId);
         final output = await _autoTranscribe.transcribeNow(
           itemId: itemId,
@@ -5439,6 +5833,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       } else {
         result = await _transcribeForPlayer(
           path,
+          audioTrack: audio,
           onUpdate: update,
           isCancelled: cancelled,
         );
@@ -5459,18 +5854,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (project == null &&
           !changed() &&
           initial.type == FileSystemEntityType.file) {
-        cached = await _cachePlayerSubtitles(path, result, scope);
+        cached = await _cachePlayerSubtitles(path, result, scope, audio.index);
         if (!cached) {
-          note ??= directory == null ? '未能缓存，请导出字幕' : '字幕已写入影视库，未保存额外缓存';
+          note ??= !writeLibrary ? '未能缓存，请导出字幕' : '字幕已写入影视库，未保存额外缓存';
         }
       }
-      if (!mounted) return;
+      if (cancelled()) return;
       final destination = task.hasOriginal
           ? '已更新当前文稿 · 可撤销'
           : project != null
           ? '工程识别完成'
-          : note ?? (directory == null ? '已缓存到本机' : '已写入影视库');
-      final summary = '$destination · ${result.subtitleCount}';
+          : note ?? (writeLibrary ? '已写入影视库' : '已缓存到本机');
+      final summary = '$prefix$destination · ${result.subtitleCount}';
       if (directory != null || !current()) {
         _messageCenter.push(
           title: '字幕识别',
@@ -5507,7 +5902,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _video.selectedEmbeddedSubtitleTrackId == embedded) {
         unawaited(_video.selectEmbeddedSubtitleTrack(null));
       }
-      _activeSubtitleSource = !task.hasOriginal && directory != null && note == null
+      _activeSubtitleSource = !task.hasOriginal && writeLibrary && note == null
           ? SubtitleSource.library
           : cached
           ? SubtitleSource.cache
@@ -5524,21 +5919,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _playerSession.subtitleImported(path, text: summary);
     } on Object catch (error) {
       if (cancelled() || changed()) return;
-      final message = error.toString().replaceFirst(
-        RegExp(r'^(Bad state: |Exception: )+'),
-        '',
-      );
+      final failure = RecognitionFailure.from(error);
       // 启动时只检查文件是否存在。若加载发现损坏，重试应回到模型准备，
       // 不能在后台默默重下，或一再对同一份坏文件发起识别。
-      final modelFailure = message.contains('模型完整性校验失败') ||
-          message.contains('模型不完整');
-      if (modelFailure && scope == localSubtitleCacheScope(c.config)) {
+      if (failure == RecognitionFailure.model &&
+          scope == localSubtitleCacheScope(c.config)) {
         await c.refreshModel(verify: true);
         if (cancelled() || changed()) return;
       }
-      _recognitionErrors[key] = modelFailure
-          ? '模型文件缺失或损坏，请重新准备模型。'
-          : message;
+      _recognitionErrors[key] = failure.message;
       _backgroundTasks.recordFailure(
         title: '字幕识别',
         message: '《$title》识别失败',
@@ -5565,10 +5954,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<bool> _cachePlayerSubtitles(
     String path,
     TranscriptionResult result,
-    String scope,
-  ) async {
+    String scope, [
+    int audioTrackIndex = 0,
+  ]) async {
     try {
-      await widget.subtitleCache.write(path, result, configurationScope: scope);
+      await widget.subtitleCache
+          .forAudioTrack(audioTrackIndex)
+          .write(path, result, configurationScope: scope);
       if (mounted) unawaited(_trimSubtitleCache(path));
       return true;
     } on Object {
@@ -5623,6 +6015,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 播放器里手动翻译完成后，把译文轨写回当前影视库条目；直接打开的文件
   /// 没有条目，跳过。
   Future<void> _persistActiveTranslation(String targetLanguage) async {
+    if (_recognitionAudio?.index != 0) return;
     final String? directory = _activeItemDirectory;
     final String? itemId = _activeItemId;
     final TranscriptionResult? result = widget.controller.result;
@@ -6176,6 +6569,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Expanded(
                 child: VimpoSettingsHubView(
                   initialTab: initialTab,
+                  onDirectThumbnailsChanged: _setDirectThumbnails,
                   onManageSubtitleCache: _managePlayerCache,
                   controller: widget.controller,
                   repository: _settingsRepository,
@@ -6417,7 +6811,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final key = _recognitionKey;
     final path = _video.filePath;
     final pending = _playerTranscribing[key];
-    final task = pending?.path == path ? pending : null;
+    final task =
+        pending?.path == path &&
+            pending?.audioTrackIndex == _recognitionAudio?.index
+        ? pending
+        : null;
     final playerTranscribing = task != null;
     final preparingModel =
         c.stage == JobStage.preparingModel || c.stage == JobStage.managingModel;
@@ -6434,6 +6832,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : c.result;
     final canRecognize =
         !c.busy &&
+        _recognitionAudio != null &&
         !playerTranscribing &&
         (_activeMediaPath ?? c.filePath) != null &&
         !isNetworkMediaSource(_activeMediaPath ?? c.filePath);
@@ -6471,6 +6870,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..onRestoreSubtitleDraft = local && _workflow.hasSubtitleDraft(path)
           ? () => unawaited(_restoreMediaDraft(path))
           : null;
+    final report = _lastPlayerReport;
+    final failure = _recognitionErrors[key];
+    _playerSession.onDiagnostics =
+        task == null &&
+            report != null &&
+            report.path == path &&
+            report.audioTrackIndex == _recognitionAudio?.index &&
+            (report.runtimeInfo == null ||
+                report.runtimeInfo!.modelId == c.config.modelId) &&
+            (report.completed || failure != null)
+        ? () => showDialog<void>(
+            context: context,
+            builder: (_) =>
+                PlayerRecognitionDetails(report: report, failure: failure),
+          )
+        : null;
     _playerSession.syncState(
       videoTitle: activeMovieTitle,
       result: display,
@@ -6495,7 +6910,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       historyAvailable: _workflow.hasPerformanceHistory,
       recentProjects: _workflow.recentProjects,
       recognition: task,
-      recognitionError: _recognitionErrors[key],
+      recognitionError: failure,
       onCancelRecognition: task == null || task.saving || task.cancelled
           ? null
           : () {
@@ -6647,6 +7062,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
                 content = WallView(
                   key: PageStorageKey((_currentLibraryPath, _navSection)),
+                  directThumbnails: _directThumbnails,
                   items: displayItems,
                   searchFocus: _wallSearch.putIfAbsent(
                     _navSection,
@@ -6701,6 +7117,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   onPasteLink: _handlePasteLink,
                   onDropMedia: _handleDropMedia,
                   onDeleteMedia: _handleDeleteMediaRecord,
+                  onRemoveMissing:
+                      _wallSection == WallSection.library && !_library.canTrash
+                      ? null
+                      : _removeMissingMedia,
                   extraActions: <Widget>[
                     _LanguagePicker(
                       controller: c,
@@ -6755,6 +7175,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             case VimpoNavSection.settings:
               content = VimpoSettingsHubView(
                 key: _librarySettings,
+                onDirectThumbnailsChanged: _setDirectThumbnails,
                 initialTab: _settingsEntry,
                 onManageSubtitleCache: _managePlayerCache,
                 controller: c,
@@ -7101,8 +7522,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
       if (Platform.isMacOS) _fileMenu.setMethodCallHandler(null);
       _video.removeListener(_trackPlayback);
+      _video.removeListener(_observeAudioChoice);
+      widget.controller.removeListener(_observeModelChoice);
       unawaited(_workflow.endSession());
     }
+    _directThumbnails?.clear();
     _libraryFocus.dispose();
     _openFileFocus.dispose();
     _openUrlFocus.dispose();

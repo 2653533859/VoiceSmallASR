@@ -180,15 +180,58 @@ void main() {
       'VoiceSmallASR · 本地 AI 字幕播放器',
     );
 
-    // 一路走完。
-    for (int step = 0; step < 4; step++) {
+    if (Platform.isMacOS) {
+      expect(find.text('直接打开影片也会在本机缓存识别字幕'), findsOneWidget);
       await tester.tap(find.byKey(const Key('onboardingNext')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('onboardingCaptionGuide')), findsOneWidget);
+      expect(find.textContaining('缓存识别字幕和片段标记'), findsOneWidget);
+      expect(find.textContaining('字幕文本会发送'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('onboardingCaptionGuide')), findsNothing);
+      expect(preferences.bools['settings.onboarding.done'], isNull);
+      await tester.tap(find.byKey(const Key('playerQuickOpenLibrary')));
+      await tester.pumpAndSettle();
+    } else {
+      for (int step = 0; step < 4; step++) {
+        await tester.tap(find.byKey(const Key('onboardingNext')));
+        await tester.pumpAndSettle();
+      }
     }
     expect(find.byKey(const Key('onboardingCard')), findsNothing);
     expect(find.text('全部影片'), findsWidgets);
     expect(preferences.bools['settings.onboarding.done'], isTrue);
   });
+
+  testWidgets('Mac 首启从一页字幕说明可直接打开文件，紧凑英文窗口也能操作', (tester) async {
+    tester.view.physicalSize = const Size(415, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var opened = 0;
+    await tester.pumpWidget(
+      AppStringsScope(
+        strings: const AppStrings(UiLanguage.english),
+        child: MaterialApp(
+          home: OnboardingPage(
+            onOpenFile: () => opened++,
+            onOpenUrl: () => fail('不应打开网址'),
+            onFinished: () => fail('不应跳过播放'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('onboardingNext')));
+    await tester.pumpAndSettle();
+    final action = find.byKey(const Key('onboardingGuideOpen'));
+    expect(action.hitTestable(), findsOneWidget);
+    expect(find.textContaining('without importing'), findsWidgets);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
+  }, skip: !Platform.isMacOS);
 
   testWidgets('首启支持打开快捷键，点浏览片库可跳过教程', (tester) async {
     tester.view.physicalSize = const Size(480, 320);
