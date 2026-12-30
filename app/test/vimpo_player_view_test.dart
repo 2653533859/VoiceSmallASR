@@ -478,7 +478,7 @@ void main() {
     expect(find.text('画中画已暂停'), findsOneWidget);
     await picture('off');
     await tester.pumpAndSettle();
-  });
+  }, skip: !Platform.isMacOS);
 
   testWidgets('片库开片后立即点倍速，窗口等菜单收起再按最新比例适配一次', (tester) async {
     const channel = MethodChannel('vsasr/player_window');
